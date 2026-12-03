@@ -7,6 +7,8 @@ import argparse
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -67,12 +69,16 @@ class HtmlDefectParser(HTMLParser):
         self.images_empty_src: int = 0
         self.local_assets: list[str] = []
         self.agent_actions: int = 0
+        self.has_csr_root: bool = False
+        self.has_script_src: bool = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         if attr_map.get("data-agent-action", "").strip():
             self.agent_actions += 1
         tag_l = tag.lower()
+        if tag_l == "div" and attr_map.get("id", "").strip() in {"root", "app", "__next"}:
+            self.has_csr_root = True
         if tag_l == "title":
             self.in_title = True
         elif tag_l in {"script", "style", "noscript"}:
@@ -100,6 +106,7 @@ class HtmlDefectParser(HTMLParser):
         if tag_l == "script":
             src = attr_map.get("src", "").strip()
             if src:
+                self.has_script_src = True
                 self.local_assets.append(src)
 
     def handle_endtag(self, tag: str) -> None:
@@ -270,14 +277,24 @@ def audit_route(base_url: str, route: str, max_assets: int = 20) -> RouteAudit:
             )
         )
     if not parser.visible_text.strip():
-        audit.defects.append(
-            Defect(
-                normalized_route,
-                "empty-render",
-                "high",
-                "Aucun texte visible dans le HTML initial (verifier rendu CSR/JS dans BrowserOS)",
+        if parser.has_csr_root and parser.has_script_src:
+            audit.defects.append(
+                Defect(
+                    normalized_route,
+                    "csr-shell",
+                    "low",
+                    "Coquille CSR JS detectee (verification runtime BrowserOS/headless recommandee)",
+                )
             )
-        )
+        else:
+            audit.defects.append(
+                Defect(
+                    normalized_route,
+                    "empty-render",
+                    "high",
+                    "Aucun texte visible dans le HTML initial (verifier rendu CSR/JS dans BrowserOS)",
+                )
+            )
     leaks = TEMPLATE_LEAK_RE.findall(parser.visible_text)
     if leaks:
         sample = ", ".join(sorted(set(leaks))[:5])
@@ -453,6 +470,103 @@ def update_visual_report(report_path: Path, summary: dict) -> None:
     report_path.write_text(initial, encoding="utf-8")
 
 
+def ingest_browseros_results(summary: dict, results_path: Path) -> int:
+    """Fusionne les defauts runtime/visuels captures par browseros_visual_probe.js dans localhost_qa.json."""
+    if not results_path.exists():
+        return 0
+    try:
+        raw = json.loads(results_path.read_text(encoding="utf-8"))
+    except Exception:
+        return 0
+    entries = raw if isinstance(raw, list) else raw.get("results", [])
+    if not isinstance(entries, list):
+        return 0
+
+    by_route = {r["route"]: r for r in summary.get("route_audits", []) if isinstance(r, dict)}
+    added = 0
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        route = str(entry.get("route") or "/")
+        target_audit = by_route.get(route)
+        if target_audit is None:
+            target_audit = {
+                "route": route,
+                "url": str(entry.get("url") or summary.get("base_url", "")),
+                "status": 200,
+                "content_type": "text/html",
+                "elapsed_ms": 0,
+                "title": "",
+                "has_viewport": True,
+                "h1_count": 0,
+                "assets_checked": 0,
+                "agent_actions": 0,
+                "defects": [],
+            }
+            summary.setdefault("route_audits", []).append(target_audit)
+            by_route[route] = target_audit
+
+        seen = {(d.get("category"), d.get("detail")) for d in target_audit["defects"]}
+        for vp in entry.get("viewports", []):
+            vp_label = str(vp.get("label", "desktop"))
+            diag = vp.get("diagnostics") or {}
+            for d in diag.get("defects", []):
+                cat = f"browseros-{d.get('type', 'visual')}"
+                sev = str(d.get("severity", "medium")).lower()
+                detail = f"[{vp_label}] {d.get('detail', '')}".strip()
+                if (cat, detail) not in seen and detail:
+                    seen.add((cat, detail))
+                    target_audit["defects"].append(
+                        {"route": route, "category": cat, "severity": sev, "detail": detail}
+                    )
+                    added += 1
+
+    summary["total_defects"] = sum(len(r.get("defects", [])) for r in summary.get("route_audits", []))
+    summary["browseros_ingested"] = True
+    return added
+
+
+def run_headless_dom_check(summary: dict, base_url: str, routes: list[str]) -> int:
+    """Fallback headless leger (chromium/google-chrome) pour verifier le rendu CSR si disponible."""
+    browser_bin = next((shutil.which(b) for b in ("chromium", "chromium-browser", "google-chrome") if shutil.which(b)), None)
+    if not browser_bin:
+        return 0
+    added = 0
+    by_route = {r["route"]: r for r in summary.get("route_audits", []) if isinstance(r, dict)}
+    for route in routes[:3]:
+        norm = route if route.startswith("/") else f"/{route}"
+        full_url = urllib.parse.urljoin(base_url.rstrip("/") + "/", norm.lstrip("/"))
+        try:
+            proc = subprocess.run(
+                [browser_bin, "--headless", "--disable-gpu", "--no-sandbox", "--virtual-time-budget=2500", "--dump-dom", full_url],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                continue
+            parser = HtmlDefectParser()
+            parser.feed(proc.stdout)
+            parser.close()
+            target = by_route.get(norm)
+            if target is None:
+                continue
+            if not parser.visible_text.strip():
+                target["defects"].append(
+                    {"route": norm, "category": "headless-empty-dom", "severity": "high", "detail": "DOM rendu vide apres execution JS"}
+                )
+                added += 1
+            elif re.search(r"\{\{[^}]+\}\}|\b(?:undefined|NaN)\b", parser.visible_text):
+                target["defects"].append(
+                    {"route": norm, "category": "headless-template-leak", "severity": "high", "detail": "Marqueur non rendu detecte apres hydratation CSR"}
+                )
+                added += 1
+        except Exception:
+            continue
+    summary["total_defects"] = sum(len(r.get("defects", [])) for r in summary.get("route_audits", []))
+    return added
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Sonde QA localhost et manifeste BrowserOS neo")
     parser.add_argument("--url", default=None)
@@ -462,6 +576,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--session-name", default=None)
     parser.add_argument("--workdir", default=os.environ.get("FACTORY_DIR", "."))
     parser.add_argument("--no-wait", action="store_true", help="Ne pas attendre si localhost est eteint")
+    parser.add_argument("--ingest-browseros", default="", help="Chemin JSON des resultats BrowserOS a fusionner")
+    parser.add_argument("--headless-check", action="store_true", help="Tenter une verification DOM headless si Chromium est installe")
     return parser.parse_args(argv)
 
 
@@ -507,6 +623,12 @@ def main(argv: list[str] | None = None) -> int:
         ],
     }
 
+    if args.headless_check and ready:
+        run_headless_dom_check(summary, target_url, routes)
+    ingest_path = Path(args.ingest_browseros) if args.ingest_browseros else (logs_dir / "browseros_results.json")
+    if ingest_path.exists():
+        ingest_browseros_results(summary, ingest_path)
+
     json_out = logs_dir / "localhost_qa.json"
     json_out.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -528,7 +650,7 @@ def main(argv: list[str] | None = None) -> int:
     update_visual_report(docs_dir / "VISUAL_DEFECTS_REPORT.md", summary)
 
     print(
-        f"[visual-qa] {summary['localhost_status']} | routes={len(routes)} | defauts_auto={total_defects}"
+        f"[visual-qa] {summary['localhost_status']} | routes={len(routes)} | defauts_auto={summary['total_defects']}"
     )
     return 0 if ready else 1
 

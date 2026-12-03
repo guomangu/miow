@@ -4,6 +4,7 @@ export interface QueuedMutation {
   method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body: unknown
   createdAt: string
+  attempts?: number
 }
 
 export interface StorageLike {
@@ -12,6 +13,7 @@ export interface StorageLike {
 }
 
 const QUEUE_KEY = 'factory.offline.mutations.v1'
+const DEAD_LETTER_KEY = 'factory.offline.deadletter.v1'
 const memoryStore = new Map<string, string>()
 
 function resolveStorage(custom?: StorageLike): StorageLike {
@@ -26,8 +28,8 @@ function resolveStorage(custom?: StorageLike): StorageLike {
   }
 }
 
-export function readOfflineQueue(storage?: StorageLike): QueuedMutation[] {
-  const raw = resolveStorage(storage).getItem(QUEUE_KEY)
+function readList(key: string, storage?: StorageLike): QueuedMutation[] {
+  const raw = resolveStorage(storage).getItem(key)
   if (!raw) return []
   try {
     const parsed = JSON.parse(raw)
@@ -35,6 +37,21 @@ export function readOfflineQueue(storage?: StorageLike): QueuedMutation[] {
   } catch {
     return []
   }
+}
+
+export function readOfflineQueue(storage?: StorageLike): QueuedMutation[] {
+  return readList(QUEUE_KEY, storage)
+}
+
+export function readDeadLetterQueue(storage?: StorageLike): QueuedMutation[] {
+  return readList(DEAD_LETTER_KEY, storage)
+}
+
+function pushDeadLetter(item: QueuedMutation, storage?: StorageLike): void {
+  const store = resolveStorage(storage)
+  const dlq = readList(DEAD_LETTER_KEY, store)
+  dlq.push(item)
+  store.setItem(DEAD_LETTER_KEY, JSON.stringify(dlq.slice(-50)))
 }
 
 export function enqueueOfflineAction(
@@ -45,20 +62,18 @@ export function enqueueOfflineAction(
 ): QueuedMutation[] {
   const store = resolveStorage(storage)
   const queue = readOfflineQueue(store)
-  queue.push({
-    id: `q-${Date.now()}-${queue.length + 1}`,
-    url,
-    method,
-    body,
-    createdAt: new Date().toISOString(),
-  })
+  queue.push({ id: `q-${Date.now()}-${queue.length + 1}`, url, method, body, createdAt: new Date().toISOString(), attempts: 0 })
   store.setItem(QUEUE_KEY, JSON.stringify(queue))
   return queue
 }
 
+const isPermanentClientError = (status: number): boolean => status >= 400 && status < 500 && status !== 408 && status !== 429
+
+/** Rejoue la file FIFO en isolant les erreurs 4xx permanentes / retries epuises (anti poison-pill). */
 export async function flushOfflineQueue(
   fetchImpl: typeof fetch = fetch,
-  storage?: StorageLike
+  storage?: StorageLike,
+  maxRetries = 5
 ): Promise<{ flushed: number; remaining: number }> {
   const store = resolveStorage(storage)
   const queue = readOfflineQueue(store)
@@ -69,20 +84,16 @@ export async function flushOfflineQueue(
   for (let i = 0; i < queue.length; i += 1) {
     const item = queue[i]
     try {
-      const res = await fetchImpl(item.url, {
-        method: item.method,
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(item.body),
-      })
-      if (!res.ok) {
-        remaining.push(...queue.slice(i))
-        break
-      }
-      flushed += 1
+      const res = await fetchImpl(item.url, { method: item.method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(item.body) })
+      if (res.ok) { flushed += 1; continue }
+      if (isPermanentClientError(res.status)) { pushDeadLetter(item, store); continue }
     } catch {
-      remaining.push(...queue.slice(i))
-      break
+      // Erreur reseau transitoire traitee ci-dessous
     }
+    const attempts = (item.attempts ?? 0) + 1
+    if (attempts >= maxRetries) { pushDeadLetter({ ...item, attempts }, store); continue }
+    remaining.push({ ...item, attempts }, ...queue.slice(i + 1))
+    break
   }
   store.setItem(QUEUE_KEY, JSON.stringify(remaining))
   return { flushed, remaining: remaining.length }

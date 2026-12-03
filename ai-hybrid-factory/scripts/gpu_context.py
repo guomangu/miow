@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Gestion chirurgicale du contexte, auto-detection LLM (Ollama/vLLM), memoires et sans proxy loopback."""
+"""Gestion chirurgicale du contexte, KV-cache prefixe, inspection a la demande et auto-detection LLM."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -14,7 +15,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from repo_map import build_repo_map
+from repo_map import build_repo_map, resolve_related_files
 
 _MEMORY_LOCK = threading.Lock()
 
@@ -27,6 +28,20 @@ API_CHEATSHEETS = """=== API_CHEATSHEETS (Context7 Local) ===
 - BullMQ ^5.81: `queue.add(name, data, { jobId })` / `queue.addBulk(...)`; `BaseAdapter` supporte `execute()` et `executeBatch?()`.
 - Frontend Expo ~57: fichiers <= 100 lignes, `Theme` (`src/constants/theme.ts`), `agentProps(action, context, busy)` + `emitAgentEvent(action, status, context, msg)`.
 """
+
+SHARED_SYSTEM_PREFIX = (
+    "Tu es un ingenieur logiciel senior sur GPU RTX 3090/4090. "
+    "Respecte strictement docs/WHITE_PAPER.md, docs/ARCHITECTURE.md, docs/openapi.json et backend/src/db/schema.ts. "
+    "Travaille uniquement dans ton scope autorise, JAMAIS dans src/ ni harvester/shared-db/. "
+    "Phase 1 (Deduction): analyse la cause racine dans `diagnosis`. "
+    "Phase 2 (Action): reponds UNIQUEMENT en JSON valide de la forme: "
+    '{"diagnosis": "...", "summary": "...", "done": false, '
+    '"read_files": [{"path": "...", "start": 1, "end": 120}], "grep": "", '
+    '"edits": [{"path": "...", "search": "...", "replace": "..."}], '
+    '"files": [{"path": "...", "content": "..."}], "delete": []}. '
+    "Si un fichier utile manque (OMITTED_FOR_BUDGET ou TRONQUE), remplis d'abord `read_files`/`grep` sans edits. "
+    "Prefere 'edits' (remplacement exact) et des fichiers applicatifs <= 100 lignes."
+)
 
 
 def strip_loopback_proxies() -> None:
@@ -54,14 +69,19 @@ def extract_json_payload(raw_text: str) -> dict[str, Any]:
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
     start = cleaned.find("{")
     end = cleaned.rfind("}")
     if start != -1 and end != -1 and end > start:
-        cleaned = cleaned[start : end + 1]
-    parsed = json.loads(cleaned)
-    if not isinstance(parsed, dict):
-        raise ValueError("La reponse JSON doit etre un objet")
-    return parsed
+        parsed = json.loads(cleaned[start : end + 1])
+        if isinstance(parsed, dict):
+            return parsed
+    raise ValueError("La reponse JSON doit etre un objet")
 
 
 def _probe_models(url: str, timeout: float = 2.0) -> list[str]:
@@ -126,8 +146,9 @@ def chat_completion(
     style: str = "ollama",
     fallbacks_csv: str = "",
     usage_workdir: Path | None = None,
+    max_retries: int = 2,
 ) -> dict[str, Any] | None:
-    """Interroge Ollama (/api/chat) ou vLLM/OpenAI (/v1/chat/completions) avec bascule auto et suivi tokens."""
+    """Interroge Ollama (/api/chat) ou vLLM/OpenAI (/v1/chat/completions) avec retries et suivi tokens."""
     base = api_url.rstrip("/")
 
     def _send(use_style: str, use_model: str) -> dict[str, Any]:
@@ -165,21 +186,32 @@ def chat_completion(
         content = data["choices"][0]["message"]["content"] if use_style == "openai" else data.get("message", {}).get("content", "")
         return extract_json_payload(content)
 
-    try:
-        return _send(style, model)
-    except urllib.error.HTTPError as exc:
-        code = exc.code
-        exc.close()
-        if code in {400, 404}:
-            fb_style, fb_model = resolve_llm_endpoint(base, model, style="auto", fallbacks_csv=fallbacks_csv)
-            if (fb_style, fb_model) != (style, model):
-                try:
-                    return _send(fb_style, fb_model)
-                except Exception:
-                    return None
-        return None
-    except (urllib.error.URLError, TimeoutError, KeyError, IndexError, json.JSONDecodeError, ValueError, OSError):
-        return None
+    for attempt in range(max_retries + 1):
+        try:
+            return _send(style, model)
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            exc.close()
+            if code in {400, 404}:
+                fb_style, fb_model = resolve_llm_endpoint(base, model, style="auto", fallbacks_csv=fallbacks_csv)
+                if (fb_style, fb_model) != (style, model):
+                    try:
+                        return _send(fb_style, fb_model)
+                    except Exception:
+                        return None
+                return None
+            if code in {429, 502, 503, 504} and attempt < max_retries:
+                time.sleep(0.4 * (2**attempt))
+                continue
+            return None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if attempt < max_retries:
+                time.sleep(0.4 * (2**attempt))
+                continue
+            return None
+        except (KeyError, IndexError, json.JSONDecodeError, ValueError):
+            return None
+    return None
 
 
 def load_gpu_memory(workdir: Path) -> dict[str, Any]:
@@ -189,6 +221,7 @@ def load_gpu_memory(workdir: Path) -> dict[str, Any]:
         "condensed_history": "",
         "failed_attempts": [],
         "notes": [],
+        "kv_prefix_hash": "",
         "token_usage": {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0},
     }
     if not mem_path.exists():
@@ -208,6 +241,7 @@ def record_gpu_memory(
     failed_attempt: str | None = None,
     note: str | None = None,
     token_delta: tuple[int, int] | None = None,
+    kv_prefix_hash: str | None = None,
 ) -> None:
     """Enregistre la memoire inter-sprints avec condensation auto (OpenHands Condenser) et suivi tokens."""
     with _MEMORY_LOCK:
@@ -231,6 +265,8 @@ def record_gpu_memory(
         if note and note not in mem["notes"]:
             mem["notes"].append(note[:240])
             mem["notes"] = mem["notes"][-15:]
+        if kv_prefix_hash:
+            mem["kv_prefix_hash"] = kv_prefix_hash[:16]
         if token_delta:
             tu = mem.setdefault("token_usage", {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0})
             tu["calls"] = int(tu.get("calls", 0)) + 1
@@ -241,12 +277,13 @@ def record_gpu_memory(
         mem_path.write_text(json.dumps(mem, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def _extract_error_paths(workdir: Path, last_error: str) -> list[Path]:
+def _extract_error_paths(workdir: Path, text: str) -> list[Path]:
     hits: list[Path] = []
-    for match in re.findall(r"([A-Za-z0-9_./-]+\.(?:ts|tsx|py|mjs|sh|sql|json))", last_error or ""):
+    root = workdir.resolve()
+    for match in re.findall(r"([A-Za-z0-9_./-]+\.(?:ts|tsx|py|mjs|sh|sql|json))", text or ""):
         cand = (workdir / match).resolve()
         try:
-            cand.relative_to(workdir.resolve())
+            cand.relative_to(root)
         except ValueError:
             continue
         if cand.exists() and cand.is_file() and cand not in hits:
@@ -255,7 +292,7 @@ def _extract_error_paths(workdir: Path, last_error: str) -> list[Path]:
 
 
 def build_shared_prefix(workdir: Path, max_chars: int = 16000) -> str:
-    """Prefixe commun deterministe (optimise pour le KV-cache prefixe entre workers)."""
+    """Prefixe commun deterministe et immuable (optimise pour le KV-cache prefixe entre workers)."""
     fixed_paths = [
         workdir / "docs" / "WHITE_PAPER.md",
         workdir / "docs" / "ARCHITECTURE.md",
@@ -276,6 +313,77 @@ def build_shared_prefix(workdir: Path, max_chars: int = 16000) -> str:
     return "\n".join(parts)
 
 
+def compute_prefix_hash(prefix: str) -> str:
+    return hashlib.sha256(prefix.encode("utf-8")).hexdigest()[:16]
+
+
+def inspect_requested_context(
+    workdir: Path,
+    plan: dict[str, Any],
+    allowed_dirs: tuple[str, ...] | None = None,
+    max_chars: int = 6000,
+) -> str:
+    """Execute une lecture ciblee `read_files` ou `grep` demandee par l'agent avant d'editer."""
+    root = workdir.resolve()
+    read_reqs = plan.get("read_files") or []
+    grep_term = str(plan.get("grep", "")).strip()
+    if not read_reqs and not grep_term:
+        return ""
+
+    out_chunks: list[str] = ["=== INSPECTION_RESULTS ==="]
+    used = len(out_chunks[0]) + 1
+
+    if isinstance(read_reqs, list):
+        for req in read_reqs[:4]:
+            if isinstance(req, dict):
+                rel = str(req.get("path", "")).strip()
+                start = max(1, int(req.get("start", 1) or 1))
+                end = max(start, min(start + 150, int(req.get("end", start + 120) or (start + 120))))
+            else:
+                rel, start, end = str(req).strip(), 1, 120
+            if not rel or rel.startswith("/") or ".." in Path(rel).parts or Path(rel).name == ".env":
+                continue
+            target = (workdir / rel).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError:
+                continue
+            if not target.exists() or not target.is_file():
+                continue
+            lines = target.read_text(encoding="utf-8", errors="ignore").splitlines()
+            snippet = "\n".join(f"{idx}: {lines[idx - 1]}" for idx in range(start, min(len(lines), end) + 1))
+            block = f"--- READ {rel} (L{start}-L{min(len(lines), end)}) ---\n{snippet}"
+            if used + len(block) <= max_chars:
+                out_chunks.append(block)
+                used += len(block)
+
+    if grep_term and len(grep_term) >= 2:
+        search_dirs = allowed_dirs or ("backend", "harvester", "frontend", "scripts", "tests")
+        hits: list[str] = []
+        for sub in search_dirs:
+            base = workdir / sub
+            if not base.exists():
+                continue
+            for p in sorted(base.rglob("*")):
+                if p.is_symlink() or not p.is_file() or any(part in {"node_modules", "dist", ".git", ".expo"} for part in p.parts):
+                    continue
+                if p.suffix.lower() not in {".ts", ".tsx", ".py", ".mjs", ".js", ".sh", ".sql", ".json"}:
+                    continue
+                for idx, ln in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+                    if grep_term in ln:
+                        hits.append(f"{p.relative_to(workdir)}:{idx}: {ln.strip()[:140]}")
+                        if len(hits) >= 25:
+                            break
+                if len(hits) >= 25:
+                    break
+        if hits:
+            block = f"--- GREP '{grep_term}' ---\n" + "\n".join(hits)
+            if used + len(block) <= max_chars:
+                out_chunks.append(block)
+
+    return "\n".join(out_chunks) if len(out_chunks) > 1 else ""
+
+
 def collect_scoped_context(
     workdir: Path,
     allowed_dirs: tuple[str, ...],
@@ -283,7 +391,7 @@ def collect_scoped_context(
     max_chars: int = 48000,
     ignore_dirs: set[str] | None = None,
 ) -> tuple[str, list[str]]:
-    """Assemble un contexte borne par pertinence (contrats + erreurs + scope + memoire)."""
+    """Assemble un contexte KV-cache-first ordonne par pertinence (erreurs + graphe d'imports + scope)."""
     ignored = ignore_dirs or {".git", "node_modules", "dist", ".expo", "__pycache__", ".pytest_cache", "data", "logs", ".logs"}
     inventory: list[str] = []
     scope_files: list[Path] = []
@@ -306,11 +414,19 @@ def collect_scoped_context(
     mem_block = "=== GPU_MEMORY ===\n" + json.dumps(mem, ensure_ascii=False)[:3000] + "\n"
     header = "=== REPO_FILES ===\n" + ("\n".join(inventory) if inventory else "(vide)") + "\n"
 
+    sprint_path = workdir / "docs" / "NEXT_SPRINT.md"
+    sprint_txt = sprint_path.read_text(encoding="utf-8", errors="ignore") if sprint_path.exists() else ""
+    error_seeds = _extract_error_paths(workdir, last_error)
+    sprint_seeds = _extract_error_paths(workdir, sprint_txt)
+    related = resolve_related_files(workdir, [*error_seeds, *sprint_seeds], ("tests/unit", *allowed_dirs), ignore_dirs=ignored)
+
     priority_files = [
-        workdir / "docs" / "NEXT_SPRINT.md",
+        sprint_path,
         workdir / "docs" / "VISUAL_DEFECTS_REPORT.md",
+        *error_seeds,
+        *related,
+        *sprint_seeds,
         *(workdir / d / "README.md" for d in allowed_dirs),
-        *_extract_error_paths(workdir, last_error),
         workdir / "fixtures" / "example" / "sample_response.json",
     ]
 
@@ -322,7 +438,8 @@ def collect_scoped_context(
             seen.add(rp)
             ordered.append(p)
 
-    chunks = [prefix, repo_map_txt, header, mem_block]
+    # Prefix immuable en tete pour maximiser le KV-cache hit rate (vLLM / Ollama NUM_PARALLEL)
+    chunks = [prefix, repo_map_txt, mem_block, header]
     used = sum(len(c) for c in chunks)
     skipped: list[str] = []
     for path in ordered:
@@ -333,7 +450,7 @@ def collect_scoped_context(
             continue
         excerpt = text[:8000]
         if len(text) > 8000:
-            excerpt += f"\n# ... [TRONQUE: {len(text)} chars ; utiliser 'edits' cible]"
+            excerpt += f"\n# ... [TRONQUE: {len(text)} chars ; utiliser 'read_files' ou 'edits' cible]"
         block = f"=== FILE: {rel} ===\n{excerpt}\n"
         if used + len(block) > max_chars:
             skipped.append(rel)

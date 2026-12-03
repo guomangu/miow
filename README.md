@@ -77,26 +77,28 @@ La majorité des pipelines agentiques échouent sur l'un des trois axes :
 - **Contexte chirurgical & préfixe partagé :** Les prompts commencent par un préfixe fixe (`API_CHEATSHEETS` type Context7 + `WHITE_PAPER.md` + `ARCHITECTURE.md` + `openapi.json` + `schema.ts`) pour exploiter le KV-cache préfixé, suivi uniquement des `README.md` locaux, des fichiers cités dans la stacktrace et du scope du worker.
 
 ### C. Boucle « Zéro Erreur », Garde-fous & Améliorations Issues du Benchmark Concurrentiel
-Inspirés des meilleurs frameworks open source d'agents (`Aider` Apache-2.0, `OpenHands` MIT, `SWE-agent` MIT, `Goose` Apache-2.0) et réécrits en stdlib Python sans surcoût de dépendances :
-- **Repo Map structurel (`scripts/repo_map.py`) :** Carte de symboles (classes, fonctions, routes Hono, fonctions Bash) classée par références croisées : même les fichiers écartés du budget contexte restent visibles structurellement.
-- **Éditions flexibles sans ambiguïté (`apply_flexible_edit`) :** Rejet automatique d'un `search` ambigu (> 1 occurrence) avec numéros de lignes, tolérance aux espaces en fin de ligne, et indices `difflib` sur échec.
-- **`StuckDetector` triple signature (`scripts/gpu_runners.py`) :** Détection des boucles `noop`, des mêmes erreurs répétées malgré des éditions différentes, et des oscillations ping-pong (injection `STUCK_WARNING` puis arrêt propre).
-- **`PolicyGuard` temps réel :** Bloque avant écriture les secrets codés en dur, les `fetch()` synchrones dans `backend/src/routes/` et les constructions shell interdites (`| head`, `rm -rf /`).
-- **Memory Condenser & suivi tokens (`logs/gpu_memory.json`) :** Condense automatiquement les sprints au-delà de 6 entrées et cumule `prompt_tokens` / `completion_tokens`.
-- **Capture des logs runtime réels & timeouts stricts :** Les services éphémères (`external_api_server.mjs`, `backend`, `harvester`) écrivent dans `logs/ephemeral_*.log` et chaque sous-commande (`tsc`, SQL, tests, build Expo) dispose de son propre timeout (`GPU_COMMAND_TIMEOUT_SEC`, `GPU_BUILD_TIMEOUT_SEC`).
-- **Auditeur QA & Sécurité adversarial (`scripts/gpu_planner.py`) :** Vérifie chaque diff (`<= 100` lignes, sécurité, tests) et produit `logs/qa_feedback.md`.
-- **Immunité réseau & modèle :** Purge systématique des proxys système sur loopback (`127.0.0.1` / `localhost`) et auto-détection `/api/tags` ou `/v1/models` avec bascule sur `OLLAMA_FALLBACK_MODELS` / `NEO_FALLBACK_MODELS`.
+Inspirés des meilleurs frameworks open source d'agents (`Aider` Apache-2.0, `OpenHands` MIT, `SWE-agent` MIT, `Goose` Apache-2.0, `MetaGPT` MIT, `Cline` Apache-2.0, `vLLM` Apache-2.0, `SkyPilot` Apache-2.0, `Playwright` Apache-2.0) et réécrits en stdlib sans surcoût de dépendances :
+- **Repo Map par graphe d'imports & PageRank (`scripts/repo_map.py`) :** Carte de symboles (Python, TS/TSX, Drizzle `pgTable`, routes Hono, fonctions Bash) classée par centralité réelle d'imports et inspection à la demande (`read_files` / `grep`) sans surcoût `Tree-sitter`.
+- **Préfixe KV-Cache strict & retries LLM (`scripts/gpu_context.py`, `scripts/gpu_multiagent.py`) :** Prompt immuable (`SHARED_SYSTEM_PREFIX` + contrats) placé strictement en tête avant les tâches variables des workers pour maximiser les *KV-cache hits* sous `OLLAMA_NUM_PARALLEL=3`, avec retries exponentiels et contexte classé par graphe d'imports.
+- **Staging transactionnel, Contract Gate & Rollback (`scripts/gpu_transactions.py`, `scripts/gpu_multiagent.py`) :** Rejet des workers en échec, détection des collisions inter-workers, blocage aval si le contrat échoue et restauration exacte du snapshot pré-sprint sur régression.
+- **Éditions flexibles sans ambiguïté (`apply_flexible_edit`) & `StuckDetector` (`scripts/gpu_runners.py`) :** Rejet d'un `search` ambigu (> 1 occurrence) avec numéros de lignes, indices `difflib`, détection triple signature (`noop`, même erreur, ping-pong) et arrêt par groupe de processus (`os.killpg`) sur timeout.
+- **`PolicyGuard` multi-couches & parité OpenAPI (`scripts/gpu_runners.py`, `scripts/generate_openapi.mjs --check`) :** Bloque secrets (`sk-`, `AKIA`, `ghp_`, `xox`), HTTP synchrone dans tout `backend/src/`, `sql.raw`/`eval`, `sed -i` et pièges Bash `#30`/`#31`, tout en vérifiant la parité `routes/*.ts <-> openapi.ts <-> docs/openapi.json`.
+- **Isolation PostgreSQL TCP sans `su` & logs runtime (`scripts/gpu_runners.py`) :** Bases isolées `factory_wt_*` via TCP/`PGPASSWORD` + `cleanup_isolated_worker_env`, échec immédiat sur crash de service éphémère (`logs/ephemeral_*.log`).
+- **Auditeur QA non contournable & re-audit post-fix (`scripts/gpu_planner.py`) :** Bloque automatiquement sur défauts statiques `high`/`critical` même hors ligne LLM, ré-audite après correctifs et propage `logs/qa_feedback.md` au planificateur.
+- **Session GPU chaude réutilisable & liste noire d'offres (`scripts/vast_supervisor.sh`, `scripts/run_gpu_task.sh`) :** Mode `GPU_REUSE_WARM_INSTANCE=true` en boucle autonome (pré-vol disque/CUDA, cache `npm ci`, exclusion `.bad_vast_offers`, env `.vast_remote_env` via `shlex`, suivi budget temps réel et `trap cleanup` garanti).
+- **QA Interactive BrowserOS & Sonde Headless (`scripts/browseros_visual_probe.js`, `scripts/visual_qa_probe.py`) :** Capture console/pageerror/HTTP≥500, contraste, clic actif `[data-agent-action]` + `CustomEvent`, ingestion `--ingest-browseros` dans `improvement_loop.py` et audit de tests par graphe d'imports complet.
 
 ### D. Stack Applicatif « AI-Native, Local-First & Agent-First »
 - **Backend (`Hono ^4.13`, `Zod ^4.6`, `Drizzle ^0.45`, `PostgreSQL 16 + PostGIS`) :**
-  - API 100 % asynchrone (`202 Accepted` sur `/api/harvest/:adapter` et `/api/harvest/:adapter/batch`, zéro HTTP externe synchrone).
-  - Cache spatial déterministe par cellule **GeoHash-6** (`TTL 24h`) dans `backend/src/lib/geohash.ts` & `backend/src/db/spatial-cache.ts` avec purge des entrées expirées.
+  - API 100 % asynchrone (`202 Accepted` sur `/api/harvest/:adapter` et `/api/harvest/:adapter/batch`, zéro HTTP externe synchrone) + parité vérifiée avec `docs/openapi.json` (`--check`).
+  - Cache spatial déterministe par cellule **GeoHash-6** (`TTL 24h`) dans `backend/src/lib/geohash.ts` & `backend/src/db/spatial-cache.ts`, purge paresseuse intégrée, endpoints `/api/cache/stats` & `/api/cache/purge`, et échappement `ILIKE`.
+  - Sécurité & observabilité (`backend/src/lib/security.ts`) : `X-Request-Id` sur chaque réponse, rate-limiter glissant sur mutations et authentification Bearer `AUTH_SECRET` en mode strict (`AUTH_REQUIRED=true` / production).
 - **Harvester (`Node 22+`, `BullMQ ^5.81`) :**
-  - Workers à rate-limit strict, transactions idempotentes (`INSERT ... ON CONFLICT DO UPDATE`), géométrie `EPSG:4326`, hydratation par lots (`executeBatch`) et médiation géodésique transfrontalière (`harvester/src/core/spatial-buffer.ts`).
+  - Workers à rate-limit strict, transactions idempotentes (`INSERT ... ON CONFLICT DO UPDATE`), géométrie `EPSG:4326`, hydratation par lots (`executeBatch`), invalidation ciblée des cellules GeoHash-6 impactées (`harvester/src/db/cache-invalidation.ts`) et médiation géodésique (`harvester/src/core/spatial-buffer.ts`).
 - **Frontend (`Expo ~57`, `Expo Router`, `React 19.2`) :**
   - Composants atomiques (`<= 100` lignes) et design tokens (`frontend/src/constants/theme.ts`).
   - Sémantique DOM **Agent-First** (`data-agent-action`, `data-agent-context`, `aria-busy`) et émission de `CustomEvent` (`factory:action-status`) vérifiés par `scripts/browseros_visual_probe.js`.
-  - File locale de mutations **Offline-First** (`frontend/src/lib/offline-queue.ts`).
+  - File locale de mutations **Offline-First** (`frontend/src/lib/offline-queue.ts`) avec *dead-letter queue* anti « poison pill » sur erreurs `4xx` permanentes ou retries épuisés.
 
 ### E. Protocole « Copier et Faire Mieux » & Anti-Bloat
 Formalisé dans [culture_et_protocole_copier_et_faire_mieux.md](./culture_et_protocole_copier_et_faire_mieux.md) et automatisé dans [improvement_loop.py](./ai-hybrid-factory/scripts/improvement_loop.py) via le score $S = \frac{I \times A}{E}$ (rejet automatique si alignement ADN $A < 5$, vérification des licences open source).  

@@ -22,6 +22,7 @@ import gpu_dev_loop  # noqa: E402
 import gpu_multiagent  # noqa: E402
 import gpu_planner  # noqa: E402
 import gpu_runners  # noqa: E402
+import gpu_transactions  # noqa: E402
 import repo_map  # noqa: E402
 
 
@@ -29,6 +30,9 @@ class _MultiRoleMockServer(http.server.BaseHTTPRequestHandler):
     tags_models: list[str] = ["qwen2.5-coder:32b"]
     lock = threading.Lock()
     chat_calls: list[str] = []
+    recorded_messages: list[list[dict[str, str]]] = []
+    fail_qa_audit: bool = False
+    inspect_first: bool = False
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path == "/api/tags":
@@ -48,13 +52,18 @@ class _MultiRoleMockServer(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length", "0"))
         req = json.loads(self.rfile.read(length).decode("utf-8"))
-        sys_msg = req.get("messages", [{}])[0].get("content", "")
+        msgs = req.get("messages", [{}])
+        sys_msg = msgs[0].get("content", "")
+        usr_msg = msgs[1].get("content", "") if len(msgs) > 1 else ""
+        combined = f"{sys_msg}\n{usr_msg}"
 
         with type(self).lock:
             type(self).chat_calls.append(sys_msg[:40])
+            type(self).recorded_messages.append(msgs)
+            call_count = len(type(self).chat_calls)
 
         if "GPU Sprint Planner" in sys_msg:
-            if len(type(self).chat_calls) <= 2:
+            if call_count <= 2:
                 reply = {
                     "diagnosis": "Creer un helper pur dans backend et frontend",
                     "done": False,
@@ -68,15 +77,21 @@ class _MultiRoleMockServer(http.server.BaseHTTPRequestHandler):
             else:
                 reply = {"diagnosis": "Tout est complet", "done": True, "sprint_title": "Fin", "contract_goal": "", "tasks": []}
         elif "Senior QA & Security Auditor" in sys_msg:
-            reply = {"approved": True, "summary": "Diff conforme et propre", "defects": []}
-        elif "Worker `backend`" in sys_msg:
-            reply = {
-                "diagnosis": "Ajout backend/src/ping.py",
-                "summary": "Backend ping OK",
-                "done": True,
-                "files": [{"path": "backend/src/ping.py", "content": "def ping() -> str:\n    return 'pong'\n"}],
-            }
-        elif "Worker `frontend`" in sys_msg:
+            if type(self).fail_qa_audit:
+                reply = {"approved": False, "summary": "Defaut QA simule", "defects": [{"worker": "backend", "severity": "high", "file": "backend/src/ping.py", "detail": "Manque docstring"}]}
+            else:
+                reply = {"approved": True, "summary": "Diff conforme et propre", "defects": []}
+        elif "Worker `backend`" in combined:
+            if type(self).inspect_first and "INSPECTION_RESULTS" not in combined:
+                reply = {"diagnosis": "Lire schema avant edit", "read_files": [{"path": "docs/WHITE_PAPER.md", "start": 1, "end": 5}]}
+            else:
+                reply = {
+                    "diagnosis": "Ajout backend/src/ping.py",
+                    "summary": "Backend ping OK",
+                    "done": True,
+                    "files": [{"path": "backend/src/ping.py", "content": "def ping() -> str:\n    return 'pong'\n"}],
+                }
+        elif "Worker `frontend`" in combined:
             reply = {
                 "diagnosis": "Ajout frontend/src/ping.py",
                 "summary": "Frontend ping OK",
@@ -164,6 +179,9 @@ class GpuMultiAgentTests(unittest.TestCase):
 
     def test_parallel_multiagent_session_end_to_end(self) -> None:
         _MultiRoleMockServer.chat_calls = []
+        _MultiRoleMockServer.recorded_messages = []
+        _MultiRoleMockServer.fail_qa_audit = False
+        _MultiRoleMockServer.inspect_first = True
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MultiRoleMockServer)
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -172,7 +190,7 @@ class GpuMultiAgentTests(unittest.TestCase):
                 wd = Path(tmp)
                 for sub in ("docs", "backend/src", "harvester/src", "frontend/src", "tests/unit"):
                     (wd / sub).mkdir(parents=True)
-                (wd / "docs" / "WHITE_PAPER.md").write_text("# Vision\n", encoding="utf-8")
+                (wd / "docs" / "WHITE_PAPER.md").write_text("# Vision\nLocal-First", encoding="utf-8")
                 (wd / "docs" / "NEXT_SPRINT.md").write_text("Creer ping backend et frontend\n", encoding="utf-8")
 
                 rc, changed, note = gpu_multiagent.run_multiagent_session(
@@ -197,10 +215,69 @@ class GpuMultiAgentTests(unittest.TestCase):
                 self.assertTrue((wd / "backend" / "src" / "ping.py").exists())
                 self.assertTrue((wd / "frontend" / "src" / "ping.py").exists())
                 self.assertTrue((wd / "logs" / "qa_feedback.md").exists())
-                self.assertTrue((wd / "logs" / "gpu_memory.json").exists())
+                mem = gpu_context.load_gpu_memory(wd)
+                self.assertTrue(len(mem.get("kv_prefix_hash", "")) == 16)
+
+                # Verifier KV-cache prefix sharing identique entre workers backend & frontend
+                worker_msgs = [m for m in _MultiRoleMockServer.recorded_messages if "ACTIVE_TASK" in (m[1].get("content", "") if len(m) > 1 else "")]
+                self.assertGreaterEqual(len(worker_msgs), 2)
+                self.assertEqual(worker_msgs[0][0]["content"], worker_msgs[1][0]["content"])
+                self.assertTrue(worker_msgs[0][1]["content"].startswith("=== API_CHEATSHEETS"))
         finally:
+            _MultiRoleMockServer.inspect_first = False
             server.shutdown()
             server.server_close()
+
+    def test_transactions_rollback_collisions_and_qa_blocking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wd = Path(tmp)
+            (wd / "backend" / "src" / "db").mkdir(parents=True)
+            orig = wd / "backend" / "src" / "existing.ts"
+            orig.write_text("export const v = 1\n", encoding="utf-8")
+            snap = gpu_transactions.snapshot_workspace(wd)
+
+            # Reject failed workers & detect cross-worker collisions
+            merged, collisions, rejected = gpu_transactions.merge_worker_outputs_transactional(
+                wd,
+                [
+                    {"worker": "w1", "passed": True, "staged_files": {"backend/src/existing.ts": "export const v = 2\n", "backend/src/new.ts": "x\n"}},
+                    {"worker": "w2", "passed": True, "staged_files": {"backend/src/existing.ts": "export const v = 3\n"}},
+                    {"worker": "w3", "passed": False, "staged_files": {"backend/src/bad.ts": "broken\n"}},
+                ],
+            )
+            self.assertIn("w3", rejected)
+            self.assertEqual(len(collisions), 1)
+            self.assertIn("backend/src/existing.ts", collisions[0])
+            self.assertEqual(merged, ["backend/src/new.ts"])
+            self.assertFalse((wd / "backend" / "src" / "bad.ts").exists())
+
+            # Rollback restores existing and removes created files
+            gpu_transactions.rollback_workspace(wd, snap, merged)
+            self.assertFalse((wd / "backend" / "src" / "new.ts").exists())
+            self.assertEqual(orig.read_text(encoding="utf-8"), "export const v = 1\n")
+
+            # PolicyGuard étendu + Trap #31 + sql.raw + sed -i
+            self.assertFalse(gpu_runners.check_policy_guard("backend/src/db/repo.ts", "await fetch('https://x.test')")[0])
+            self.assertFalse(gpu_runners.check_policy_guard("backend/src/db/repo.ts", "sql.raw('SELECT 1')")[0])
+            self.assertFalse(gpu_runners.check_policy_guard("backend/a.ts", 'const k = "AKIA1234567890ABCDEF"')[0])
+            self.assertFalse(gpu_runners.check_policy_guard("scripts/x.sh", "sed -i 's/a/b/' f.txt")[0])
+            self.assertFalse(gpu_runners.check_policy_guard("scripts/x.sh", "foo() {\n  do_a && do_b\n}\n")[0])
+
+            # QA static audit blocks high/critical even when LLM endpoint is down
+            (wd / "backend" / "src" / "routes").mkdir(parents=True)
+            (wd / "backend" / "src" / "routes" / "secret.ts").write_text("router.get('/api/secret', () => {})\n", encoding="utf-8")
+            (wd / "docs").mkdir()
+            (wd / "docs" / "openapi.json").write_text('{"openapi":"3.1.0","paths":{}}', encoding="utf-8")
+            qa = gpu_planner.audit_diff_with_qa(
+                wd,
+                ["backend/src/routes/secret.ts"],
+                "+router.get('/api/secret')",
+                "",
+                "http://127.0.0.1:9",
+                "missing",
+            )
+            self.assertFalse(qa["approved"])
+            self.assertTrue(any("openapi.json" in d["detail"] for d in qa["defects"]))
 
     def test_repo_map_flexible_edit_policy_guard_stuck_and_condenser(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -218,6 +295,19 @@ class GpuMultiAgentTests(unittest.TestCase):
             self.assertIn("REPO_MAP (Symbols)", rmap)
             self.assertIn("locations", rmap)
             self.assertIn("GET /health", rmap)
+
+            # Inspection a la demande (read_files + grep + blocage traversal/.env)
+            (wd / ".env").write_text("SECRET=top\n", encoding="utf-8")
+            insp = gpu_context.inspect_requested_context(
+                wd,
+                {
+                    "read_files": [{"path": "backend/src/routes/health.ts", "start": 1, "end": 3}, {"path": ".env", "start": 1, "end": 5}],
+                    "grep": "makeRouter",
+                },
+                allowed_dirs=("backend",),
+            )
+            self.assertIn("makeRouter", insp)
+            self.assertNotIn("SECRET=top", insp)
 
             for i in range(8):
                 gpu_context.record_gpu_memory(wd, sprint_summary=f"Sprint {i}", token_delta=(100, 50))

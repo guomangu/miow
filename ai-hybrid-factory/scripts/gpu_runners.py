@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execution bornee par timeouts, capture de logs runtime, isolation DB/Redis et aide patch."""
+"""Execution bornee (killpg), isolation DB/Redis sans su, PolicyGuard et StuckDetector."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -18,10 +19,44 @@ from typing import IO
 from gpu_context import urlopen_no_proxy
 
 SECRET_TOKEN_RE = re.compile(
-    r"(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+    r"(?:"
+    r"sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"
+    r"|ghp_[A-Za-z0-9]{20,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"|AIza[0-9A-Za-z_-]{20,}"
+    r"|AKIA[0-9A-Z]{16}"
+    r"|xox[baprs]-[A-Za-z0-9-]{10,}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r")"
 )
-SYNC_HTTP_RE = re.compile(r"\b(?:fetch|axios|urllib\.request\.urlopen|http\.request|https\.request)\s*\(")
-DANGEROUS_SH_RE = re.compile(r"(?:\|\s*head\b|rm\s+-rf\s+/\s|:\(\)\s*\{)")
+SYNC_HTTP_RE = re.compile(
+    r"\b(?:fetch|axios(?:\.(?:get|post|put|patch|delete|request))?|urllib\.request\.urlopen|http\.request|https\.request)\s*\("
+)
+UNSAFE_CODE_RE = re.compile(r"(?:\bsql\.raw\s*\(|\beval\s*\(|\bnew\s+Function\s*\()")
+DANGEROUS_SH_RE = re.compile(
+    r"(?:\|\s*head\b|rm\s+-rf\s+/\s|:\(\)\s*\{|\bsed\s+-i(?:\s|$)|(?:curl|wget)[^|\n]*\|\s*(?:ba)?sh\b|\bchmod\s+777\b)"
+)
+BASH_TRAP31_RE = re.compile(r"^[^#\n]*&&[^#\n]*\n\s*\}", re.MULTILINE)
+
+
+def _terminate_proc_group(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name != "nt":
+        try:
+            pgid = os.getpgid(proc.pid)
+            os.killpg(pgid, signal.SIGTERM)
+            proc.wait(timeout=1.5)
+            return
+        except Exception:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except Exception:
+                pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
 
 
 def run_cmd(
@@ -31,33 +66,55 @@ def run_cmd(
     timeout_sec: int,
     label: str,
 ) -> tuple[bool, str]:
-    """Execute une commande avec timeout strict et retour d'erreur exploitable par l'agent."""
+    """Execute une commande dans son propre groupe de processus avec teardown complet sur timeout."""
     try:
-        proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout_sec)
-        output = (proc.stdout + "\n" + proc.stderr).strip()
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=(os.name != "nt"),
+        )
+    except OSError as exc:
+        return False, f"[{label}] Erreur lancement : {exc}"
+
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_sec)
+        output = ((stdout or "") + "\n" + (stderr or "")).strip()
         if proc.returncode != 0:
             return False, f"[{label}]\n{output}".strip()
         return True, output
-    except subprocess.TimeoutExpired as exc:
-        partial = ((exc.stdout or "") if isinstance(exc.stdout, str) else "") + "\n" + (
-            (exc.stderr or "") if isinstance(exc.stderr, str) else ""
-        )
-        return False, f"[{label}] TIMEOUT apres {timeout_sec}s (verifier boucle/socket ouvert).\n{partial[-1500:]}".strip()
+    except subprocess.TimeoutExpired:
+        _terminate_proc_group(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=2)
+        except Exception:
+            stdout, stderr = "", ""
+        partial = ((stdout or "") + "\n" + (stderr or "")).strip()
+        return False, f"[{label}] TIMEOUT apres {timeout_sec}s (groupe processus tue).\n{partial[-1500:]}".strip()
 
 
 def has_node_deps(workdir: Path, pkg_dir: Path) -> bool:
     return (pkg_dir / "node_modules").exists() or (workdir / "node_modules").exists()
 
 
-def wait_http_ok(url: str, timeout_sec: float = 12.0) -> bool:
+def wait_http_ok(
+    url: str,
+    timeout_sec: float = 12.0,
+    proc: subprocess.Popen[str] | None = None,
+) -> bool:
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
+        if proc is not None and proc.poll() is not None:
+            return False
         try:
             with urlopen_no_proxy(url, timeout=1.5) as resp:
                 if resp.status < 500:
                     return True
         except Exception:
-            time.sleep(0.3)
+            time.sleep(0.25)
     return False
 
 
@@ -66,7 +123,7 @@ def spawn_ephemeral_services(
     env: dict[str, str],
     log_dir: Path,
 ) -> tuple[list[subprocess.Popen[str]], list[Path], list[IO[str]]]:
-    """Demarre mock/backend/harvester en capturant leurs stack traces runtime dans logs/."""
+    """Demarre mock/backend/harvester avec fail-fast et capture des stack traces runtime."""
     procs: list[subprocess.Popen[str]] = []
     log_paths: list[Path] = []
     handles: list[IO[str]] = []
@@ -77,13 +134,26 @@ def spawn_ephemeral_services(
         fh = lp.open("w", encoding="utf-8")
         handles.append(fh)
         log_paths.append(lp)
-        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=fh, stderr=subprocess.STDOUT, text=True)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdout=fh,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=(os.name != "nt"),
+        )
         procs.append(proc)
-        wait_http_ok(health_url, wait_s)
+        if not wait_http_ok(health_url, wait_s, proc=proc):
+            fh.flush()
+            if proc.poll() is not None:
+                with lp.open("a", encoding="utf-8") as append_fh:
+                    append_fh.write(f"\n[{name}] arret premature code={proc.returncode}\n")
 
+    mock_port = env.get("MOCK_API_PORT", "3999")
     mock_server = workdir / "tests" / "mocks" / "external_api_server.mjs"
     if mock_server.exists() and shutil.which("node"):
-        _launch("mock", ["node", str(mock_server)], workdir, "http://127.0.0.1:3999/health", 5.0)
+        _launch("mock", ["node", str(mock_server)], workdir, f"http://127.0.0.1:{mock_port}/health", 5.0)
 
     backend_dir = workdir / "backend"
     if (backend_dir / "src" / "index.ts").exists() and has_node_deps(workdir, backend_dir) and shutil.which("pg_isready"):
@@ -113,12 +183,12 @@ def spawn_ephemeral_services(
 def stop_processes(procs: list[subprocess.Popen[str]], handles: list[IO[str]] | None = None) -> None:
     for proc in reversed(procs):
         if proc.poll() is None:
-            proc.terminate()
+            _terminate_proc_group(proc)
     for proc in reversed(procs):
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=4)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            _terminate_proc_group(proc)
     for fh in handles or []:
         try:
             fh.close()
@@ -146,12 +216,34 @@ def _replace_db_in_url(db_url: str, new_db: str) -> str:
     return urllib.parse.urlunparse(parsed._replace(path=f"/{new_db}"))
 
 
+def _pg_tcp_params(env: dict[str, str]) -> tuple[str, str, str, str, str]:
+    parsed = urllib.parse.urlparse(env.get("DATABASE_URL", ""))
+    host = parsed.hostname or env.get("DB_HOST", "127.0.0.1")
+    port = str(parsed.port or env.get("DB_PORT", "5432"))
+    user = urllib.parse.unquote(parsed.username) if parsed.username else env.get("POSTGRES_USER", "postgres")
+    password = urllib.parse.unquote(parsed.password) if parsed.password else env.get("POSTGRES_PASSWORD", "postgres_password")
+    base_db = (parsed.path.lstrip("/") if parsed.path else "") or env.get("POSTGRES_DB", "universal_db")
+    return host, port, user, password, base_db
+
+
+def _run_psql(host: str, port: str, user: str, password: str, db: str, sql_stmt: str) -> subprocess.CompletedProcess[str]:
+    pg_env = os.environ.copy()
+    if password:
+        pg_env["PGPASSWORD"] = password
+    return subprocess.run(
+        ["psql", "-h", host, "-p", port, "-U", user, "-d", db, "-v", "ON_ERROR_STOP=1", "-c", sql_stmt],
+        env=pg_env,
+        capture_output=True,
+        text=True,
+    )
+
+
 def prepare_isolated_worker_env(
     base_env: dict[str, str],
     worker_name: str,
     worker_idx: int,
 ) -> dict[str, str]:
-    """Isole Redis DB et base PostgreSQL par worker pour execution parallele sans collision."""
+    """Isole Redis DB et base PostgreSQL via TCP pur (sans su) par worker."""
     env = dict(base_env)
     redis_url = env.get("REDIS_URL", "redis://127.0.0.1:6379")
     r_parsed = urllib.parse.urlparse(redis_url)
@@ -160,23 +252,41 @@ def prepare_isolated_worker_env(
 
     safe_name = re.sub(r"[^a-z0-9_]", "_", worker_name.lower())
     db_name = f"factory_wt_{safe_name}"
+    host, port, user, password, base_db = _pg_tcp_params(env)
+
     if shutil.which("psql") and shutil.which("pg_isready"):
-        pg = subprocess.run(["pg_isready", "-h", "127.0.0.1", "-p", env.get("DB_PORT", "5432")], capture_output=True)
+        pg = subprocess.run(["pg_isready", "-h", host, "-p", port], capture_output=True)
         if pg.returncode == 0:
-            base_db = env.get("POSTGRES_DB", "universal_db")
-            pg_user = env.get("POSTGRES_USER", "postgres")
-            subprocess.run(
-                ["su", "-", pg_user, "-c", f"psql -c 'DROP DATABASE IF EXISTS {db_name};'"],
-                capture_output=True,
-            )
-            created = subprocess.run(
-                ["su", "-", pg_user, "-c", f"psql -c 'CREATE DATABASE {db_name} TEMPLATE {base_db};'"],
-                capture_output=True,
-            )
-            if created.returncode == 0 and "DATABASE_URL" in env:
+            _run_psql(host, port, user, password, "postgres", f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE);')
+            created = _run_psql(host, port, user, password, "postgres", f'CREATE DATABASE "{db_name}" TEMPLATE "{base_db}";')
+            if created.returncode != 0:
+                _run_psql(
+                    host,
+                    port,
+                    user,
+                    password,
+                    "postgres",
+                    f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{base_db}' AND pid <> pg_backend_pid();",
+                )
+                created = _run_psql(host, port, user, password, "postgres", f'CREATE DATABASE "{db_name}" TEMPLATE "{base_db}";')
+            if created.returncode != 0:
+                created = _run_psql(host, port, user, password, "postgres", f'CREATE DATABASE "{db_name}";')
+                if created.returncode == 0:
+                    _run_psql(host, port, user, password, db_name, "CREATE EXTENSION IF NOT EXISTS postgis;")
+            if created.returncode == 0:
                 env["POSTGRES_DB"] = db_name
-                env["DATABASE_URL"] = _replace_db_in_url(env["DATABASE_URL"], db_name)
+                if "DATABASE_URL" in env:
+                    env["DATABASE_URL"] = _replace_db_in_url(env["DATABASE_URL"], db_name)
     return env
+
+
+def cleanup_isolated_worker_env(worker_env: dict[str, str]) -> None:
+    """Supprime proprement la base temporaire `factory_wt_*` a la fin du worker."""
+    db_name = worker_env.get("POSTGRES_DB", "")
+    if not db_name.startswith("factory_wt_") or not shutil.which("psql"):
+        return
+    host, port, user, password, _ = _pg_tcp_params(worker_env)
+    _run_psql(host, port, user, password, "postgres", f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE);')
 
 
 def run_scoped_checks(
@@ -185,7 +295,7 @@ def run_scoped_checks(
     env: dict[str, str],
     cmd_timeout: int = 90,
 ) -> tuple[bool, str]:
-    """Validation rapide ciblee par workspace (tsc + tests du scope, sans build Expo complet)."""
+    """Validation rapide ciblee par workspace (tsc + schema SQL isole + tests du scope)."""
     outputs: list[str] = []
     ok = True
     for ws in workspaces:
@@ -197,12 +307,23 @@ def run_scoped_checks(
             if not tc_ok:
                 ok = False
 
+    backend_dir = workdir / "backend"
+    if any(w in {"backend", "contract"} for w in workspaces) and (backend_dir / "src" / "db").exists() and has_node_deps(workdir, backend_dir):
+        if shutil.which("pg_isready"):
+            host, port, _, _, _ = _pg_tcp_params(env)
+            if subprocess.run(["pg_isready", "-h", host, "-p", port], capture_output=True).returncode == 0:
+                if (workdir / "node_modules" / ".bin" / "drizzle-kit").exists() or (backend_dir / "node_modules" / ".bin" / "drizzle-kit").exists():
+                    sql_ok, sql_out = run_cmd(["npx", "--workspace=backend", "drizzle-kit", "push", "--force"], workdir, env, cmd_timeout, "sql:scope")
+                    if not sql_ok:
+                        ok = False
+                        outputs.append(sql_out)
+
     unit_dir = workdir / "tests" / "unit"
     if unit_dir.exists():
         ts_tests = sorted(
             p
             for p in list(unit_dir.rglob("*.test.ts")) + list(unit_dir.rglob("*.test.mts"))
-            if any(ws in str(p) for ws in workspaces) or "monorepo" in p.name
+            if any(ws in str(p) for ws in workspaces) or "monorepo" in p.name or "contracts" in p.name
         )
         if ts_tests and shutil.which("npx") and has_node_deps(workdir, workdir / "backend"):
             ts_ok, ts_out = run_cmd(
@@ -304,14 +425,19 @@ def apply_flexible_edit(rel_path: str, current_text: str, search_block: str, rep
 
 
 def check_policy_guard(rel_path: str, content: str) -> tuple[bool, str]:
-    """Garde-fou temps reel (type Goose) bloquant secrets, HTTP synchrone backend/ et pieges Bash."""
+    """Garde-fou temps reel multi-couches (secrets, HTTP synchrone backend/, SQL/eval, pieges Bash)."""
     if SECRET_TOKEN_RE.search(content):
         return False, f"PolicyGuard : secret ou cle privee detectee dans {rel_path}"
     norm = rel_path.replace("\\", "/")
-    if norm.startswith("backend/src/routes/") and SYNC_HTTP_RE.search(content):
+    if norm.startswith("backend/src/") and SYNC_HTTP_RE.search(content):
         return False, f"PolicyGuard : appel HTTP externe synchrone interdit dans {rel_path} (pousser en BullMQ 202)"
-    if norm.endswith(".sh") and DANGEROUS_SH_RE.search(content):
-        return False, f"PolicyGuard : construction shell dangereuse ou interdite (`| head` / `rm -rf /`) dans {rel_path}"
+    if norm.startswith(("backend/", "harvester/", "frontend/")) and UNSAFE_CODE_RE.search(content):
+        return False, f"PolicyGuard : primitive dangereuse (`sql.raw`/`eval`/`new Function`) interdite dans {rel_path}"
+    if norm.endswith(".sh"):
+        if DANGEROUS_SH_RE.search(content):
+            return False, f"PolicyGuard : construction shell dangereuse ou non portable (`sed -i` / `| head` / `rm -rf /`) dans {rel_path}"
+        if BASH_TRAP31_RE.search(content):
+            return False, f"PolicyGuard : piege Bash #31 (`A && B` en fin de fonction sous `set -e`) detecte dans {rel_path}"
     return True, ""
 
 
@@ -373,7 +499,7 @@ class StuckDetector:
         if self.error_streak >= self.limit:
             return True, f"stalled_same_error ({self.error_streak} echecs identiques sig={err_h})", ""
         if self.oscillation_hits >= self.limit:
-            return True, f"stalled_oscillation (ping-pong sur etats deja vus)", ""
+            return True, "stalled_oscillation (ping-pong sur etats deja vus)", ""
 
         hint = ""
         if self.error_streak == self.limit - 1 or self.oscillation_hits >= 1:

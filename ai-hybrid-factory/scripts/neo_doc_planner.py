@@ -202,6 +202,8 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
     """Genere un NEXT_SPRINT.md propre et exploitable sans API distante."""
     cycle_report = _read_bounded(workdir / "docs" / "CYCLE_REPORT.md", 3000)
     qa_json_path = workdir / "logs" / "localhost_qa.json"
+    qa_fb_path = workdir / "logs" / "qa_feedback.md"
+    gpu_summary_path = workdir / "logs" / "gpu_cycle_summary.json"
     audit_path = workdir / "docs" / "IMPROVEMENT_AUDIT.md"
 
     has_code = _has_codebase_files(workdir)
@@ -214,6 +216,25 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
             for r in qa.get("route_audits", []):
                 for d in r.get("defects", []):
                     defects.append(f"[{d.get('severity', 'medium')}] {d.get('route', '/')}: {d.get('detail', '')}")
+        except Exception:
+            pass
+
+    qa_auditor_failed = False
+    qa_auditor_items: list[str] = []
+    if qa_fb_path.exists():
+        fb_txt = qa_fb_path.read_text(encoding="utf-8", errors="ignore")
+        if "CORRECTIONS REQUISES" in fb_txt:
+            qa_auditor_failed = True
+            for ln in fb_txt.splitlines():
+                if ln.strip() and ln.strip()[0].isdigit():
+                    qa_auditor_items.append(ln.strip())
+
+    gpu_failed = False
+    if gpu_summary_path.exists():
+        try:
+            gs = json.loads(gpu_summary_path.read_text(encoding="utf-8"))
+            if gs.get("status") not in {"success", "tests_ok_no_llm", None}:
+                gpu_failed = True
         except Exception:
             pass
 
@@ -232,6 +253,12 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
         objectives.append("Creer les premiers tests unitaires dans `tests/unit/`.")
     if integration_failed:
         objectives.append("Corriger en priorite les erreurs d'integration signalees dans `docs/CYCLE_REPORT.md`.")
+    if qa_auditor_failed:
+        objectives.append(
+            "Corriger les remarques QA & Securite de `logs/qa_feedback.md` : " + (" ; ".join(qa_auditor_items[:3]) or "voir logs/qa_feedback.md")
+        )
+    if gpu_failed:
+        objectives.append("Resoudre l'echec ou stagnation du dernier cycle GPU (`logs/gpu_cycle_summary.json`).")
     if defects:
         objectives.append(
             "Corriger les defauts visuels/HTML detectes sur localhost : " + " ; ".join(defects[:5])
@@ -269,6 +296,8 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
         has_code
         and has_tests
         and (not integration_failed)
+        and (not qa_auditor_failed)
+        and (not gpu_failed)
         and (not defects)
         and (not top_action or "Priorite #1" not in top_action)
     )
@@ -298,6 +327,8 @@ def main(argv: list[str] | None = None) -> int:
             "=== OPENAPI_CONTRACT ===\n" + _read_bounded(workdir / "docs" / "openapi.json", 3000),
             "=== GPU_MEMORY ===\n" + _read_bounded(workdir / "logs" / "gpu_memory.json", 2500),
             "=== CYCLE_REPORT ===\n" + _read_bounded(workdir / "docs" / "CYCLE_REPORT.md", 3500),
+            "=== QA_FEEDBACK ===\n" + _read_bounded(workdir / "logs" / "qa_feedback.md", 2500),
+            "=== GPU_CYCLE_SUMMARY ===\n" + _read_bounded(workdir / "logs" / "gpu_cycle_summary.json", 1500),
             "=== VISUAL_DEFECTS_REPORT ===\n" + _read_bounded(workdir / "docs" / "VISUAL_DEFECTS_REPORT.md", 3500),
             "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(workdir / "docs" / "IMPROVEMENT_AUDIT.md", 3500),
             "=== ARCHITECTURE ===\n" + _read_bounded(workdir / "docs" / "ARCHITECTURE.md", 3500),

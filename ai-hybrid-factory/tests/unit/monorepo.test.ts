@@ -79,6 +79,47 @@ describe('backend Hono local-first & async 202', () => {
     })
     assert.equal((await downApp.request('/health')).status, 503)
   })
+
+  it('enforces Bearer AUTH_SECRET, sliding rate limit, X-Request-Id and /api/cache routes', async () => {
+    const app = createApp({
+      authSecret: 'super-secret-token',
+      authRequired: true,
+      rateLimitMax: 2,
+      harvest: {
+        enqueue: async (adapter, payload) => ({ queue: `harvest-${adapter}`, jobId: `sha1-${payload.externalId}` }),
+      },
+      cache: {
+        getCacheStats: async () => ({ total: 5, spatial: 3 }),
+        purgeExpiredCache: async () => 2,
+      },
+    })
+
+    const unauth = await app.request('/api/harvest/example', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-request-id': 'req-trace-001' },
+      body: JSON.stringify({ externalId: '1' }),
+    })
+    assert.equal(unauth.status, 401)
+    assert.equal(unauth.headers.get('x-request-id'), 'req-trace-001')
+
+    const authed = await app.request('/api/harvest/example', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer super-secret-token' },
+      body: JSON.stringify({ externalId: '2' }),
+    })
+    assert.equal(authed.status, 202)
+
+    const limited = await app.request('/api/harvest/example', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer super-secret-token' },
+      body: JSON.stringify({ externalId: '3' }),
+    })
+    assert.equal(limited.status, 429)
+
+    const statsRes = await app.request('/api/cache/stats')
+    assert.equal(statsRes.status, 200)
+    assert.deepEqual(await statsRes.json(), { total: 5, spatial: 3 })
+  })
 })
 
 describe('harvester ACL Zod, WGS 84 bounds & graceful degradation', () => {

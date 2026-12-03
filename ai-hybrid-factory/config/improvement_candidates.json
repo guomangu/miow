@@ -65,6 +65,105 @@
       "source_license": "MIT",
       "category": "portability",
       "status": "implemented"
+    },
+    {
+      "title": "[OpenHands + MetaGPT] Staging transactionnel, Contract Gate & rollback inter-sprints",
+      "source": "OpenHands (MIT) / MetaGPT (MIT)",
+      "how_better": "scripts/gpu_transactions.py + Contract Gate bloquant dans gpu_multiagent.py : rejet des workers en echec, detection des collisions de fichiers et rollback snapshot sur echec global/QA.",
+      "impact": 10,
+      "dna_alignment": 10,
+      "effort": 3,
+      "source_license": "MIT",
+      "category": "reliability",
+      "status": "implemented"
+    },
+    {
+      "title": "[vLLM + Cline + Aider] KV-Cache Prefix-First, contexte par graphe d'imports & inspection read_files/grep",
+      "source": "vLLM (Apache-2.0) / Cline (Apache-2.0) / Aider (Apache-2.0)",
+      "how_better": "SHARED_SYSTEM_PREFIX immuable en tete, variables en fin de prompt, classement par graphe d'imports et outil d'inspection bornee avant edition + retries LLM.",
+      "impact": 9,
+      "dna_alignment": 10,
+      "effort": 3,
+      "source_license": "Apache-2.0",
+      "category": "context-architecture",
+      "status": "implemented"
+    },
+    {
+      "title": "[SWE-agent + Testcontainers] Teardown killpg, isolation PostgreSQL TCP sans su & crash-fast",
+      "source": "SWE-agent (MIT) / Testcontainers (MIT)",
+      "how_better": "run_cmd isole par groupe de processus (os.killpg), isolation PG via TCP/PGPASSWORD avec cleanup_isolated_worker_env et fail-fast sur services ephemeres.",
+      "impact": 9,
+      "dna_alignment": 9,
+      "effort": 3,
+      "source_license": "MIT",
+      "category": "execution-isolation",
+      "status": "implemented"
+    },
+    {
+      "title": "[Goose + Semgrep + Aider] PolicyGuard etendu, Repo Map PageRank & parite OpenAPI/Routes",
+      "source": "Goose (Apache-2.0) / Semgrep (LGPL-2.1 clean-room) / Aider (Apache-2.0)",
+      "how_better": "Blocage HTTP synchrone sur tout backend/src/, sql.raw/eval, AWS/Anthropic/Slack tokens, sed -i et piege Bash #31 ; PageRank sur graphe d'imports ; --check parite OpenAPI/routes.",
+      "impact": 9,
+      "dna_alignment": 9,
+      "effort": 3,
+      "source_license": "Apache-2.0",
+      "category": "security",
+      "status": "implemented"
+    },
+    {
+      "title": "[SWE-agent + OpenHands] Auditeur QA non contournable & re-audit post-fix",
+      "source": "SWE-agent (MIT) / OpenHands (MIT)",
+      "how_better": "Bloquage deterministe sur defauts statiques high/critical meme sans LLM, re-audit QA apres correctifs et propagation de qa_feedback.md au planner.",
+      "impact": 8,
+      "dna_alignment": 10,
+      "effort": 2,
+      "source_license": "MIT",
+      "category": "quality",
+      "status": "implemented"
+    },
+    {
+      "title": "[SkyPilot + dstack] Session GPU chaude reutilisable, liste noire d'offres & env SSH sur",
+      "source": "SkyPilot (Apache-2.0) / dstack (MPL-2.0)",
+      "how_better": "GPU_REUSE_WARM_INSTANCE en mode autonome avec suivi cout temps reel et trap cleanup, liste noire .bad_vast_offers, transport .vast_remote_env par shlex et preflight disque/CUDA + cache npm ci.",
+      "impact": 9,
+      "dna_alignment": 9,
+      "effort": 4,
+      "source_license": "Apache-2.0",
+      "category": "cost-optimization",
+      "status": "implemented"
+    },
+    {
+      "title": "[Playwright + DevTools] Sonde BrowserOS interactive CSR, console/reseau & boucle feedback JSON",
+      "source": "Playwright (Apache-2.0) / Chrome DevTools",
+      "how_better": "Capture console/pageerror/HTTP>=500, verification contraste et clic actif data-agent-action + CustomEvent, distinction coquille CSR, --ingest-browseros et fallback headless Chromium.",
+      "impact": 9,
+      "dna_alignment": 10,
+      "effort": 3,
+      "source_license": "Apache-2.0",
+      "category": "visual-qa",
+      "status": "implemented"
+    },
+    {
+      "title": "[Aider + OpenHands] Audit de tests par graphe d'imports, harvest 6 axes & planner ferme",
+      "source": "Aider (Apache-2.0) / OpenHands (MIT)",
+      "how_better": "Extraction integrale des imports de tests/ (sans troncature 3000 chars), dissection concurrentielle 6 axes dedupliquee et blocage .DONE dans neo_doc_planner si qa_feedback ou cycle GPU echoue.",
+      "impact": 8,
+      "dna_alignment": 10,
+      "effort": 3,
+      "source_license": "MIT",
+      "category": "continuous-improvement",
+      "status": "implemented"
+    },
+    {
+      "title": "[Hono + TanStack Query] Invalidation GeoHash-6, AUTH_SECRET + Rate-Limit & file hors-ligne DLQ",
+      "source": "Hono Middleware (MIT) / TanStack Query (MIT)",
+      "how_better": "Invalidation cellulaire GeoHash-6 dans harvester + purge lazy/API, X-Request-Id + Bearer AUTH_SECRET (timing-safe) + rate-limit glissant sur mutations et dead-lettering des erreurs 4xx permanentes.",
+      "impact": 9,
+      "dna_alignment": 10,
+      "effort": 3,
+      "source_license": "MIT",
+      "category": "app-reliability",
+      "status": "implemented"
     }
   ]
 }

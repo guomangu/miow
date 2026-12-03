@@ -1,5 +1,6 @@
 // Script BrowserOS neo (`browseros-neo:run`) pour tester un site sur localhost,
-// verifier ses elements interactifs et detecter les defauts visuels manques en desktop et mobile.
+// verifier ses elements interactifs (`data-agent-*` + `factory:action-status`),
+// capturer erreurs console/reseau et detecter les defauts visuels en desktop et mobile.
 // Note : `visual_qa_probe.py` genere aussi `logs/browseros_run_ready.js` avec les valeurs de `.env`.
 
 const BASE_URL = "http://localhost:8081";
@@ -14,6 +15,59 @@ const results = [];
 for (const route of ROUTES.slice(0, 5)) {
   const url = BASE_URL.replace(/\/+$/, "") + route;
   const page = await browser.open(url);
+
+  // Hook runtime console, pageerror, fetch failures et CustomEvents avant interaction
+  await page.evaluateInPage(() => {
+    if (window.__factoryRuntimeHooked) return;
+    window.__factoryRuntimeHooked = true;
+    window.__factoryAgentEvents = [];
+    window.__factoryConsoleErrors = [];
+    window.__factoryNetworkErrors = [];
+
+    window.addEventListener("factory:action-status", (ev) => {
+      if (ev && ev.detail) window.__factoryAgentEvents.push(ev.detail);
+    });
+    window.addEventListener("error", (ev) => {
+      window.__factoryConsoleErrors.push(ev.message || "Uncaught error");
+    });
+    window.addEventListener("unhandledrejection", (ev) => {
+      window.__factoryConsoleErrors.push(String(ev.reason || "Unhandled rejection"));
+    });
+    const origConsoleError = console.error.bind(console);
+    console.error = (...args) => {
+      window.__factoryConsoleErrors.push(args.map((a) => String(a)).join(" ").slice(0, 200));
+      origConsoleError(...args);
+    };
+    if (typeof window.fetch === "function") {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (...args) => {
+        try {
+          const resp = await origFetch(...args);
+          if (resp.status >= 500) {
+            window.__factoryNetworkErrors.push(`HTTP ${resp.status} ${String(args[0])}`);
+          }
+          return resp;
+        } catch (err) {
+          window.__factoryNetworkErrors.push(`NET_ERR ${String(args[0])}: ${err && err.message ? err.message : err}`);
+          throw err;
+        }
+      };
+    }
+  });
+
+  // Exercer un controle interactif non destructif pour verifier l'emission CustomEvent
+  await page.evaluateInPage(() => {
+    const controls = [...document.querySelectorAll("[data-agent-action]")];
+    const safeBtn = controls.find((el) => {
+      const act = (el.getAttribute("data-agent-action") || "").toLowerCase();
+      return act && !act.includes("delete") && !act.includes("destroy") && !el.disabled;
+    });
+    if (safeBtn && typeof safeBtn.click === "function") {
+      safeBtn.click();
+    }
+  });
+  await new Promise((r) => setTimeout(r, 350));
+
   const snap = await page.snapshot({ mode: "interactive", depth: 6 });
   const viewportChecks = [];
 
@@ -80,13 +134,17 @@ for (const route of ROUTES.slice(0, 5)) {
 
       const emptyInteractives = [];
       const zeroBoxInteractives = [];
-      for (const el of document.querySelectorAll("a, button, input, select, textarea")) {
+      const lowContrast = [];
+      for (const el of document.querySelectorAll("a, button, input, select, textarea, [role='button']")) {
         const style = window.getComputedStyle(el);
         if (style.display === "none" || style.visibility === "hidden") continue;
         const rect = el.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) {
           zeroBoxInteractives.push(el.tagName.toLowerCase());
           continue;
+        }
+        if (style.color && style.backgroundColor && style.color === style.backgroundColor && !style.backgroundColor.includes("0)")) {
+          lowContrast.push((el.innerText || el.tagName).trim().slice(0, 30));
         }
         if (el.tagName === "A" || el.tagName === "BUTTON") {
           const label = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
@@ -109,6 +167,13 @@ for (const route of ROUTES.slice(0, 5)) {
           detail: `Boutons/liens sans texte ni aria-label (${emptyInteractives.length})`,
         });
       }
+      if (lowContrast.length > 0) {
+        defects.push({
+          type: "low-contrast",
+          severity: "high",
+          detail: `Contraste nul (couleur=fond) sur ${lowContrast.length} element(s): ${lowContrast.slice(0, 3).join(", ")}`,
+        });
+      }
 
       const clippedText = [];
       for (const el of document.querySelectorAll("h1, h2, h3, p, button, a, nav")) {
@@ -127,7 +192,7 @@ for (const route of ROUTES.slice(0, 5)) {
       }
 
       const bodyText = (document.body && document.body.innerText) || "";
-      const templateLeaks = bodyText.match(/\{\{[^}]+\}\}|undefined|NaN/g) || [];
+      const templateLeaks = bodyText.match(/\{\{[^}]+\}\}|\b(?:undefined|NaN)\b/g) || [];
       if (templateLeaks.length > 0) {
         defects.push({
           type: "template-leak",
@@ -136,11 +201,20 @@ for (const route of ROUTES.slice(0, 5)) {
         });
       }
 
-      if (!window.__factoryAgentHooked) {
-        window.__factoryAgentHooked = true;
-        window.__factoryAgentEvents = [];
-        window.addEventListener("factory:action-status", (ev) => {
-          if (ev && ev.detail) window.__factoryAgentEvents.push(ev.detail);
+      const consoleErrs = window.__factoryConsoleErrors || [];
+      if (consoleErrs.length > 0) {
+        defects.push({
+          type: "console-error",
+          severity: "high",
+          detail: `Erreurs console/JS (${consoleErrs.length}): ${consoleErrs.slice(0, 3).join(" | ")}`,
+        });
+      }
+      const netErrs = window.__factoryNetworkErrors || [];
+      if (netErrs.length > 0) {
+        defects.push({
+          type: "network-error",
+          severity: "medium",
+          detail: `Requetes en echec (${netErrs.length}): ${netErrs.slice(0, 3).join(" | ")}`,
         });
       }
 
@@ -157,6 +231,14 @@ for (const route of ROUTES.slice(0, 5)) {
           detail: `Composants bloques en aria-busy=true: ${stuckBusy.map((s) => s.action).join(", ")}`,
         });
       }
+      const agentEvents = window.__factoryAgentEvents || [];
+      if (agentControls.length > 0 && agentEvents.length === 0) {
+        defects.push({
+          type: "missing-agent-event",
+          severity: "medium",
+          detail: "Aucun CustomEvent factory:action-status emis apres interaction sur data-agent-action",
+        });
+      }
 
       return {
         title: document.title,
@@ -164,7 +246,9 @@ for (const route of ROUTES.slice(0, 5)) {
         scrollHeight: docEl.scrollHeight,
         interactiveCount: document.querySelectorAll("a, button, input, select, textarea").length,
         agentControlsCount: agentControls.length,
-        agentEvents: window.__factoryAgentEvents || [],
+        agentEvents,
+        consoleErrorsCount: consoleErrs.length,
+        networkErrorsCount: netErrs.length,
         defects,
       };
     });

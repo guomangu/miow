@@ -150,6 +150,37 @@ class ImprovementLoopTests(unittest.TestCase):
             self.assertIn("36.00", audit_text)
             self.assertIn("Corriger viewport", sprint_text)
 
+    def test_import_based_coverage_and_multiaxis_competitor_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            (workdir / "backend" / "src").mkdir(parents=True)
+            (workdir / "tests" / "unit").mkdir(parents=True)
+            (workdir / "config").mkdir()
+            (workdir / "backend" / "src" / "covered.ts").write_text("export const ok = 1\n", encoding="utf-8")
+            (workdir / "backend" / "src" / "uncovered.ts").write_text("export const miss = 1\n", encoding="utf-8")
+            # Exceed 3000 chars before importing covered.ts to verify full-file scan
+            padding = "// pad\n" * 600
+            (workdir / "tests" / "unit" / "full.test.ts").write_text(
+                padding + "import { ok } from '../../backend/src/covered.js'\n", encoding="utf-8"
+            )
+            audit = improvement_loop.audit_internal_codebase(workdir)
+            titles = [c.title for c in audit]
+            self.assertFalse(any("src/covered.ts" in t for t in titles))
+            self.assertTrue(any("src/uncovered.ts" in t for t in titles))
+
+            comp = workdir / "comp_mit"
+            (comp / "tests").mkdir(parents=True)
+            (comp / "LICENSE").write_text("MIT License", encoding="utf-8")
+            (comp / ".pre-commit-config.yaml").write_text("repos: []\n", encoding="utf-8")
+            (comp / "Makefile").write_text("test:\n\techo ok\n", encoding="utf-8")
+            harvested = improvement_loop.harvest_competitors(
+                str(comp), known_titles={"[Harvest comp_mit] Adopter bonnes pratiques CI/Tests"}
+            )
+            h_titles = [h.title for h in harvested]
+            self.assertFalse(any("CI/Tests" in t for t in h_titles))
+            self.assertTrue(any("pre-commit" in t for t in h_titles))
+            self.assertTrue(any("Makefile/CLI" in t for t in h_titles))
+
 
 class VisualQaProbeTests(unittest.TestCase):
     def test_probe_detects_defects_and_preserves_manual_section(self) -> None:
@@ -198,6 +229,28 @@ class VisualQaProbeTests(unittest.TestCase):
                 self.assertIn("MANUEL-01", updated)
                 self.assertIn("AUTO-01", updated)
                 self.assertTrue((workdir / "logs" / "browseros_audit_manifest.json").exists())
+
+                # BrowserOS JSON ingestion + CSR shell classification
+                browseros_json = workdir / "logs" / "browseros_results.json"
+                browseros_json.write_text(
+                    json.dumps([
+                        {
+                            "route": "/valid",
+                            "url": f"{base_url}/valid",
+                            "viewports": [
+                                {"label": "mobile", "diagnostics": {"defects": [{"type": "console-error", "severity": "high", "detail": "TypeError x"}]}}
+                            ],
+                        }
+                    ]),
+                    encoding="utf-8",
+                )
+                rc2 = visual_qa_probe.main(
+                    ["--url", base_url, "--routes", "/valid", "--workdir", str(workdir), "--no-wait", "--ingest-browseros", str(browseros_json)]
+                )
+                self.assertEqual(rc2, 0)
+                qa_data = json.loads((workdir / "logs" / "localhost_qa.json").read_text(encoding="utf-8"))
+                self.assertTrue(qa_data.get("browseros_ingested"))
+                self.assertTrue(any(d["category"] == "browseros-console-error" for d in qa_data["route_audits"][0]["defects"]))
         finally:
             server.shutdown()
             server.server_close()

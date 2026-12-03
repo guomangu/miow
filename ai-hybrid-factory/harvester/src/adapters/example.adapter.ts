@@ -1,10 +1,11 @@
 import { sql } from 'drizzle-orm'
 import { z } from 'zod'
-import { getDb } from '../db/client.js'
-import { externalApiCache, locations } from '../db/schema.js'
 import { requireBaseUrl, type BaseAdapter, type JobPayload } from '../core/base-adapter.js'
 import { fetchJson } from '../core/http-client.js'
 import { chunkBatchIds } from '../core/spatial-buffer.js'
+import { invalidateSpatialCacheForPoints } from '../db/cache-invalidation.js'
+import { getDb } from '../db/client.js'
+import { externalApiCache, locations } from '../db/schema.js'
 
 export const SOURCE = 'example'
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000
@@ -61,6 +62,7 @@ export async function upsertNormalizedPlaces(rawInputs: unknown[]): Promise<Arra
           },
         })
     }
+    await invalidateSpatialCacheForPoints(tx, parsed)
   })
 
   return parsed.map((raw) => ({ source: SOURCE, externalId: raw.external_id ?? raw.id }))

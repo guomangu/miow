@@ -139,18 +139,29 @@ main() {
 
   start_localhost_stack || true
 
-  if FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/visual_qa_probe.py" \
-    --url "$LOCALHOST_URL" \
-    --routes "$LOCALHOST_ROUTES" \
-    --wait-sec "$LOCALHOST_WAIT_SEC" \
-    --viewports "$BROWSEROS_VIEWPORTS" \
-    --session-name "$BROWSEROS_SESSION_NAME" \
-    --workdir "$FACTORY_DIR"; then
+  local qa_args=(
+    --url "$LOCALHOST_URL"
+    --routes "$LOCALHOST_ROUTES"
+    --wait-sec "$LOCALHOST_WAIT_SEC"
+    --viewports "$BROWSEROS_VIEWPORTS"
+    --session-name "$BROWSEROS_SESSION_NAME"
+    --workdir "$FACTORY_DIR"
+  )
+  if [ -z "$BROWSEROS_AUTO_CMD" ]; then
+    qa_args+=(--headless-check)
+  fi
+
+  if FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/visual_qa_probe.py" "${qa_args[@]}"; then
     if [ -n "$BROWSEROS_AUTO_CMD" ]; then
       log "Execution du hook BrowserOS automatise (BROWSEROS_AUTO_CMD)"
       BROWSEROS_MANIFEST="$FACTORY_DIR/logs/browseros_audit_manifest.json" \
       BROWSEROS_PROBE_SCRIPT="$FACTORY_DIR/logs/browseros_run_ready.js" \
+      BROWSEROS_RESULTS_OUT="$FACTORY_DIR/logs/browseros_results.json" \
         bash -c "$BROWSEROS_AUTO_CMD" || warn "BROWSEROS_AUTO_CMD a retourne une erreur"
+      if [ -f "$FACTORY_DIR/logs/browseros_results.json" ]; then
+        FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/visual_qa_probe.py" \
+          "${qa_args[@]}" --no-wait --ingest-browseros "$FACTORY_DIR/logs/browseros_results.json" || true
+      fi
     fi
     log "Sonde localhost OK. Manifeste BrowserOS pret : logs/browseros_audit_manifest.json"
     log "Rapport visuel mis a jour : docs/VISUAL_DEFECTS_REPORT.md"

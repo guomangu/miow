@@ -297,6 +297,16 @@ class NeoDocPlannerAndFixturesTests(unittest.TestCase):
                 sprint = (workdir / "docs" / "NEXT_SPRINT.md").read_text(encoding="utf-8")
                 self.assertIn("Sprint Gemini Neon High", sprint)
                 self.assertTrue((workdir / ".DONE").exists())
+
+                # QA feedback unresolved blocks deterministic .DONE
+                (workdir / ".DONE").unlink()
+                (workdir / "backend" / "app.ts").write_text("export const x = 1\n", encoding="utf-8")
+                (workdir / "tests" / "unit" / "t.py").write_text("assert True\n", encoding="utf-8")
+                (workdir / "logs" / "qa_feedback.md").write_text("# QA\n- **Statut :** CORRECTIONS REQUISES\n1. **[HIGH]** `backend/app.ts` : Corriger erreur\n", encoding="utf-8")
+                (workdir / ".env").write_text("AUTO_MARK_DONE=true\nHOST_PLANNER_MODE=deterministic\n", encoding="utf-8")
+                self.assertEqual(neo_doc_planner.main(["--workdir", str(workdir)]), 0)
+                self.assertFalse((workdir / ".DONE").exists())
+                self.assertIn("logs/qa_feedback.md", (workdir / "docs" / "NEXT_SPRINT.md").read_text(encoding="utf-8"))
         finally:
             server.shutdown()
             server.server_close()
@@ -422,6 +432,35 @@ printf '%s|%s' "$SSH_HOST" "$SSH_PORT"
                 proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
                 expected = "root@10.0.0.5|22022" if fmt.startswith("ssh://") else "root@ssh4.vast.ai|33033"
                 self.assertEqual(proc.stdout, expected)
+
+    def test_pick_offer_blacklists_bad_offers_and_safe_remote_env(self) -> None:
+        supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            (root / "logs" / "history").mkdir(parents=True)
+            offers_json = json.dumps([
+                {"id": 101, "dph_total": 0.12, "num_gpus": 1, "gpu_name": "RTX_3090"},
+                {"id": 202, "dph_total": 0.15, "num_gpus": 1, "gpu_name": "RTX_4090"},
+            ])
+            (bin_dir / "vastai").write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' '{offers_json}'\n", encoding="utf-8")
+            (bin_dir / "vastai").chmod(0o755)
+            env_out = root / "logs" / ".vast_remote_env"
+            cmd = f"""
+export PATH="{bin_dir}:$PATH"
+export SUPERVISOR_LIBRARY_ONLY=1
+export FACTORY_DIR="{root}"
+export OLLAMA_FALLBACK_MODELS="qwen2.5-coder:14b, llama3:8b"
+source "{supervisor_path}"
+mark_offer_bad 101
+pick_offer
+write_remote_env_file "{env_out}" "/workspace" "qwen2.5-coder:32b" "26m"
+source "{env_out}"
+printf '%s|%s' "$OFFER_ID" "$OLLAMA_FALLBACK_MODELS"
+"""
+            proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            self.assertEqual(proc.stdout.strip().splitlines()[-1], "202|qwen2.5-coder:14b, llama3:8b")
 
     def test_external_mock_api_server_and_serve_static(self) -> None:
         mock_script = FACTORY_DIR / "tests" / "mocks" / "external_api_server.mjs"

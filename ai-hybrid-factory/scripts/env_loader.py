@@ -93,6 +93,8 @@ def validate_factory_env(env: dict[str, str]) -> list[str]:
         ("GPU_MAX_MICRO_SPRINTS", 1, 50),
         ("GPU_CHECKPOINT_INTERVAL_SEC", 0, 86400),
         ("GPU_MAX_FILE_LINES", 40, 2000),
+        ("GPU_MAX_WARM_CYCLES", 1, 50),
+        ("VAST_MIN_FREE_DISK_GB", 1, 5000),
         ("STAGNATION_LIMIT", 0, 100),
         ("IMPROVEMENT_MIN_DNA_ALIGN", 1, 10),
         ("VAST_MIN_VRAM_GB", 1, 1024),

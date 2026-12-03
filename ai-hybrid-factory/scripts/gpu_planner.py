@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planificateur GPU local (sans Neon) et Auditeur QA/Securite adversarial sur git diff."""
+"""Planificateur GPU local (sans Neon) et Auditeur QA/Securite non contournable."""
 
 from __future__ import annotations
 
@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from gpu_context import build_shared_prefix, chat_completion, load_gpu_memory
+from gpu_runners import check_policy_guard
 
 MONOREPO_WORKERS = ("backend", "harvester", "frontend")
 ICMS_WORKERS = ("control-plane", "mcp-server", "bootstrap", "fossbilling", "containers", "templates")
+ROUTE_DECL_RE = re.compile(r"\b(?:app|router)\.(?:get|post|put|patch|delete)\(\s*['\"]([^'\"]+)['\"]")
 
 
 def _read_bounded(path: Path, limit: int = 3500) -> str:
@@ -23,6 +25,32 @@ def _read_bounded(path: Path, limit: int = 3500) -> str:
 def _detect_available_workers(workdir: Path) -> list[str]:
     workers = [w for w in (*MONOREPO_WORKERS, *ICMS_WORKERS) if (workdir / w).is_dir()]
     return workers or ["backend"]
+
+
+def _to_openapi_path(hono_path: str) -> str:
+    return re.sub(r":([A-Za-z_][A-Za-z0-9_]*)", r"{\1}", hono_path)
+
+
+def check_openapi_route_parity(workdir: Path) -> list[str]:
+    """Verifie que toutes les routes backend (/api/*, /health, /openapi.json) existent dans docs/openapi.json."""
+    oa_path = workdir / "docs" / "openapi.json"
+    routes_dir = workdir / "backend" / "src" / "routes"
+    if not oa_path.exists() or not routes_dir.exists():
+        return []
+    try:
+        spec = json.loads(oa_path.read_text(encoding="utf-8"))
+        spec_paths = set((spec.get("paths") or {}).keys())
+    except Exception:
+        return ["docs/openapi.json invalide ou illisible"]
+
+    declared: set[str] = set()
+    for ts_file in sorted(routes_dir.glob("*.ts")):
+        text = ts_file.read_text(encoding="utf-8", errors="ignore")
+        for raw_route in ROUTE_DECL_RE.findall(text):
+            declared.add(_to_openapi_path(raw_route))
+
+    missing = sorted(p for p in declared if p not in spec_paths)
+    return [f"Route Hono absente de docs/openapi.json : {p}" for p in missing]
 
 
 def deterministic_sprint_plan(workdir: Path) -> dict[str, Any]:
@@ -66,6 +94,7 @@ def plan_micro_sprint(
             prefix,
             f"=== AVAILABLE_WORKERS ===\n{', '.join(available)}",
             "=== NEXT_SPRINT ===\n" + _read_bounded(workdir / "docs" / "NEXT_SPRINT.md", 3000),
+            "=== QA_FEEDBACK ===\n" + _read_bounded(workdir / "logs" / "qa_feedback.md", 2000),
             "=== CYCLE_REPORT ===\n" + _read_bounded(workdir / "docs" / "CYCLE_REPORT.md", 2000),
             "=== VISUAL_DEFECTS ===\n" + _read_bounded(workdir / "docs" / "VISUAL_DEFECTS_REPORT.md", 2000),
             "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(workdir / "docs" / "IMPROVEMENT_AUDIT.md", 2000),
@@ -81,7 +110,7 @@ def plan_micro_sprint(
         '{"diagnosis": "...", "done": false, "sprint_title": "...", "contract_goal": "", '
         '"tasks": [{"worker": "backend", "scope": ["backend"], "goal": "..."}]}.'
     )
-    user_prompt = f"Micro-sprint #{sprint_index}. Genere un plan precis, concis et sans recouvrement entre workers.\n\n{context}"
+    user_prompt = f"{context}\n\nMicro-sprint #{sprint_index}. Genere un plan precis, concis et sans recouvrement entre workers."
 
     plan = chat_completion(
         api_url=api_url,
@@ -121,7 +150,7 @@ def plan_micro_sprint(
 
 
 def _static_qa_checks(workdir: Path, changed_files: list[str], max_file_lines: int) -> list[dict[str, str]]:
-    """Verifications statiques deterministes avant ou avec l'auditeur LLM."""
+    """Verifications statiques deterministes independantes du LLM."""
     defects: list[dict[str, str]] = []
     secret_re = re.compile(r"EXPO_PUBLIC_[A-Z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD)", re.IGNORECASE)
 
@@ -133,10 +162,11 @@ def _static_qa_checks(workdir: Path, changed_files: list[str], max_file_lines: i
             continue
         text = p.read_text(encoding="utf-8", errors="ignore")
         lines = text.splitlines()
+        worker = rel.split("/", 1)[0]
         if p.suffix in {".ts", ".tsx", ".py", ".mjs"} and not rel.startswith("tests/") and len(lines) > max_file_lines:
             defects.append(
                 {
-                    "worker": rel.split("/", 1)[0],
+                    "worker": worker,
                     "severity": "medium",
                     "file": rel,
                     "detail": f"Fichier trop long ({len(lines)} lignes > {max_file_lines}) : decouper en helpers SRP.",
@@ -149,6 +179,27 @@ def _static_qa_checks(workdir: Path, changed_files: list[str], max_file_lines: i
                     "severity": "critical",
                     "file": rel,
                     "detail": "Variable sensible detectee dans EXPO_PUBLIC_* (interdit).",
+                }
+            )
+        pol_ok, pol_reason = check_policy_guard(rel, text)
+        if not pol_ok:
+            defects.append(
+                {
+                    "worker": worker,
+                    "severity": "critical",
+                    "file": rel,
+                    "detail": pol_reason,
+                }
+            )
+
+    if any(r.startswith("backend/src/") for r in changed_files):
+        for parity_err in check_openapi_route_parity(workdir):
+            defects.append(
+                {
+                    "worker": "backend",
+                    "severity": "high",
+                    "file": "docs/openapi.json",
+                    "detail": parity_err,
                 }
             )
     return defects
@@ -166,9 +217,9 @@ def audit_diff_with_qa(
     timeout_sec: int = 180,
     max_file_lines: int = 100,
 ) -> dict[str, Any]:
-    """Auditeur QA & Securite independant : inspecte le git diff et produit feedback.md."""
+    """Auditeur QA & Securite independant : inspecte le git diff et produit qa_feedback.md."""
     static_defects = _static_qa_checks(workdir, changed_files, max_file_lines)
-    critical_static = [d for d in static_defects if d["severity"] == "critical"]
+    blocking_static = [d for d in static_defects if d["severity"] in {"critical", "high"}]
 
     system_prompt = (
         "Tu es Senior QA & Security Auditor impitoyable. "
@@ -199,8 +250,8 @@ def audit_diff_with_qa(
     )
 
     llm_defects: list[dict[str, str]] = []
-    summary = "Audit QA statique valide"
-    approved = len(critical_static) == 0
+    summary = "Audit QA statique valide" if not static_defects else f"Audit QA statique : {len(static_defects)} remarque(s)"
+    approved = len(blocking_static) == 0
 
     if llm_audit and isinstance(llm_audit, dict):
         summary = str(llm_audit.get("summary", summary))
@@ -216,7 +267,7 @@ def audit_diff_with_qa(
                             "detail": str(item.get("detail", "")),
                         }
                     )
-        approved = bool(llm_audit.get("approved", True)) and not critical_static and not any(
+        approved = bool(llm_audit.get("approved", True)) and not blocking_static and not any(
             d["severity"] in {"critical", "high"} for d in llm_defects
         )
 

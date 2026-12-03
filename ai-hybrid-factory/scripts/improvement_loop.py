@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -141,18 +142,44 @@ def load_visual_defect_candidates(qa_json_path: Path) -> list[CandidateImproveme
     return items
 
 
-def audit_internal_codebase(workdir: Path, max_file_lines: int = 100) -> list[CandidateImprovement]:
-    """Phase 1 : Audit interne automatique des workspaces, scripts/ et documentation locale."""
-    items: list[CandidateImprovement] = []
-    unit_dir = workdir / "tests" / "unit"
+def _collect_tested_targets(workdir: Path) -> tuple[set[str], set[str]]:
+    """Extrait les chemins et modules reellement importes/testes dans tests/ (lecture integrale)."""
+    tested_rels: set[str] = set()
+    tested_modules: set[str] = set()
+    import_re = re.compile(
+        r"""(?:from\s+['"]([^'"]+)['"]|import\s+([A-Za-z0-9_./-]+)|from\s+([A-Za-z0-9_.]+)\s+import|require\(\s*['"]([^'"]+)['"]\s*\))"""
+    )
 
-    existing_tests_text = ""
-    if unit_dir.exists():
-        existing_tests_text = "\n".join(
-            p.name + p.read_text(encoding="utf-8", errors="ignore")[:3000]
-            for p in unit_dir.rglob("*")
-            if p.is_file() and p.suffix in {".py", ".ts", ".mts", ".mjs"}
-        )
+    for sub in ("tests/unit", "tests/integration"):
+        tdir = workdir / sub
+        if not tdir.exists():
+            continue
+        for p in tdir.rglob("*"):
+            if not p.is_file() or p.suffix not in {".py", ".ts", ".mts", ".mjs", ".js"}:
+                continue
+            text = p.read_text(encoding="utf-8", errors="ignore")
+            for g1, g2, g3, g4 in import_re.findall(text):
+                raw = (g1 or g2 or g3 or g4).strip()
+                if not raw:
+                    continue
+                clean = raw.replace("\\", "/")
+                for ext in (".js", ".mjs", ".ts", ".tsx", ".py"):
+                    if clean.endswith(ext):
+                        clean = clean[: -len(ext)]
+                leaf = clean.split("/")[-1].split(".")[-1]
+                if leaf:
+                    tested_modules.add(leaf)
+                if "/" in clean:
+                    tested_rels.add(clean.lstrip("./"))
+            for token in re.findall(r"\b([A-Za-z0-9_-]{3,})\.(?:ts|tsx|py|mjs)\b", text):
+                tested_modules.add(token)
+    return tested_rels, tested_modules
+
+
+def audit_internal_codebase(workdir: Path, max_file_lines: int = 100) -> list[CandidateImprovement]:
+    """Phase 1 : Audit interne exact des workspaces, scripts/ et couverture de tests par imports."""
+    items: list[CandidateImprovement] = []
+    tested_rels, tested_modules = _collect_tested_targets(workdir)
 
     for root_name in CODE_ROOTS:
         root_dir = workdir / root_name
@@ -179,9 +206,11 @@ def audit_internal_codebase(workdir: Path, max_file_lines: int = 100) -> list[Ca
             if code_file.suffix not in CODE_SUFFIXES or code_file.name in {"__init__.py", "index.ts", "_layout.tsx"}:
                 continue
             rel = code_file.relative_to(workdir)
+            rel_no_ext = rel.with_suffix("").as_posix()
             stem = code_file.stem
             lines = code_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-            if stem not in existing_tests_text:
+            is_tested = stem in tested_modules or any(rel_no_ext.endswith(tr) for tr in tested_rels)
+            if not is_tested:
                 items.append(
                     CandidateImprovement(
                         title=f"[Audit Interne] Ajouter tests unitaires pour {rel}",
@@ -248,27 +277,68 @@ def _detect_local_license(repo_dir: Path) -> str:
     return "UNKNOWN"
 
 
-def harvest_competitors(repos_raw: str) -> list[CandidateImprovement]:
-    """Phase 2 : Extraction concurrentielle legere depuis COMPETITOR_REPOS (chemins locaux ou GitHub)."""
+def _analyze_local_competitor_axes(local_path: Path) -> list[tuple[str, str, str, int, int, int]]:
+    """Disseque un depot concurrent local selon les 6 axes du protocole Copier et Faire Mieux."""
+    findings: list[tuple[str, str, str, int, int, int]] = []
+    if (local_path / ".github" / "workflows").exists() or (local_path / "tests").exists():
+        findings.append(
+            (
+                "quality",
+                f"[Harvest {local_path.name}] Adopter bonnes pratiques CI/Tests",
+                "Reecrire de zero des checks CI/tests unitaires sans dependance superflue",
+                7,
+                8,
+                3,
+            )
+        )
+    if (local_path / ".pre-commit-config.yaml").exists() or (local_path / "ruff.toml").exists() or (local_path / "eslint.config.js").exists():
+        findings.append(
+            (
+                "robustness",
+                f"[Harvest {local_path.name}] Renforcer lint/policy statique pre-commit",
+                "Integrer les regles critiques dans PolicyGuard sans alourdir la stack",
+                7,
+                9,
+                2,
+            )
+        )
+    if any((local_path / f).exists() for f in ("docs/ARCHITECTURE.md", "CONTRIBUTING.md", "Makefile")):
+        findings.append(
+            (
+                "dx",
+                f"[Harvest {local_path.name}] Ameliorer DX et ergonomie Makefile/CLI",
+                "Exposer des cibles deterministes et des exemples d'usage clairs",
+                6,
+                8,
+                2,
+            )
+        )
+    return findings
+
+
+def harvest_competitors(repos_raw: str, known_titles: set[str] | None = None) -> list[CandidateImprovement]:
+    """Phase 2 : Extraction concurrentielle multi-axes depuis COMPETITOR_REPOS avec deduplication."""
     items: list[CandidateImprovement] = []
+    seen = {t.strip().lower() for t in (known_titles or set()) if t.strip()}
     entries = [r.strip() for r in repos_raw.replace(",", " ").split() if r.strip()]
     for entry in entries[:10]:
         local_path = Path(entry)
         if local_path.exists() and local_path.is_dir():
             lic = _detect_local_license(local_path)
-            has_ci = (local_path / ".github" / "workflows").exists()
-            has_tests = (local_path / "tests").exists()
-            if has_tests or has_ci:
+            for cat, title, how_better, imp, align, eff in _analyze_local_competitor_axes(local_path):
+                if title.lower() in seen:
+                    continue
+                seen.add(title.lower())
                 items.append(
                     CandidateImprovement(
-                        title=f"[Harvest {local_path.name}] Adopter bonnes pratiques CI/Tests",
+                        title=title,
                         source=str(local_path),
-                        how_better="Reecrire de zero des checks equivalents sans dependance superflue",
-                        impact=7,
-                        dna_alignment=8,
-                        effort=3,
+                        how_better=how_better,
+                        impact=imp,
+                        dna_alignment=align,
+                        effort=eff,
                         source_license=lic,
-                        category="competitive-harvest",
+                        category=f"competitive-{cat}",
                     )
                 )
         elif "github.com/" in entry:
@@ -282,21 +352,40 @@ def harvest_competitors(repos_raw: str) -> list[CandidateImprovement]:
                         meta = json.loads(resp.read().decode("utf-8"))
                     lic = (meta.get("license") or {}).get("spdx_id") or "UNKNOWN"
                     desc = meta.get("description") or "patterns architecture et DX"
-                    items.append(
-                        CandidateImprovement(
-                            title=f"[Harvest {parts[1]}] Evaluer patterns DX/Robustesse",
-                            source=entry,
-                            how_better=f"Transmuter de zero les bonnes idees ({desc[:80]}) dans notre stack",
-                            impact=6,
-                            dna_alignment=7,
-                            effort=4,
-                            source_license=lic,
-                            category="competitive-harvest",
+                    title = f"[Harvest {parts[1]}] Evaluer patterns DX/Robustesse"
+                    if title.lower() not in seen:
+                        seen.add(title.lower())
+                        items.append(
+                            CandidateImprovement(
+                                title=title,
+                                source=entry,
+                                how_better=f"Transmuter de zero les bonnes idees ({desc[:80]}) dans notre stack",
+                                impact=6,
+                                dna_alignment=7,
+                                effort=4,
+                                source_license=lic,
+                                category="competitive-harvest",
+                            )
                         )
-                    )
                 except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
                     continue
     return items
+
+
+def load_implemented_titles(candidates_path: Path) -> set[str]:
+    """Retourne les titres deja implementes/clotures pour eviter les doublons."""
+    if not candidates_path.exists():
+        return set()
+    try:
+        raw = json.loads(candidates_path.read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    entries = raw if isinstance(raw, list) else raw.get("candidates", [])
+    return {
+        str(e.get("title", "")).strip()
+        for e in entries
+        if str(e.get("status", "open")).strip().lower() in {"done", "implemented", "closed"}
+    }
 
 
 def load_json_candidates(candidates_path: Path) -> list[CandidateImprovement]:
@@ -475,10 +564,11 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             localhost_status = "Rapport QA illisible"
 
+    known_titles = load_implemented_titles(candidates_json)
     candidates = (
         load_visual_defect_candidates(qa_json)
         + audit_internal_codebase(workdir, max_file_lines=int(env.get("GPU_MAX_FILE_LINES", "100")))
-        + harvest_competitors(env.get("COMPETITOR_REPOS", ""))
+        + harvest_competitors(env.get("COMPETITOR_REPOS", ""), known_titles=known_titles)
         + load_json_candidates(candidates_json)
     )
     accepted, rejected = prioritize_candidates(

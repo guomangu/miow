@@ -16,8 +16,10 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from gpu_context import (  # noqa: E402
+    SHARED_SYSTEM_PREFIX,
     chat_completion,
     collect_scoped_context,
+    inspect_requested_context,
     record_gpu_memory,
     strip_loopback_proxies,
 )
@@ -227,9 +229,15 @@ def run_unit_tests() -> tuple[bool, str]:
     return build_ok, "\n".join(o for o in all_outputs if o).strip() or "Pipeline de verification OK"
 
 
-def collect_context_snapshot(max_chars: int = CONTEXT_MAX_CHARS) -> str:
-    """Rassemble un contexte borne et chirurgical sur le monorepo et iCMSVPS (jamais src/)."""
-    text, skipped = collect_scoped_context(WORKDIR, ALLOWED_TOP_DIRS, max_chars=max_chars, ignore_dirs=IGNORE_DIRS)
+def collect_context_snapshot(last_error: str = "", max_chars: int = CONTEXT_MAX_CHARS) -> str:
+    """Rassemble un contexte KV-cache-first borne et chirurgical (jamais src/)."""
+    text, skipped = collect_scoped_context(
+        WORKDIR,
+        ALLOWED_TOP_DIRS,
+        last_error=last_error,
+        max_chars=max_chars,
+        ignore_dirs=IGNORE_DIRS,
+    )
     if skipped:
         log(f"Contexte borne a {max_chars} chars : fichiers omis ({len(skipped)}) : {', '.join(skipped[:8])}")
     return text
@@ -240,30 +248,23 @@ def call_ollama_coder(
     last_error: str,
     iteration: int,
     allow_edit_existing_tests: set[str],
+    inspection_notes: str = "",
 ) -> dict | None:
-    """Interroge Ollama/vLLM avec Phase 1 Deduction (diagnosis) -> Phase 2 Action (edits/files)."""
+    """Interroge Ollama/vLLM avec prefixe KV partage + Phase 1 Deduction -> Phase 2 Action."""
     style = "openai" if LOCAL_LLM_STYLE.strip().lower() == "openai" else "ollama"
-    system_prompt = (
-        "Tu es un ingenieur logiciel senior sur GPU RTX 3090/4090. "
-        "Respecte strictement docs/WHITE_PAPER.md, docs/ARCHITECTURE.md et docs/NEXT_SPRINT.md. "
-        "Travaille uniquement dans frontend/, backend/, harvester/, infra/, tests/unit/ (ou dossiers VPS presents), JAMAIS dans src/. "
-        "Phase 1 (Deduction): analyse la cause racine dans `diagnosis`. "
-        "Phase 2 (Action): reponds UNIQUEMENT en JSON valide de la forme: "
-        '{"diagnosis": "...", "summary": "...", "done": false, "edits": [{"path": "backend/...", "search": "...", "replace": "..."}], '
-        '"files": [{"path": "backend/...", "content": "..."}], "delete": []}. '
-        "Prefere 'edits' (remplacement exact) et des fichiers <= 100 lignes. "
-        "Ne mets done=true que lorsque l'implementation, tsc, le build Expo Web et les tests unitaires passent."
-    )
-    user_prompt = (
-        f"Iteration {iteration}/{MAX_LOOP_ITER}.\n"
-        f"Tests preexistants proteges (interdits en modification/suppression) : {sorted(allow_edit_existing_tests)}\n\n"
-        f"Derniere sortie de tests / erreurs :\n{last_error[-3500:]}\n\n"
-        f"Contexte du depot :\n{context_text}"
-    )
+    tail_parts = [
+        f"=== ACTIVE_TASK ===",
+        f"Iteration {iteration}/{MAX_LOOP_ITER}.",
+        f"Tests preexistants proteges (interdits en modification/suppression) : {sorted(allow_edit_existing_tests)}",
+    ]
+    if inspection_notes:
+        tail_parts.append(inspection_notes[-6000:])
+    tail_parts.append(f"Derniere sortie de tests / erreurs :\n{last_error[-3500:]}")
+    user_prompt = f"{context_text}\n\n" + "\n\n".join(tail_parts)
     plan = chat_completion(
         api_url=OLLAMA_API_URL,
         model=OLLAMA_MODEL,
-        messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+        messages=[{"role": "system", "content": SHARED_SYSTEM_PREFIX}, {"role": "user", "content": user_prompt}],
         temperature=OLLAMA_TEMPERATURE,
         num_ctx=OLLAMA_NUM_CTX,
         timeout_sec=LLM_TIMEOUT_SEC,
@@ -454,6 +455,8 @@ def main() -> int:
     last_error = "Premier passage : implementer docs/NEXT_SPRINT.md et valider les 5 etapes."
     all_changed: list[str] = []
     detector = StuckDetector(limit=3)
+    inspection_notes = ""
+    inspect_used = 0
 
     for iteration in range(1, MAX_LOOP_ITER + 1):
         if time.monotonic() >= soft_deadline:
@@ -468,8 +471,9 @@ def main() -> int:
             _write_summary("success", iteration, all_changed, "Verifications initiales OK")
             return 0
 
-        context_text = collect_context_snapshot()
-        plan = call_ollama_coder(context_text, output if not ok else last_error, iteration, existing_tests)
+        err_for_ctx = output if not ok else last_error
+        context_text = collect_context_snapshot(last_error=err_for_ctx)
+        plan = call_ollama_coder(context_text, err_for_ctx, iteration, existing_tests, inspection_notes=inspection_notes)
         if plan is None:
             if ok:
                 log("Verifications deja OK et Ollama indisponible : fin propre")
@@ -478,6 +482,15 @@ def main() -> int:
             last_error = output
             time.sleep(2)
             continue
+
+        has_edits = bool(plan.get("edits") or plan.get("files") or plan.get("delete"))
+        if not has_edits and (plan.get("read_files") or plan.get("grep")) and inspect_used < 2:
+            insp = inspect_requested_context(WORKDIR, plan, allowed_dirs=("tests/unit", *ALLOWED_TOP_DIRS))
+            if insp:
+                inspect_used += 1
+                inspection_notes = insp
+                log(f"Inspection ciblee #{inspect_used} executee avant edition")
+                continue
 
         log(f"Plan LLM recu : {plan.get('summary', '')}")
         applied, changed, note = apply_plan_with_rollback(plan, existing_tests)

@@ -13,6 +13,13 @@ if [ -f "$WORKDIR/.env" ]; then
   set +a
 fi
 
+if [ -f "$WORKDIR/.vast_remote_env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$WORKDIR/.vast_remote_env"
+  set +a
+fi
+
 TASK_MODE="${TASK_MODE:-code}"
 CYCLE_TIMEOUT_GPU="${CYCLE_TIMEOUT_GPU:-26m}"
 OLLAMA_MODEL="${OLLAMA_MODEL:-${MODEL_NAME:-qwen2.5-coder:32b}}"
@@ -42,6 +49,28 @@ VAST_AUTO_INSTALL_TOOLS="${VAST_AUTO_INSTALL_TOOLS:-true}"
 unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY 2>/dev/null || true
 
 log() { printf '[gpu-task] %s\n' "$*"; }
+
+preflight_gpu_host() {
+  local min_free_gb="${VAST_MIN_FREE_DISK_GB:-10}"
+  if command -v df >/dev/null 2>&1; then
+    local free_mb free_gb
+    free_mb="$(df -Pm "$WORKDIR" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
+    free_gb=$(( ${free_mb:-0} / 1024 ))
+    log "Espace disque disponible sur $WORKDIR : ${free_gb} Go (seuil=${min_free_gb} Go)"
+    if [ "${free_mb:-0}" -gt 0 ] && [ "$free_gb" -lt "$min_free_gb" ]; then
+      log "ERREUR preflight: espace disque insuffisant (${free_gb} Go < ${min_free_gb} Go)"
+      return 1
+    fi
+  fi
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    local gpu_info
+    gpu_info="$(nvidia-smi --query-gpu=name,memory.total,memory.free --format=csv,noheader 2>/dev/null || true)"
+    if [ -n "$gpu_info" ]; then
+      log "GPU CUDA detecte : ${gpu_info}"
+    fi
+  fi
+  return 0
+}
 
 ensure_native_tools() {
   if [ "$VAST_AUTO_INSTALL_TOOLS" != "true" ]; then
@@ -99,13 +128,25 @@ ensure_native_tools() {
 
   if [ "$need_node" -eq 1 ] && command -v curl >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
     log "Installation de Node.js 22..."
-    curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null 2>&1 || true
+    local node_setup
+    node_setup="$(mktemp /tmp/nodesource.XXXXXX.sh)"
+    if curl -fsSL https://deb.nodesource.com/setup_22.x -o "$node_setup" >/dev/null 2>&1; then
+      bash "$node_setup" >/dev/null 2>&1 || true
+    fi
+    rm -f "$node_setup"
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs || true
   fi
 
   if ! command -v ollama >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     log "Installation d'Ollama..."
-    curl -fsSL https://ollama.com/install.sh | sh >/dev/null 2>&1 || log "Installation Ollama echouee"
+    local ollama_setup
+    ollama_setup="$(mktemp /tmp/ollama_install.XXXXXX.sh)"
+    if curl -fsSL https://ollama.com/install.sh -o "$ollama_setup" >/dev/null 2>&1; then
+      sh "$ollama_setup" >/dev/null 2>&1 || log "Installation Ollama echouee"
+    else
+      log "Telechargement Ollama echoue"
+    fi
+    rm -f "$ollama_setup"
   fi
 
   if command -v python3 >/dev/null 2>&1; then
@@ -195,11 +236,27 @@ setup_monorepo_deps_and_schema() {
   fi
 
   if [ -f "$WORKDIR/package.json" ] && command -v npm >/dev/null 2>&1; then
-    log "Installation des dependances Node du monorepo..."
-    if [ -f "$WORKDIR/package-lock.json" ]; then
-      npm ci --no-audit --no-fund || npm install --no-audit --no-fund || true
+    local pkg_hash_file="$WORKDIR/logs/.pkg_lock.sha256"
+    local cur_hash=""
+    if command -v sha256sum >/dev/null 2>&1; then
+      if [ -f "$WORKDIR/package-lock.json" ]; then
+        cur_hash="$(sha256sum "$WORKDIR/package.json" "$WORKDIR/package-lock.json" | sha256sum | awk '{print $1}')"
+      else
+        cur_hash="$(sha256sum "$WORKDIR/package.json" | awk '{print $1}')"
+      fi
+    fi
+    if [ -n "$cur_hash" ] && [ -d "$WORKDIR/node_modules" ] && [ -f "$pkg_hash_file" ] && [ "$(cat "$pkg_hash_file" 2>/dev/null || true)" = "$cur_hash" ]; then
+      log "Dependances Node deja en cache (hash $cur_hash) : npm ci ignore"
     else
-      npm install --no-audit --no-fund || true
+      log "Installation des dependances Node du monorepo..."
+      if [ -f "$WORKDIR/package-lock.json" ]; then
+        npm ci --no-audit --no-fund || npm install --no-audit --no-fund || true
+      else
+        npm install --no-audit --no-fund || true
+      fi
+      if [ -n "$cur_hash" ] && [ -d "$WORKDIR/node_modules" ]; then
+        printf '%s\n' "$cur_hash" > "$pkg_hash_file"
+      fi
     fi
   fi
 
@@ -269,6 +326,7 @@ start_ollama() {
 }
 
 run_code_mode() {
+  preflight_gpu_host
   ensure_native_tools
   start_native_postgres
   start_native_redis

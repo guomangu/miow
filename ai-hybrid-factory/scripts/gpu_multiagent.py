@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Orchestrateur multi-agent Contract-First & sandboxes paralleles sur GPU."""
+"""Orchestrateur multi-agent Contract-First, KV-cache prefixe, inspection et transactions."""
 
 from __future__ import annotations
 
 import concurrent.futures
-import difflib
-import os
 import shutil
 import subprocess
 import tempfile
@@ -14,13 +12,28 @@ from pathlib import Path
 from typing import Any
 
 from gpu_context import (
+    SHARED_SYSTEM_PREFIX,
+    build_shared_prefix,
     chat_completion,
     collect_scoped_context,
+    compute_prefix_hash,
+    inspect_requested_context,
     record_gpu_memory,
     resolve_llm_endpoint,
 )
 from gpu_planner import audit_diff_with_qa, plan_micro_sprint
-from gpu_runners import StuckDetector, prepare_isolated_worker_env, run_scoped_checks
+from gpu_runners import (
+    StuckDetector,
+    cleanup_isolated_worker_env,
+    prepare_isolated_worker_env,
+    run_scoped_checks,
+)
+from gpu_transactions import (
+    compute_workspace_diff,
+    merge_worker_outputs_transactional,
+    rollback_workspace,
+    snapshot_workspace,
+)
 
 COPY_IGNORE = shutil.ignore_patterns(
     ".git",
@@ -35,37 +48,13 @@ COPY_IGNORE = shutil.ignore_patterns(
     "outputs_ia",
 )
 
-
-def _snapshot_files(workdir: Path, dirs: tuple[str, ...]) -> dict[str, str]:
-    snap: dict[str, str] = {}
-    for d in dirs:
-        base = workdir / d
-        if not base.exists():
-            continue
-        for p in sorted(base.rglob("*")):
-            if p.is_symlink() or not p.is_file():
-                continue
-            if any(part in {"node_modules", "dist", ".expo", "__pycache__", ".logs", "logs"} for part in p.parts):
-                continue
-            try:
-                snap[str(p.relative_to(workdir))] = p.read_text(encoding="utf-8")
-            except Exception:
-                continue
-    return snap
+# Alias retrocompatibles
+_snapshot_files = snapshot_workspace
 
 
-def compute_workspace_diff(before: dict[str, str], workdir: Path, changed_files: list[str]) -> str:
-    """Genere un diff unifie sans dependre de .git (compatible rsync GPU)."""
-    chunks: list[str] = []
-    for rel in sorted(set(changed_files)):
-        clean_rel = rel.removeprefix("deleted:")
-        old_lines = before.get(clean_rel, "").splitlines(keepends=True)
-        target = workdir / clean_rel
-        new_lines = target.read_text(encoding="utf-8", errors="ignore").splitlines(keepends=True) if target.exists() else []
-        diff = "".join(difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{clean_rel}", tofile=f"b/{clean_rel}"))
-        if diff:
-            chunks.append(diff)
-    return "\n".join(chunks)
+def _merge_worker_outputs(workdir: Path, worker_results: list[dict[str, Any]]) -> list[str]:
+    merged, _collisions, _rejected = merge_worker_outputs_transactional(workdir, worker_results, allow_failed=True)
+    return merged
 
 
 def _create_shadow_sandbox(workdir: Path, sandbox: Path, scope: tuple[str, ...]) -> None:
@@ -96,6 +85,32 @@ def _create_shadow_sandbox(workdir: Path, sandbox: Path, scope: tuple[str, ...])
                 dest_nm.symlink_to(nm.resolve())
 
 
+def build_worker_messages(
+    worker_name: str,
+    scope: tuple[str, ...],
+    goal: str,
+    ctx_text: str,
+    last_error: str,
+    iteration: int,
+    max_iter: int,
+    inspection_notes: str = "",
+) -> list[dict[str, str]]:
+    """Construit un prompt KV-cache-first : prefixe immuable en tete, tache variable en fin."""
+    tail_parts = [
+        f"=== ACTIVE_TASK ===",
+        f"Worker `{worker_name}` | Scope exclusif: {', '.join(scope)} | Iteration {iteration}/{max_iter}",
+        f"Objectif: {goal}",
+    ]
+    if inspection_notes:
+        tail_parts.append(inspection_notes[-6000:])
+    tail_parts.append(f"=== FEEDBACK_AND_ERRORS ===\n{last_error[-3000:]}")
+    user_prompt = ctx_text + "\n\n" + "\n".join(tail_parts)
+    return [
+        {"role": "system", "content": SHARED_SYSTEM_PREFIX},
+        {"role": "user", "content": user_prompt},
+    ]
+
+
 def _run_worker_task(
     workdir: Path,
     task: dict[str, Any],
@@ -120,53 +135,68 @@ def _run_worker_task(
         _create_shadow_sandbox(workdir, sandbox, scope)
         worker_env = prepare_isolated_worker_env(base_env, worker_name, worker_idx)
         last_error = f"Objectif worker `{worker_name}` : {goal}"
+        inspection_notes = ""
+        inspect_used = 0
         changed_all: list[str] = []
         passed = False
         detector = StuckDetector(limit=3)
 
-        for it in range(1, max_iter + 1):
-            ctx_text, _ = collect_scoped_context(sandbox, scope, last_error)
-            sys_prompt = (
-                f"Tu es le Worker `{worker_name}` (scope exclusif: {', '.join(scope)}). "
-                "Phase 1: remplis `diagnosis` avant de coder. Phase 2: produis `edits` (preferes) ou `files`. "
-                "Respecte fichiers <= 100 lignes et contrats dans docs/openapi.json & backend/src/db/schema.ts. "
-                "Reponds UNIQUEMENT en JSON valide: "
-                '{"diagnosis": "...", "summary": "...", "done": false, "edits": [...], "files": [...], "delete": []}.'
-            )
-            usr_prompt = f"Iteration {it}/{max_iter} | Worker={worker_name}\nObjectif: {goal}\nFeedback precedent:\n{last_error[-3000:]}\n\n{ctx_text}"
-            plan = chat_completion(
-                api_url=api_url,
-                model=model,
-                messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": usr_prompt}],
-                temperature=0.1,
-                num_ctx=num_ctx,
-                timeout_sec=timeout_sec,
-                style=style,
-                usage_workdir=workdir,
-            )
-            if not plan:
-                last_error = "Reponse LLM invalide ou timeout."
-                continue
+        try:
+            for it in range(1, max_iter + 1):
+                ctx_text, _ = collect_scoped_context(sandbox, scope, last_error)
+                messages = build_worker_messages(
+                    worker_name=worker_name,
+                    scope=scope,
+                    goal=goal,
+                    ctx_text=ctx_text,
+                    last_error=last_error,
+                    iteration=it,
+                    max_iter=max_iter,
+                    inspection_notes=inspection_notes,
+                )
+                plan = chat_completion(
+                    api_url=api_url,
+                    model=model,
+                    messages=messages,
+                    temperature=0.1,
+                    num_ctx=num_ctx,
+                    timeout_sec=timeout_sec,
+                    style=style,
+                    usage_workdir=workdir,
+                )
+                if not plan:
+                    last_error = "Reponse LLM invalide ou timeout."
+                    continue
 
-            ok_apply, changed, note = apply_fn(plan, existing_tests, target_workdir=sandbox, allowed_roots=scope)
-            if not ok_apply:
-                stuck, reason, hint = detector.observe(sandbox, [], False, note)
-                last_error = f"{hint}\n{note}".strip()
+                has_edits = bool(plan.get("edits") or plan.get("files") or plan.get("delete"))
+                if not has_edits and (plan.get("read_files") or plan.get("grep")) and inspect_used < 2:
+                    insp = inspect_requested_context(sandbox, plan, allowed_dirs=("tests/unit", *scope))
+                    if insp:
+                        inspect_used += 1
+                        inspection_notes = insp
+                        continue
+
+                ok_apply, changed, note = apply_fn(plan, existing_tests, target_workdir=sandbox, allowed_roots=scope)
+                if not ok_apply:
+                    stuck, reason, hint = detector.observe(sandbox, [], False, note)
+                    last_error = f"{hint}\n{note}".strip()
+                    if stuck:
+                        last_error = f"{reason}: {last_error}"
+                        break
+                    continue
+                changed_all.extend(changed)
+
+                chk_ok, chk_out = run_scoped_checks(sandbox, scope, worker_env, cmd_timeout=cmd_timeout)
+                if chk_ok and (plan.get("done") or changed):
+                    passed = True
+                    break
+                stuck, reason, hint = detector.observe(sandbox, changed, chk_ok, chk_out)
+                last_error = "\n".join(p for p in (hint, note, chk_out) if p).strip()
                 if stuck:
                     last_error = f"{reason}: {last_error}"
                     break
-                continue
-            changed_all.extend(changed)
-
-            chk_ok, chk_out = run_scoped_checks(sandbox, scope, worker_env, cmd_timeout=cmd_timeout)
-            if chk_ok and (plan.get("done") or changed):
-                passed = True
-                break
-            stuck, reason, hint = detector.observe(sandbox, changed, chk_ok, chk_out)
-            last_error = "\n".join(p for p in (hint, note, chk_out) if p).strip()
-            if stuck:
-                last_error = f"{reason}: {last_error}"
-                break
+        finally:
+            cleanup_isolated_worker_env(worker_env)
 
         staged_files: dict[str, str | None] = {}
         for rel in set(changed_all):
@@ -188,23 +218,6 @@ def _run_worker_task(
         }
 
 
-def _merge_worker_outputs(workdir: Path, worker_results: list[dict[str, Any]]) -> list[str]:
-    merged: list[str] = []
-    for res in worker_results:
-        for rel, content in res["staged_files"].items():
-            dest = (workdir / rel).resolve()
-            if content is None:
-                dest.unlink(missing_ok=True)
-                merged.append(f"deleted:{rel}")
-            else:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(content, encoding="utf-8")
-                if rel.endswith((".py", ".sh")):
-                    dest.chmod(0o755)
-                merged.append(rel)
-    return sorted(set(merged))
-
-
 def run_multiagent_session(
     workdir: Path,
     base_env: dict[str, str],
@@ -216,7 +229,7 @@ def run_multiagent_session(
     log_fn: Any,
     soft_deadline: float,
 ) -> tuple[int, list[str], str]:
-    """Enchaine des micro-sprints autonomes Contract-First + parallelisme worktree + QA Auditor."""
+    """Enchaine des micro-sprints transactionnels Contract-First + QA non contournable."""
     style, model = resolve_llm_endpoint(
         api_url,
         configured_model,
@@ -231,20 +244,23 @@ def run_multiagent_session(
     use_qa = base_env.get("GPU_QA_AUDITOR", "true").lower() == "true"
     max_lines = int(base_env.get("GPU_MAX_FILE_LINES", "100"))
 
+    prefix_hash = compute_prefix_hash(SHARED_SYSTEM_PREFIX + build_shared_prefix(workdir))
+    record_gpu_memory(workdir, kv_prefix_hash=prefix_hash)
+
     all_changed: list[str] = []
     last_note = ""
-    log_fn(f"Session multi-agent GPU demarree (style={style}, model={model}, workers={max_workers}, max_sprints={max_sprints})")
+    log_fn(f"Session multi-agent GPU demarree (style={style}, model={model}, workers={max_workers}, kv={prefix_hash})")
 
     for sprint_idx in range(1, max_sprints + 1):
         if time.monotonic() >= soft_deadline:
-            return 1, all_changed, "Marge temporelle atteinte avant nouveau micro-sprint"
+            return 1, sorted(set(all_changed)), "Marge temporelle atteinte avant nouveau micro-sprint"
 
         sprint = plan_micro_sprint(workdir, api_url, model, style=style, num_ctx=num_ctx, timeout_sec=llm_timeout, sprint_index=sprint_idx)
         log_fn(f"[Sprint {sprint_idx}/{max_sprints}] {sprint['sprint_title']} (done={sprint['done']})")
         if sprint["done"] and not sprint["tasks"] and not sprint["contract_goal"]:
             ok_final, out_final = full_verify_fn()
             if ok_final:
-                return 0, all_changed, "Tous les objectifs WHITE_PAPER / NEXT_SPRINT sont valides"
+                return 0, sorted(set(all_changed)), "Tous les objectifs WHITE_PAPER / NEXT_SPRINT sont valides"
             sprint = {
                 "sprint_title": "Correction erreurs pipeline",
                 "contract_goal": "",
@@ -252,7 +268,7 @@ def run_multiagent_session(
                 "done": False,
             }
 
-        pre_snap = _snapshot_files(workdir, ("backend", "harvester", "frontend"))
+        pre_snap = snapshot_workspace(workdir)
         sprint_changed: list[str] = []
 
         if sprint.get("contract_goal"):
@@ -271,10 +287,21 @@ def run_multiagent_session(
                 timeout_sec=llm_timeout,
                 cmd_timeout=cmd_timeout,
             )
-            sprint_changed.extend(_merge_worker_outputs(workdir, [c_res]))
+            if not c_res["passed"]:
+                record_gpu_memory(workdir, failed_attempt=f"Sprint {sprint_idx} Contract Gate echec: {c_res['last_error'][-220:]}")
+                last_note = c_res["last_error"][-400:]
+                log_fn(f"[Sprint {sprint_idx}] Contract Gate bloque : rollback avant execution parallele")
+                continue
+            c_merged, _, _ = merge_worker_outputs_transactional(workdir, [c_res])
+            sprint_changed.extend(c_merged)
             oa_script = workdir / "scripts" / "generate_openapi.mjs"
             if oa_script.exists():
-                subprocess.run(["node", str(oa_script)], cwd=workdir, capture_output=True, timeout=30)
+                oa_proc = subprocess.run(["node", str(oa_script)], cwd=workdir, capture_output=True, text=True, timeout=30)
+                if oa_proc.returncode != 0:
+                    rollback_workspace(workdir, pre_snap, sprint_changed)
+                    record_gpu_memory(workdir, failed_attempt=f"Sprint {sprint_idx} generate_openapi echec: {oa_proc.stderr[-200:]}")
+                    last_note = oa_proc.stderr[-400:] or "generate_openapi.mjs en echec"
+                    continue
 
         tasks = sprint.get("tasks", [])[:max_workers]
         if tasks:
@@ -299,14 +326,26 @@ def run_multiagent_session(
                     for idx, t in enumerate(tasks)
                 ]
                 worker_results = [f.result() for f in futures]
-            sprint_changed.extend(_merge_worker_outputs(workdir, worker_results))
 
-        all_changed.extend(sprint_changed)
+            merged, collisions, rejected = merge_worker_outputs_transactional(workdir, worker_results)
+            if rejected:
+                log_fn(f"[Sprint {sprint_idx}] Workers en echec ecartes du merge : {', '.join(rejected)}")
+            if collisions:
+                log_fn(f"[Sprint {sprint_idx}] Collisions detectees : {'; '.join(collisions)}")
+                record_gpu_memory(workdir, failed_attempt=f"Sprint {sprint_idx} collisions: {'; '.join(collisions)}")
+            sprint_changed.extend(merged)
+
+        if not sprint_changed:
+            rollback_workspace(workdir, pre_snap, sprint_changed)
+            last_note = "Aucune modification valide produite"
+            continue
+
         ok_full, full_out = full_verify_fn()
         if not ok_full:
-            record_gpu_memory(workdir, failed_attempt=f"Sprint {sprint_idx} echec verification: {full_out[-250:]}")
+            rollback_workspace(workdir, pre_snap, sprint_changed)
+            record_gpu_memory(workdir, failed_attempt=f"Sprint {sprint_idx} rollback echec verification: {full_out[-240:]}")
             last_note = full_out[-500:]
-            log_fn(f"[Sprint {sprint_idx}] Verification globale en echec : tentative suivante")
+            log_fn(f"[Sprint {sprint_idx}] Verification globale en echec : workspace restaure au snapshot")
             continue
 
         if use_qa and sprint_changed:
@@ -334,6 +373,7 @@ def run_multiagent_session(
                     if (workdir / w).is_dir()
                 ]
                 if fix_tasks:
+                    pre_fix_snap = snapshot_workspace(workdir)
                     with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(fix_tasks), max_workers)) as pool:
                         fix_results = [
                             f.result()
@@ -357,21 +397,40 @@ def run_multiagent_session(
                                 for i, ft in enumerate(fix_tasks)
                             ]
                         ]
-                    merged_fix = _merge_worker_outputs(workdir, fix_results)
-                    all_changed.extend(merged_fix)
-                    if merged_fix:
+                    merged_fix, fix_collisions, _ = merge_worker_outputs_transactional(workdir, fix_results)
+                    if fix_collisions or not merged_fix:
+                        rollback_workspace(workdir, pre_fix_snap, merged_fix)
+                    else:
                         post_ok, post_out = full_verify_fn()
                         if not post_ok:
-                            record_gpu_memory(workdir, failed_attempt=f"Sprint {sprint_idx} echec post-QA: {post_out[-250:]}")
+                            rollback_workspace(workdir, pre_fix_snap, merged_fix)
+                            record_gpu_memory(workdir, failed_attempt=f"Sprint {sprint_idx} rollback post-QA: {post_out[-240:]}")
                             last_note = post_out[-500:]
                             continue
+                        sprint_changed.extend(merged_fix)
+                        # Re-audit post-fix pour valider la disparition effective des defauts QA
+                        re_diff = compute_workspace_diff(pre_snap, workdir, sprint_changed)
+                        re_qa = audit_diff_with_qa(
+                            workdir,
+                            sprint_changed,
+                            re_diff,
+                            post_out,
+                            api_url,
+                            model,
+                            style=style,
+                            num_ctx=num_ctx,
+                            timeout_sec=llm_timeout,
+                            max_file_lines=max_lines,
+                        )
+                        log_fn(f"[Sprint {sprint_idx}] Re-audit post-QA : approved={re_qa['approved']}")
 
         if any(p.startswith("backend/") for p in sprint_changed):
             oa_script = workdir / "scripts" / "generate_openapi.mjs"
             if oa_script.exists():
                 subprocess.run(["node", str(oa_script)], cwd=workdir, capture_output=True, timeout=30)
 
-        record_gpu_memory(workdir, sprint_summary=f"{sprint['sprint_title']} ({len(sprint_changed)} fichiers)")
+        all_changed.extend(sprint_changed)
+        record_gpu_memory(workdir, sprint_summary=f"{sprint['sprint_title']} ({len(set(sprint_changed))} fichiers)")
         last_note = sprint["sprint_title"]
 
     ok_end, out_end = full_verify_fn()

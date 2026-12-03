@@ -2,7 +2,7 @@ import { and, desc, eq, ilike, or, sql, type SQL } from 'drizzle-orm'
 import { buildSpatialCacheKey } from '../lib/geohash.js'
 import { getDb } from './client.js'
 import { externalApiCache, locations } from './schema.js'
-import { getCachedSpatialSearch, setCachedSpatialSearch } from './spatial-cache.js'
+import { getCachedSpatialSearch, purgeExpiredCache, setCachedSpatialSearch } from './spatial-cache.js'
 
 export interface LocationsFilter {
   q?: string
@@ -13,6 +13,9 @@ export interface LocationsFilter {
   limit: number
   offset: number
 }
+
+const PURGE_INTERVAL_MS = 15 * 60 * 1000
+let lastLazyPurgeAt = 0
 
 const locationColumns = {
   id: locations.id,
@@ -25,15 +28,24 @@ const locationColumns = {
   updatedAt: locations.updatedAt,
 }
 
-/**
- * Recherche des entites geolocalisees avec cache deterministe GeoHash-6 (TTL 24h).
- */
+export function escapeLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, '\\$&')
+}
+
+function maybePurgeExpiredCache(): void {
+  const now = Date.now()
+  if (now - lastLazyPurgeAt < PURGE_INTERVAL_MS) return
+  lastLazyPurgeAt = now
+  void purgeExpiredCache(new Date(now)).catch(() => {})
+}
+
+/** Recherche des entites geolocalisees avec cache deterministe GeoHash-6 (TTL 24h). */
 export async function queryLocations(filter: LocationsFilter) {
+  maybePurgeExpiredCache()
   const hasGeo = filter.lat !== undefined && filter.lng !== undefined
-  const cacheKey =
-    hasGeo && filter.lat !== undefined && filter.lng !== undefined
-      ? buildSpatialCacheKey(filter.lat, filter.lng, filter.radiusKm, filter.source, filter.q, filter.limit, filter.offset)
-      : null
+  const cacheKey = hasGeo
+    ? buildSpatialCacheKey(filter.lat!, filter.lng!, filter.radiusKm, filter.source, filter.q, filter.limit, filter.offset)
+    : null
 
   if (cacheKey) {
     const hit = await getCachedSpatialSearch<Record<string, unknown>>(cacheKey).catch(() => null)
@@ -43,7 +55,7 @@ export async function queryLocations(filter: LocationsFilter) {
   const conditions: SQL[] = []
   if (filter.source) conditions.push(eq(locations.source, filter.source))
   if (filter.q) {
-    const pattern = `%${filter.q}%`
+    const pattern = `%${escapeLikePattern(filter.q)}%`
     conditions.push(or(ilike(locations.title, pattern), ilike(locations.description, pattern))!)
   }
 
@@ -55,9 +67,7 @@ export async function queryLocations(filter: LocationsFilter) {
 
   const where = conditions.length > 0 ? and(...conditions) : undefined
   const distanceMeters =
-    hasGeo && ref
-      ? sql<number>`ROUND(ST_DistanceSphere(${locations.geom}, ${ref}))::double precision`
-      : sql<null>`NULL`
+    hasGeo && ref ? sql<number>`ROUND(ST_DistanceSphere(${locations.geom}, ${ref}))::double precision` : sql<null>`NULL`
 
   const [items, countRows] = await Promise.all([
     getDb()
@@ -71,25 +81,18 @@ export async function queryLocations(filter: LocationsFilter) {
   ])
 
   const result = { items, total: countRows[0]?.count ?? 0, cacheHit: false }
-  if (cacheKey) {
-    await setCachedSpatialSearch(cacheKey, { items: result.items, total: result.total }).catch(() => {})
-  }
+  if (cacheKey) await setCachedSpatialSearch(cacheKey, { items: result.items, total: result.total }).catch(() => {})
   return result
 }
 
 export async function findLocationWithFreshness(source: string, externalId: string) {
-  const [item] = await getDb()
-    .select(locationColumns)
-    .from(locations)
-    .where(and(eq(locations.source, source), eq(locations.externalId, externalId)))
-    .limit(1)
+  const [item] = await getDb().select(locationColumns).from(locations)
+    .where(and(eq(locations.source, source), eq(locations.externalId, externalId))).limit(1)
   if (!item) return null
 
   const [cache] = await getDb()
     .select({ fetchedAt: externalApiCache.fetchedAt, expiresAt: externalApiCache.expiresAt, status: externalApiCache.status })
-    .from(externalApiCache)
-    .where(eq(externalApiCache.cacheKey, `${source}:${externalId}`))
-    .limit(1)
+    .from(externalApiCache).where(eq(externalApiCache.cacheKey, `${source}:${externalId}`)).limit(1)
 
   const freshness = !cache ? 'unknown' : cache.expiresAt && cache.expiresAt.getTime() <= Date.now() ? 'stale' : 'fresh'
   return { item, freshness, cache: cache ?? null }

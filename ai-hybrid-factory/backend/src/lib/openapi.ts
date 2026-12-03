@@ -47,6 +47,18 @@ export function buildOpenApiSpec() {
           responses: { '200': { description: 'Entite trouvee' }, '404': { description: 'Entite absente' } },
         },
       },
+      '/api/cache/stats': {
+        get: {
+          summary: 'Statistiques de cache local et cellules GeoHash-6',
+          responses: { '200': { description: 'Compteurs total et spatial' } },
+        },
+      },
+      '/api/cache/purge': {
+        post: {
+          summary: 'Purge manuelle des entrees expirees du cache spatial',
+          responses: { '200': { description: 'Nombre d entrees purgees' }, '401': { description: 'Jeton manquant' }, '429': { description: 'Rate limit' } },
+        },
+      },
       '/api/harvest/{adapter}': {
         post: {
           summary: 'Enfile un job de collecte asynchrone dans BullMQ (zero HTTP synchrone)',
@@ -59,7 +71,7 @@ export function buildOpenApiSpec() {
               },
             },
           },
-          responses: { '202': { description: 'Job accepte en file BullMQ' }, '400': { description: 'JSON ou payload invalide' } },
+          responses: { '202': { description: 'Job accepte en file BullMQ' }, '400': { description: 'JSON ou payload invalide' }, '401': { description: 'Non autorise' }, '429': { description: 'Rate limit' } },
         },
       },
       '/api/harvest/{adapter}/batch': {
@@ -74,18 +86,13 @@ export function buildOpenApiSpec() {
                   type: 'object',
                   required: ['items'],
                   properties: {
-                    items: {
-                      type: 'array',
-                      minItems: 1,
-                      maxItems: 50,
-                      items: { type: 'object', required: ['externalId'], properties: { externalId: { type: 'string' }, parentId: { type: 'string' } } },
-                    },
+                    items: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'object', required: ['externalId'], properties: { externalId: { type: 'string' }, parentId: { type: 'string' } } } },
                   },
                 },
               },
             },
           },
-          responses: { '202': { description: 'Lot accepte en file BullMQ' }, '400': { description: 'Payload invalide' } },
+          responses: { '202': { description: 'Lot accepte en file BullMQ' }, '400': { description: 'Payload invalide' }, '401': { description: 'Non autorise' }, '429': { description: 'Rate limit' } },
         },
       },
     },

@@ -21,11 +21,14 @@ LAST_ERR_FILE="$FACTORY_DIR/.LAST_ERROR_HASH"
 ACTIVE_INST_FILE="$FACTORY_DIR/.ACTIVE_INSTANCE_ID"
 REPORT_FILE="$FACTORY_DIR/docs/CYCLE_REPORT.md"
 HISTORY_DIR="$FACTORY_DIR/logs/history"
+BAD_OFFERS_FILE="$FACTORY_DIR/logs/.bad_vast_offers"
 LOCK_FILE="/tmp/ai-hybrid-factory.lock"
 
+OFFER_ID=""
 INSTANCE_ID=""
 INSTANCE_DPH="${VAST_MAX_DPH:-0.20}"
 CYCLE_START_EPOCH=0
+WARM_CYCLE_USED=0
 GPU_HOST=""
 GPU_PORT=""
 SSH_HOST=""
@@ -160,6 +163,15 @@ check_guards() {
   return 0
 }
 
+mark_offer_bad() {
+  local offer_id="${1:-}"
+  if [ -n "$offer_id" ]; then
+    mkdir -p "$FACTORY_DIR/logs"
+    printf '%s\n' "$offer_id" >> "$BAD_OFFERS_FILE"
+  fi
+  return 0
+}
+
 pick_offer() {
   local raw parsed query
   query="verified=true reliability>0.99 gpu_ram>=${VAST_MIN_VRAM_GB:-24} disk_space>=${VAST_MIN_DISK_GB:-60} inet_down>=${VAST_MIN_INET_DOWN:-800} dph<=${VAST_MAX_DPH:-0.20}"
@@ -167,24 +179,30 @@ pick_offer() {
   if [ -z "$raw" ]; then
     return 1
   fi
-  parsed="$(GPU_QUERY="${GPU_QUERY:-}" MAX_PRICE="${VAST_MAX_DPH:-0.20}" python3 - "$raw" <<'PY'
+  parsed="$(GPU_QUERY="${GPU_QUERY:-}" MAX_PRICE="${VAST_MAX_DPH:-0.20}" BAD_OFFERS_FILE="$BAD_OFFERS_FILE" python3 - "$raw" <<'PY'
 import json, os, sys
+from pathlib import Path
 try:
     offers = json.loads(sys.argv[1])
 except Exception:
     sys.exit(1)
 if not isinstance(offers, list) or not offers:
     sys.exit(1)
+bad_file = Path(os.environ.get("BAD_OFFERS_FILE", ""))
+bad_ids = set()
+if bad_file.exists():
+    bad_ids = {ln.strip() for ln in bad_file.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()}
 allowed = set(os.environ.get("GPU_QUERY", "").split())
 maxp = float(os.environ.get("MAX_PRICE", "0.20"))
 cands = [
     o for o in offers
-    if float(o.get("dph_total", 1e9)) <= maxp
+    if str(o.get("id", "")) not in bad_ids
+    and float(o.get("dph_total", 1e9)) <= maxp
     and int(o.get("num_gpus", 1)) >= 1
     and (not allowed or str(o.get("gpu_name", "")) in allowed)
 ]
 if not cands:
-    cands = [o for o in offers if float(o.get("dph_total", 1e9)) <= maxp]
+    cands = [o for o in offers if str(o.get("id", "")) not in bad_ids and float(o.get("dph_total", 1e9)) <= maxp]
 cands.sort(key=lambda o: float(o.get("dph_total", 1e9)))
 if cands:
     print(f"{cands[0]['id']} {cands[0].get('dph_total', maxp)}")
@@ -242,11 +260,11 @@ except Exception:
 }
 
 ssh_rsh_str() {
-  printf 'ssh -p %s -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15' "$GPU_PORT"
+  printf 'ssh -p %s -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3' "$GPU_PORT"
 }
 
 ssh_cmd() {
-  ssh -p "$GPU_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 "$SSH_HOST" "$@"
+  ssh -p "$GPU_PORT" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 "$SSH_HOST" "$@"
 }
 
 wait_for_ssh() {
@@ -442,10 +460,60 @@ media_pull_loop() {
   done
 }
 
+write_remote_env_file() {
+  local out_file="$1"
+  local remote_dir="$2"
+  local model="$3"
+  local timeout_gpu="$4"
+  python3 - "$out_file" "$remote_dir" "$model" "$timeout_gpu" <<'PY'
+import os, shlex, sys
+from pathlib import Path
+
+out_path, remote_dir, model, timeout_gpu = sys.argv[1:5]
+pairs = {
+    "WORKDIR": remote_dir,
+    "TASK_MODE": os.environ.get("TASK_MODE", "code"),
+    "CYCLE_TIMEOUT_GPU": timeout_gpu,
+    "CYCLE_DURATION_MIN": os.environ.get("CYCLE_DURATION_MIN", "30"),
+    "OLLAMA_MODEL": model,
+    "MODEL_NAME": model,
+    "OLLAMA_API_URL": os.environ.get("OLLAMA_API_URL", "http://127.0.0.1:11434"),
+    "LOCAL_LLM_STYLE": os.environ.get("LOCAL_LLM_STYLE", "auto"),
+    "OLLAMA_FALLBACK_MODELS": os.environ.get("OLLAMA_FALLBACK_MODELS", ""),
+    "OLLAMA_NUM_CTX": os.environ.get("OLLAMA_NUM_CTX", "16384"),
+    "OLLAMA_TEMPERATURE": os.environ.get("OLLAMA_TEMPERATURE", "0.1"),
+    "OLLAMA_KV_CACHE_TYPE": os.environ.get("OLLAMA_KV_CACHE_TYPE", "q8_0"),
+    "OLLAMA_KEEP_ALIVE": os.environ.get("OLLAMA_KEEP_ALIVE", "60m"),
+    "OLLAMA_NUM_PARALLEL": os.environ.get("OLLAMA_NUM_PARALLEL", "3"),
+    "MAX_LOOP_ITER": os.environ.get("MAX_LOOP_ITER", "10"),
+    "GPU_LLM_TIMEOUT_SEC": os.environ.get("GPU_LLM_TIMEOUT_SEC", "180"),
+    "GPU_COMMAND_TIMEOUT_SEC": os.environ.get("GPU_COMMAND_TIMEOUT_SEC", "90"),
+    "GPU_BUILD_TIMEOUT_SEC": os.environ.get("GPU_BUILD_TIMEOUT_SEC", "240"),
+    "GPU_CONTEXT_MAX_CHARS": os.environ.get("GPU_CONTEXT_MAX_CHARS", "48000"),
+    "GPU_PROTECT_TESTS": os.environ.get("GPU_PROTECT_TESTS", "true"),
+    "GPU_ALLOW_NEW_TESTS": os.environ.get("GPU_ALLOW_NEW_TESTS", "true"),
+    "GPU_MULTIAGENT_ENABLED": os.environ.get("GPU_MULTIAGENT_ENABLED", "true"),
+    "GPU_WORKERS": os.environ.get("GPU_WORKERS", "3"),
+    "GPU_LOCAL_PLANNER": os.environ.get("GPU_LOCAL_PLANNER", "true"),
+    "GPU_QA_AUDITOR": os.environ.get("GPU_QA_AUDITOR", "true"),
+    "GPU_MAX_MICRO_SPRINTS": os.environ.get("GPU_MAX_MICRO_SPRINTS", "6"),
+    "GPU_MAX_FILE_LINES": os.environ.get("GPU_MAX_FILE_LINES", "100"),
+    "VAST_AUTO_INSTALL_TOOLS": os.environ.get("VAST_AUTO_INSTALL_TOOLS", "true"),
+    "VAST_MIN_FREE_DISK_GB": os.environ.get("VAST_MIN_FREE_DISK_GB", "20"),
+}
+lines = [f"{k}={shlex.quote(str(v))}" for k, v in pairs.items()]
+p = Path(out_path)
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+  return 0
+}
+
 run_remote() {
   local model="${OLLAMA_MODEL:-qwen2.5-coder:32b}"
   local timeout_gpu="${CYCLE_TIMEOUT_GPU:-26m}"
   local remote_dir="${REMOTE_WORKDIR:-/workspace}"
+  local local_remote_env="$FACTORY_DIR/logs/.vast_remote_env"
   log "Execution GPU (mode=$TASK_MODE, timeout=${timeout_gpu}, modele=${model})"
 
   if [ "$TASK_MODE" = "media" ]; then
@@ -456,40 +524,10 @@ run_remote() {
     CKPT_SYNC_PID=$!
   fi
 
-  local remote_env
-  remote_env=$(cat <<EOF
-WORKDIR='${remote_dir}'
-TASK_MODE='${TASK_MODE}'
-CYCLE_TIMEOUT_GPU='${timeout_gpu}'
-CYCLE_DURATION_MIN='${CYCLE_DURATION_MIN:-30}'
-OLLAMA_MODEL='${model}'
-MODEL_NAME='${model}'
-OLLAMA_API_URL='${OLLAMA_API_URL:-http://127.0.0.1:11434}'
-LOCAL_LLM_STYLE='${LOCAL_LLM_STYLE:-auto}'
-OLLAMA_FALLBACK_MODELS='${OLLAMA_FALLBACK_MODELS:-}'
-OLLAMA_NUM_CTX='${OLLAMA_NUM_CTX:-16384}'
-OLLAMA_TEMPERATURE='${OLLAMA_TEMPERATURE:-0.1}'
-OLLAMA_KV_CACHE_TYPE='${OLLAMA_KV_CACHE_TYPE:-q8_0}'
-OLLAMA_KEEP_ALIVE='${OLLAMA_KEEP_ALIVE:-60m}'
-OLLAMA_NUM_PARALLEL='${OLLAMA_NUM_PARALLEL:-3}'
-MAX_LOOP_ITER='${MAX_LOOP_ITER:-10}'
-GPU_LLM_TIMEOUT_SEC='${GPU_LLM_TIMEOUT_SEC:-180}'
-GPU_COMMAND_TIMEOUT_SEC='${GPU_COMMAND_TIMEOUT_SEC:-90}'
-GPU_BUILD_TIMEOUT_SEC='${GPU_BUILD_TIMEOUT_SEC:-240}'
-GPU_CONTEXT_MAX_CHARS='${GPU_CONTEXT_MAX_CHARS:-48000}'
-GPU_PROTECT_TESTS='${GPU_PROTECT_TESTS:-true}'
-GPU_ALLOW_NEW_TESTS='${GPU_ALLOW_NEW_TESTS:-true}'
-GPU_MULTIAGENT_ENABLED='${GPU_MULTIAGENT_ENABLED:-true}'
-GPU_WORKERS='${GPU_WORKERS:-3}'
-GPU_LOCAL_PLANNER='${GPU_LOCAL_PLANNER:-true}'
-GPU_QA_AUDITOR='${GPU_QA_AUDITOR:-true}'
-GPU_MAX_MICRO_SPRINTS='${GPU_MAX_MICRO_SPRINTS:-6}'
-GPU_MAX_FILE_LINES='${GPU_MAX_FILE_LINES:-100}'
-VAST_AUTO_INSTALL_TOOLS='${VAST_AUTO_INSTALL_TOOLS:-true}'
-EOF
-)
+  write_remote_env_file "$local_remote_env" "$remote_dir" "$model" "$timeout_gpu"
+  sync_file_push "$local_remote_env" "${remote_dir}/.vast_remote_env"
 
-  if ssh_cmd "cd '${remote_dir}' && env $(echo "$remote_env" | tr '\n' ' ') bash '${remote_dir}/scripts/run_gpu_task.sh'"; then
+  if ssh_cmd "cd '${remote_dir}' && bash '${remote_dir}/scripts/run_gpu_task.sh'"; then
     log "Tache GPU terminee normalement"
   else
     warn "Tache GPU terminee en erreur : rapatriement du code avant destruction"
@@ -593,14 +631,26 @@ pull_back() {
   return 0
 }
 
+flush_instance_cost() {
+  if [ "$CYCLE_START_EPOCH" -gt 0 ]; then
+    local now_ep elapsed
+    now_ep="$(date +%s)"
+    elapsed=$(( now_ep - CYCLE_START_EPOCH ))
+    if [ "$elapsed" -gt 0 ]; then
+      record_cycle_cost "$elapsed" "$INSTANCE_DPH"
+    fi
+    CYCLE_START_EPOCH="$now_ep"
+  fi
+  return 0
+}
+
 destroy_instance() {
   if [ -n "${INSTANCE_ID:-}" ]; then
     log "Destruction immediate de l'instance Vast.ai $INSTANCE_ID"
     vastai destroy instance "$INSTANCE_ID" --force >/dev/null 2>&1 || vastai destroy instance "$INSTANCE_ID" >/dev/null 2>&1 || true
-    if [ "$CYCLE_START_EPOCH" -gt 0 ]; then
-      local elapsed=$(( $(date +%s) - CYCLE_START_EPOCH ))
-      record_cycle_cost "$elapsed" "$INSTANCE_DPH"
-    fi
+    flush_instance_cost
+    CYCLE_START_EPOCH=0
+    WARM_CYCLE_USED=0
     INSTANCE_ID=""
     rm -f "$ACTIVE_INST_FILE"
   fi
@@ -855,18 +905,44 @@ bump_cycle() {
   return 0
 }
 
+ensure_warm_instance() {
+  if [ -n "${INSTANCE_ID:-}" ] && [ -n "${SSH_HOST:-}" ] && ssh_cmd "true" >/dev/null 2>&1; then
+    log "Reutilisation de l'instance GPU chaude $INSTANCE_ID (cycle chaud $((WARM_CYCLE_USED + 1))/${GPU_MAX_WARM_CYCLES:-4})"
+    return 0
+  fi
+  destroy_instance
+  cleanup_orphan_instances
+  if ! pick_offer; then
+    warn "Aucune offre Vast.ai conforme (VRAM>=${VAST_MIN_VRAM_GB:-24}G, disque>=${VAST_MIN_DISK_GB:-60}G, dph<=${VAST_MAX_DPH:-0.20})"
+    return 1
+  fi
+  if ! create_instance; then
+    mark_offer_bad "$OFFER_ID"
+    return 1
+  fi
+  if ! wait_for_ssh; then
+    warn "SSH de l'instance $INSTANCE_ID indisponible apres ${SSH_TIMEOUT_SEC:-300}s"
+    mark_offer_bad "$OFFER_ID"
+    destroy_instance
+    return 1
+  fi
+  log "SSH pret : $SSH_HOST:$SSH_PORT"
+  return 0
+}
+
 run_single_cycle() {
+  local keep_warm="${1:-false}"
   trap cleanup EXIT INT TERM
   check_guards
-  cleanup_orphan_instances
-  pick_offer || die "Aucune offre Vast.ai conforme (VRAM>=${VAST_MIN_VRAM_GB:-24}G, disque>=${VAST_MIN_DISK_GB:-60}G, dph<=${VAST_MAX_DPH:-0.20})"
-  create_instance
-  wait_for_ssh || die "SSH de l'instance $INSTANCE_ID indisponible apres ${SSH_TIMEOUT_SEC:-300}s"
-  log "SSH pret : $SSH_HOST:$SSH_PORT"
+  ensure_warm_instance || return 1
   push_code
   run_remote
   pull_back
-  destroy_instance
+  flush_instance_cost
+  WARM_CYCLE_USED=$((WARM_CYCLE_USED + 1))
+  if [ "$keep_warm" != "true" ] || [ "$WARM_CYCLE_USED" -ge "${GPU_MAX_WARM_CYCLES:-4}" ]; then
+    destroy_instance
+  fi
   local result
   result="$(run_integration)"
   bump_cycle
@@ -877,17 +953,21 @@ run_single_cycle() {
 
 run_autonomous_loop() {
   local start_ts max_sec infra_failures=0 max_infra="${MAX_CONSECUTIVE_INFRA_ERRORS:-5}"
+  local reuse_warm="${GPU_REUSE_WARM_INSTANCE:-true}"
+  rm -f "$BAD_OFFERS_FILE"
   start_ts="$(date +%s)"
   max_sec=$(( ${AUTONOMOUS_MAX_HOURS:-72} * 3600 ))
-  log "Demarrage en mode autonome continu (plafond=${AUTONOMOUS_MAX_HOURS:-72}h, budget=${MAX_BUDGET_USD:-10} USD)"
+  log "Demarrage en mode autonome continu (plafond=${AUTONOMOUS_MAX_HOURS:-72}h, budget=${MAX_BUDGET_USD:-10} USD, warm_reuse=$reuse_warm)"
   while true; do
     if [ -f "$DONE_FILE" ]; then
+      destroy_instance
       log "Marqueur .DONE present : arret autonome propre"
       break
     fi
     local cur
     cur="$(current_cycle "$CYCLE_FILE")"
     if [ "${MAX_CYCLES:-0}" -gt 0 ] && [ "$cur" -ge "$MAX_CYCLES" ]; then
+      destroy_instance
       log "MAX_CYCLES=$MAX_CYCLES atteint : arret autonome propre"
       break
     fi
@@ -895,14 +975,19 @@ run_autonomous_loop() {
     now="$(date +%s)"
     elapsed=$(( now - start_ts ))
     if [ "${AUTONOMOUS_MAX_HOURS:-72}" -gt 0 ] && [ "$elapsed" -ge "$max_sec" ]; then
+      destroy_instance
       log "Duree maximale autonome (${AUTONOMOUS_MAX_HOURS}h) atteinte : arret propre"
       notify_webhook "ai-hybrid-factory FIN" "Duree autonome ${AUTONOMOUS_MAX_HOURS}h atteinte"
       break
     fi
-    check_guards
-    if ( run_single_cycle ); then
+    if ! check_guards; then
+      destroy_instance
+      return 1
+    fi
+    if run_single_cycle "$reuse_warm"; then
       infra_failures=0
     else
+      destroy_instance
       infra_failures=$((infra_failures + 1))
       warn "Echec transitoire du cycle ($infra_failures/$max_infra) : nouvelle tentative apres pause"
       if [ "$infra_failures" -ge "$max_infra" ]; then
@@ -910,8 +995,13 @@ run_autonomous_loop() {
         die "Arret autonome apres $max_infra echecs d'infrastructure consecutifs"
       fi
     fi
+    if [ -f "$DONE_FILE" ]; then
+      destroy_instance
+      break
+    fi
     sleep "${CYCLE_COOLDOWN_SEC:-15}"
   done
+  destroy_instance
   return 0
 }
 
