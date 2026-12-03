@@ -1,0 +1,8 @@
+.env
+outputs_ia/
+logs/
+.CYCLE_COUNT
+.DONE
+__pycache__/
+*.pyc
+.pytest_cache/
