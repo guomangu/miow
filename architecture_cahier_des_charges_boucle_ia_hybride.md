@@ -27,18 +27,29 @@ ai-hybrid-factory/
 ├── .gitignore                    # Exclut .env, outputs_ia/, logs/, .CYCLE_COUNT
 ├── docker-compose.yml            # Stack applicative (compatible Podman rootless)
 ├── config/
-│   └── factory.conf              # Paramètres : prix max $/h, durée cycle (30m), max cycles (6)
+│   ├── factory.conf                  # Paramètres : prix max $/h, durée cycle (30m), max cycles (6), BrowserOS/QA
+│   └── improvement_candidates.json   # Candidats d'amélioration (« Copier et Faire Mieux »)
 ├── docs/
-│   ├── ARCHITECTURE.md           # Documentation technique vivante maintenue par Antigravity
-│   ├── NEXT_SPRINT.md            # Cahier des charges du prochain cycle de 30 min
-│   └── CYCLE_REPORT.md           # Rapport automatique des tests réels (Fedora) après chaque cycle
+│   ├── ARCHITECTURE.md               # Documentation technique vivante maintenue par Antigravity
+│   ├── NEXT_SPRINT.md                # Cahier des charges du prochain cycle de 30 min
+│   ├── CYCLE_REPORT.md               # Rapport automatique des tests réels (Fedora) après chaque cycle
+│   ├── VISUAL_DEFECTS_REPORT.md      # Défauts visuels manqués & essais BrowserOS neo sur localhost
+│   └── IMPROVEMENT_AUDIT.md          # Itération d'amélioration constante (score S = I*A/E, garde-fous)
 ├── fixtures/
-│   └── sample_api_response.json  # Exemple réel anonymisé pour le développement hors-ligne sur GPU
+│   └── sample_api_response.json      # Exemple réel anonymisé pour le développement hors-ligne sur GPU
 ├── scripts/
-│   ├── vast_supervisor.sh        # Orchestrateur principal exécuté sur Fedora (VastCli + Rsync + Git)
-│   ├── run_gpu_task.sh           # Point d'entrée exécuté à l'intérieur du conteneur Vast.ai
-│   ├── gpu_dev_loop.py           # Boucle IA locale sur RTX 3090 (Code + Tests Podman + Auto-fix)
-│   └── antigravity_hook.sh       # Déclencheur Git surveillant les changements pour lancer la boucle
+│   ├── common.sh                     # Helpers Bash partages (chargement factory.conf + .env, logs, webhook)
+│   ├── env_loader.py                 # Chargeur Python partage pour surcharges .env -> factory.conf
+│   ├── vast_supervisor.sh            # Orchestrateur autonome (--autonomous, budget, flock, rollback, git)
+│   ├── run_gpu_task.sh               # Point d'entrée exécuté à l'intérieur du conteneur Vast.ai
+│   ├── gpu_dev_loop.py               # Agent de code RTX 3090 rapide & fiable (Ollama + rollback syntaxique)
+│   ├── neo_doc_planner.py            # Concepteur documentaire hôte (Antigravity + modèle Neo)
+│   ├── anonymize_fixtures.py         # Anonymisation automatique des captures API réelles vers fixtures/
+│   ├── localhost_browseros_qa.sh     # Lancement localhost + sonde QA BrowserOS
+│   ├── visual_qa_probe.py            # Vérification HTTP/HTML/assets & manifeste BrowserOS neo
+│   ├── browseros_visual_probe.js     # Script BrowserOS neo (`run`) d'essai interactif et détection visuelle
+│   ├── improvement_loop.py           # Moteur de scoring S=(I*A)/E et synchro protocole Copier et Faire Mieux
+│   └── antigravity_hook.sh           # Déclencheur Git et modes --autonomous / --qa / --plan / --improve / --watch
 ├── src/                          # Code source de l'application cible
 ├── tests/
 │   ├── unit/                     # Tests exécutés sur le GPU avec .env.mock
@@ -67,16 +78,22 @@ ai-hybrid-factory/
    * Génère les fichiers `.mp4` ou artefacts dans `/workspace/output/`.
    * En parallèle sur Fedora, `vast_supervisor.sh` exécute toutes les 15 secondes un `rsync --remove-source-files` pour aspirer les vidéos dès leur création vers `outputs_ia/` et libérer le disque du conteneur.
 
-### Phase C : Rapatriement, Destruction & Test Réel (`Vast.ai -> Fedora`)
+### Phase C : Rapatriement, Destruction, Test Réel & QA BrowserOS (`Vast.ai -> Fedora`)
 1. À l'issue des 30 minutes (ou fin de tâche), `vast_supervisor.sh` rapatrie `src/`, `tests/` et les logs vers Fedora, puis **détruit immédiatement l'instance Vast.ai**.
 2. Fedora lance la stack locale avec le **vrai `.env`** (`podman-compose --env-file .env up -d --build`) et exécute `tests/integration/`.
-3. Les résultats et logs d'erreurs réelles sont écrits dans `docs/CYCLE_REPORT.md`.
+3. **Essai localhost & QA visuelle BrowserOS neo (`scripts/localhost_browseros_qa.sh`) :**
+   * Le site développé est lancé sur `localhost` (`LOCALHOST_URL`, ex. `http://localhost:8080`), sondé automatiquement (`scripts/visual_qa_probe.py`) puis essayé en conditions réelles dans **BrowserOS neo** (`scripts/browseros_visual_probe.js` via `browseros-neo:run` + `screenshot` desktop/mobile + `snapshot`/`act`).
+   * Les défauts visuels manqués (débordements, images/assets cassés, contrastes, états vides/erreur, responsive) sont documentés dans `docs/VISUAL_DEFECTS_REPORT.md`.
+4. Les résultats et logs d'erreurs réelles sont écrits dans `docs/CYCLE_REPORT.md`.
 
-### Phase D : Supervision, Documentation & Bouclage (`Antigravity -> Git`)
-1. `Antigravity` analyse `docs/CYCLE_REPORT.md` et le diff Git local.
-2. Il met à jour `docs/ARCHITECTURE.md` avec les fonctionnalités validées en conditions réelles.
-3. Si des erreurs d'intégration API subsistent ou si le cahier des charges n'est pas terminé :
-   * Il rédige les corrections/étapes suivantes dans `docs/NEXT_SPRINT.md`.
+### Phase D : Supervision, Itération d'Amélioration Constante & Bouclage (`Antigravity -> Git`)
+1. `Antigravity` analyse `docs/CYCLE_REPORT.md`, `docs/VISUAL_DEFECTS_REPORT.md` et le diff Git local.
+2. Il exécute la boucle d'amélioration constante décrite dans `culture_et_protocole_copier_et_faire_mieux.md` (`scripts/improvement_loop.py`, `docs/IMPROVEMENT_AUDIT.md`) :
+   * Croise l'audit interne (dont les défauts visuels BrowserOS) et le benchmarking concurrentiel sur 6 axes.
+   * Calcule le score de priorité $S = \frac{I \times A}{E}$ en rejetant toute idée dont l'alignement ADN $A < 5$ et en vérifiant les licences open source.
+3. Il met à jour `docs/ARCHITECTURE.md` avec les fonctionnalités validées en conditions réelles.
+4. Si des défauts visuels, erreurs d'intégration API ou améliorations prioritaires subsistent :
+   * Il rédige les corrections et améliorations « Faire Mieux » dans `docs/NEXT_SPRINT.md`.
    * Il commit et pousse sur la branche `ai-auto-improve` via les clés SSH locales de Fedora.
    * Il relance automatiquement le cycle suivant de 30 minutes jusqu'à création du fichier marqueur `.DONE`.
 

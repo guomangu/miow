@@ -1,59 +1,343 @@
 #!/usr/bin/env python3
+"""Boucle de developpement autonome rapide et fiable sur GPU (RTX 3090 / Ollama)."""
+
+from __future__ import annotations
+
+import json
 import os
+import re
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
-WORKDIR = Path(os.environ.get("WORKDIR", "/workspace"))
+WORKDIR = Path(os.environ.get("WORKDIR", "/workspace")).resolve()
 MAX_LOOP_ITER = int(os.environ.get("MAX_LOOP_ITER", "10"))
+CYCLE_DURATION_MIN = int(os.environ.get("CYCLE_DURATION_MIN", "30"))
+MODEL_NAME = os.environ.get("MODEL_NAME", "qwen2.5-coder:14b")
+OLLAMA_API_URL = os.environ.get("OLLAMA_API_URL", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "16384"))
+OLLAMA_TEMPERATURE = float(os.environ.get("OLLAMA_TEMPERATURE", "0.1"))
+LLM_TIMEOUT_SEC = int(os.environ.get("GPU_LLM_TIMEOUT_SEC", "180"))
+CONTEXT_MAX_CHARS = int(os.environ.get("GPU_CONTEXT_MAX_CHARS", "48000"))
+PROTECT_TESTS = os.environ.get("GPU_PROTECT_TESTS", "true").lower() == "true"
+ALLOW_NEW_TESTS = os.environ.get("GPU_ALLOW_NEW_TESTS", "true").lower() == "true"
+
 LOG_DIR = WORKDIR / "logs"
-LOG_DIR.mkdir(parents=True, exist_ok=True)
 LOG_FILE = LOG_DIR / "gpu_dev_loop.log"
+SUMMARY_FILE = LOG_DIR / "gpu_cycle_summary.json"
+
+IGNORE_DIRS = {".git", "__pycache__", ".pytest_cache", "node_modules", ".venv", "logs", "outputs_ia"}
 
 
 def log(message: str) -> None:
     line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}"
     print(line, flush=True)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
     with LOG_FILE.open("a", encoding="utf-8") as handle:
         handle.write(line + "\n")
 
 
 def run_unit_tests() -> tuple[bool, str]:
-    if subprocess.run(
-        ["python3", "-c", "import pytest"], capture_output=True
-    ).returncode == 0:
+    """Execute les tests unitaires (pytest, unittest discover, ou scripts executables)."""
+    unit_dir = WORKDIR / "tests" / "unit"
+    if not unit_dir.exists():
+        return True, "Aucun dossier tests/unit"
+
+    if subprocess.run([sys.executable, "-c", "import pytest"], capture_output=True).returncode == 0:
         proc = subprocess.run(
-            ["python3", "-m", "pytest", "tests/unit", "-q"],
+            [sys.executable, "-m", "pytest", "tests/unit", "-q"],
             cwd=WORKDIR,
             capture_output=True,
             text=True,
         )
         return proc.returncode == 0, proc.stdout + proc.stderr
-    proc = subprocess.run(
-        ["bash", "-c", 'for t in tests/unit/*; do [ -e "$t" ] || continue; if [ -x "$t" ]; then "$t" || exit 1; fi; done'],
-        cwd=WORKDIR,
-        capture_output=True,
-        text=True,
+
+    py_tests = sorted(p for p in unit_dir.glob("test_*.py") if p.is_file())
+    outputs: list[str] = []
+    overall_ok = True
+    if py_tests:
+        proc = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s", "tests/unit", "-p", "test_*.py", "-v"],
+            cwd=WORKDIR,
+            capture_output=True,
+            text=True,
+        )
+        outputs.append(proc.stdout + proc.stderr)
+        if proc.returncode != 0:
+            overall_ok = False
+
+    for item in sorted(unit_dir.iterdir()):
+        if item.is_file() and os.access(item, os.X_OK) and not item.name.endswith(".py"):
+            proc = subprocess.run([str(item)], cwd=WORKDIR, capture_output=True, text=True)
+            outputs.append(proc.stdout + proc.stderr)
+            if proc.returncode != 0:
+                overall_ok = False
+
+    return overall_ok, "\n".join(outputs).strip() or "Aucun test unitaire execute"
+
+
+def collect_context_snapshot(max_chars: int = CONTEXT_MAX_CHARS) -> str:
+    """Rassemble un contexte compact (docs sprint, fixtures, src, tests) borne en taille."""
+    chunks: list[str] = []
+    used = 0
+
+    priority_files = [
+        WORKDIR / "docs" / "NEXT_SPRINT.md",
+        WORKDIR / "docs" / "VISUAL_DEFECTS_REPORT.md",
+        WORKDIR / "fixtures" / "sample_api_response.json",
+    ]
+    for sub in ("src", "tests/unit"):
+        base = WORKDIR / sub
+        if base.exists():
+            for p in sorted(base.rglob("*")):
+                if p.is_file() and not any(part in IGNORE_DIRS for part in p.parts) and p.name != ".gitkeep":
+                    priority_files.append(p)
+
+    for path in priority_files:
+        if not path.exists() or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        rel = path.relative_to(WORKDIR)
+        block = f"=== FILE: {rel} ===\n{text[:8000]}\n"
+        if used + len(block) > max_chars:
+            break
+        chunks.append(block)
+        used += len(block)
+    return "\n".join(chunks)
+
+
+def _extract_json_payload(raw_text: str) -> dict:
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        cleaned = cleaned[start : end + 1]
+    return json.loads(cleaned)
+
+
+def call_ollama_coder(
+    context_text: str,
+    last_error: str,
+    iteration: int,
+    allow_edit_existing_tests: set[str],
+) -> dict | None:
+    """Interroge Ollama /api/chat et renvoie un plan d'edition JSON structure."""
+    system_prompt = (
+        "Tu es un ingenieur logiciel senior sur GPU RTX 3090. "
+        "Implemente strictement les objectifs de docs/NEXT_SPRINT.md et corrige les erreurs de tests. "
+        "Reponds UNIQUEMENT en JSON valide de la forme: "
+        '{"summary": "...", "done": false, "files": [{"path": "src/...", "content": "..."}], "delete": []}. '
+        "N'ecris que dans src/ ou de nouveaux fichiers tests/unit/test_*.py. "
+        "Ne modifie ni ne supprime jamais les tests unitaires preexistants ni .env."
     )
-    return proc.returncode == 0, proc.stdout + proc.stderr
+    user_prompt = (
+        f"Iteration {iteration}/{MAX_LOOP_ITER}.\n"
+        f"Tests preexistants proteges : {sorted(allow_edit_existing_tests)}\n\n"
+        f"Derniere sortie de tests / erreurs :\n{last_error[-3500:]}\n\n"
+        f"Contexte du depot :\n{context_text}"
+    )
+    payload = {
+        "model": MODEL_NAME,
+        "stream": False,
+        "format": "json",
+        "options": {"temperature": OLLAMA_TEMPERATURE, "num_ctx": OLLAMA_NUM_CTX},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    req = urllib.request.Request(
+        f"{OLLAMA_API_URL}/api/chat",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=LLM_TIMEOUT_SEC) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        content = data.get("message", {}).get("content", "")
+        return _extract_json_payload(content)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        log(f"Appel Ollama indisponible ou invalide : {exc}")
+        return None
+
+
+def _is_safe_target(rel_path: str, existing_tests: set[str]) -> tuple[bool, str]:
+    norm = Path(rel_path)
+    if norm.is_absolute() or ".." in norm.parts:
+        return False, f"Chemin hors sandbox refuse : {rel_path}"
+    top = norm.parts[0] if norm.parts else ""
+    if top == "src":
+        return True, ""
+    if len(norm.parts) >= 2 and norm.parts[0] == "tests" and norm.parts[1] == "unit":
+        if PROTECT_TESTS and str(norm) in existing_tests:
+            return False, f"Modification de test preexistant bloquee (GPU_PROTECT_TESTS=true) : {rel_path}"
+        if not ALLOW_NEW_TESTS and str(norm) not in existing_tests:
+            return False, f"Creation de nouveau test bloquee : {rel_path}"
+        return True, ""
+    return False, f"Repertoire cible interdit : {rel_path}"
+
+
+def _validate_syntax(path: Path) -> tuple[bool, str]:
+    suffix = path.suffix.lower()
+    if suffix == ".py":
+        proc = subprocess.run([sys.executable, "-m", "py_compile", str(path)], capture_output=True, text=True)
+        return proc.returncode == 0, proc.stderr
+    if suffix == ".sh":
+        proc = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
+        return proc.returncode == 0, proc.stderr
+    if suffix == ".json":
+        try:
+            json.loads(path.read_text(encoding="utf-8"))
+            return True, ""
+        except Exception as exc:
+            return False, str(exc)
+    return True, ""
+
+
+def apply_plan_with_rollback(plan: dict, existing_tests: set[str]) -> tuple[bool, list[str], str]:
+    """Applique les modifications atomiquement avec pre-validation syntaxique et rollback."""
+    backups: dict[Path, str | None] = {}
+    changed_files: list[str] = []
+    rejected_msgs: list[str] = []
+
+    try:
+        for entry in plan.get("files", []):
+            rel = str(entry.get("path", "")).strip()
+            content = str(entry.get("content", ""))
+            ok, reason = _is_safe_target(rel, existing_tests)
+            if not ok:
+                rejected_msgs.append(reason)
+                continue
+            target = (WORKDIR / rel).resolve()
+            if target not in backups:
+                backups[target] = target.read_text(encoding="utf-8") if target.exists() else None
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            if rel.endswith((".py", ".sh")):
+                target.chmod(0o755)
+            syn_ok, syn_err = _validate_syntax(target)
+            if not syn_ok:
+                raise SyntaxError(f"Erreur syntaxe dans {rel}: {syn_err}")
+            changed_files.append(rel)
+
+        for rel in plan.get("delete", []):
+            rel_s = str(rel).strip()
+            ok, reason = _is_safe_target(rel_s, existing_tests)
+            if not ok or rel_s in existing_tests:
+                rejected_msgs.append(reason or f"Suppression refusee : {rel_s}")
+                continue
+            target = (WORKDIR / rel_s).resolve()
+            if target.exists():
+                backups.setdefault(target, target.read_text(encoding="utf-8"))
+                target.unlink()
+                changed_files.append(f"deleted:{rel_s}")
+    except Exception as exc:
+        for path, old_content in backups.items():
+            if old_content is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(old_content, encoding="utf-8")
+        return False, [], f"Rollback apres erreur : {exc}"
+
+    note = "; ".join(rejected_msgs)
+    return True, changed_files, note
+
+
+def _write_summary(status: str, iterations: int, changed: list[str], note: str) -> None:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    SUMMARY_FILE.write_text(
+        json.dumps(
+            {
+                "status": status,
+                "model": MODEL_NAME,
+                "iterations": iterations,
+                "changed_files": sorted(set(changed)),
+                "note": note,
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
 
 def main() -> int:
-    sprint = WORKDIR / "docs" / "NEXT_SPRINT.md"
-    log(f"Demarrage de la boucle dev (max {MAX_LOOP_ITER} iterations)")
-    if sprint.exists():
-        excerpt = sprint.read_text(encoding="utf-8")[:500]
-        log("Sprint lu : " + excerpt.replace("\n", " "))
+    start_ts = time.monotonic()
+    soft_deadline = start_ts + max(CYCLE_DURATION_MIN * 60 - 60, 60)
+
+    unit_dir = WORKDIR / "tests" / "unit"
+    existing_tests = (
+        {str(p.relative_to(WORKDIR)) for p in unit_dir.rglob("*") if p.is_file() and p.name != ".gitkeep"}
+        if unit_dir.exists()
+        else set()
+    )
+
+    log(f"Demarrage boucle GPU ({MODEL_NAME}, ctx={OLLAMA_NUM_CTX}, max_iter={MAX_LOOP_ITER})")
+    last_error = "Premier passage : verifier NEXT_SPRINT.md et les tests."
+    all_changed: list[str] = []
+
     for iteration in range(1, MAX_LOOP_ITER + 1):
+        if time.monotonic() >= soft_deadline:
+            log("Marge temporelle atteinte avant expiration du verrou GPU : arret propre")
+            _write_summary("timeout_soft", iteration - 1, all_changed, last_error[-500:])
+            return 1
+
         ok, output = run_unit_tests()
-        log(f"Iteration {iteration}/{MAX_LOOP_ITER} : {'OK' if ok else 'ECHEC'}")
-        if ok:
-            log("Tests unitaires valides sur le GPU")
+        log(f"Iteration {iteration}/{MAX_LOOP_ITER} : tests={'OK' if ok else 'ECHEC'}")
+
+        if ok and iteration > 1:
+            _write_summary("success", iteration, all_changed, "Tests unitaires valides apres modifications")
             return 0
-        log("Derniere sortie des tests :\n" + output[-2000:])
-        time.sleep(2)
-    log("Nombre max d'iterations atteint sans succes complet")
+
+        if ok and not (WORKDIR / "docs" / "NEXT_SPRINT.md").exists():
+            _write_summary("success", iteration, all_changed, "Tests initiaux OK")
+            return 0
+
+        context_text = collect_context_snapshot()
+        plan = call_ollama_coder(context_text, output if not ok else last_error, iteration, existing_tests)
+        if plan is None:
+            if ok:
+                log("Tests deja OK et Ollama indisponible : fin propre")
+                _write_summary("tests_ok_no_llm", iteration, all_changed, "Ollama indisponible")
+                return 0
+            last_error = output
+            time.sleep(2)
+            continue
+
+        log(f"Plan LLM recu : {plan.get('summary', '')}")
+        applied, changed, note = apply_plan_with_rollback(plan, existing_tests)
+        all_changed.extend(changed)
+        if not applied:
+            last_error = note
+            log(note)
+            continue
+
+        if plan.get("done") and not changed and ok:
+            log("Agent LLM signale le sprint termine et tests OK")
+            _write_summary("success", iteration, all_changed, plan.get("summary", ""))
+            return 0
+
+        post_ok, post_output = run_unit_tests()
+        if post_ok and plan.get("done"):
+            log("Tests unitaires valides apres edition LLM")
+            _write_summary("success", iteration, all_changed, plan.get("summary", ""))
+            return 0
+        last_error = (note + "\n" + post_output).strip()
+
+    log("Nombre max d'iterations atteint")
+    _write_summary("max_iter", MAX_LOOP_ITER, all_changed, last_error[-500:])
     return 1
 
 

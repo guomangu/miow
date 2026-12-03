@@ -3,6 +3,10 @@ outputs_ia/
 logs/
 .CYCLE_COUNT
 .DONE
+.BUDGET_SPENT_USD
+.STAGNATION_COUNT
+.LAST_ERROR_HASH
+.ACTIVE_INSTANCE_ID
 __pycache__/
 *.pyc
 .pytest_cache/

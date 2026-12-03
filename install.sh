@@ -85,7 +85,7 @@ install_windows() {
 
 scaffold_factory() {
   log "Initialisation de $FACTORY_DIR"
-  mkdir -p "$FACTORY_DIR"/{config,docs,fixtures,scripts,src,tests/unit,tests/integration,outputs_ia,logs}
+  mkdir -p "$FACTORY_DIR"/{config,docs,fixtures,scripts,src,tests/unit,tests/integration,outputs_ia,logs/history}
   if [ ! -f "$FACTORY_DIR/.env" ] && [ -f "$FACTORY_DIR/.env.mock" ]; then
     cp "$FACTORY_DIR/.env.mock" "$FACTORY_DIR/.env"
     log ".env initialise depuis .env.mock (les vraies cles restent locales uniquement)"
@@ -95,12 +95,15 @@ scaffold_factory() {
     git -C "$FACTORY_DIR" branch -m main 2>/dev/null || true
     log "Depot git local initialise dans ai-hybrid-factory/"
   fi
-  chmod +x "$FACTORY_DIR"/scripts/*.sh "$ROOT_DIR/install.sh" 2>/dev/null || true
+  chmod +x "$FACTORY_DIR"/scripts/*.sh "$FACTORY_DIR"/scripts/*.py "$FACTORY_DIR"/tests/unit/*.py "$FACTORY_DIR"/tests/integration/*.py "$ROOT_DIR/install.sh" 2>/dev/null || true
   local f
   for f in "$FACTORY_DIR"/scripts/*.sh "$ROOT_DIR/install.sh"; do
     bash -n "$f"
   done
-  python3 -m py_compile "$FACTORY_DIR"/scripts/*.py 2>/dev/null || true
+  for f in "$FACTORY_DIR"/scripts/*.py; do
+    [ -e "$f" ] || continue
+    python3 -m py_compile "$f"
+  done
   log "Verification syntaxique des scripts : OK"
 }
 
