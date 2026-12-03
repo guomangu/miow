@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Tests unitaires pour le moteur multi-agent GPU (gpu_context, gpu_runners, gpu_planner, gpu_multiagent)."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import gpu_context  # noqa: E402
+import gpu_dev_loop  # noqa: E402
+import gpu_multiagent  # noqa: E402
+import gpu_planner  # noqa: E402
+import gpu_runners  # noqa: E402
+
+
+class _MultiRoleMockServer(http.server.BaseHTTPRequestHandler):
+    tags_models: list[str] = ["qwen2.5-coder:32b"]
+    lock = threading.Lock()
+    chat_calls: list[str] = []
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/api/tags":
+            payload = {"models": [{"name": m} for m in type(self).tags_models]}
+        elif self.path == "/v1/models":
+            payload = {"data": [{"id": m} for m in type(self).tags_models]}
+        else:
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length", "0"))
+        req = json.loads(self.rfile.read(length).decode("utf-8"))
+        sys_msg = req.get("messages", [{}])[0].get("content", "")
+
+        with type(self).lock:
+            type(self).chat_calls.append(sys_msg[:40])
+
+        if "GPU Sprint Planner" in sys_msg:
+            if len(type(self).chat_calls) <= 2:
+                reply = {
+                    "diagnosis": "Creer un helper pur dans backend et frontend",
+                    "done": False,
+                    "sprint_title": "Micro-sprint parallelise",
+                    "contract_goal": "",
+                    "tasks": [
+                        {"worker": "backend", "scope": ["backend"], "goal": "Creer backend/src/ping.py"},
+                        {"worker": "frontend", "scope": ["frontend"], "goal": "Creer frontend/src/ping.py"},
+                    ],
+                }
+            else:
+                reply = {"diagnosis": "Tout est complet", "done": True, "sprint_title": "Fin", "contract_goal": "", "tasks": []}
+        elif "Senior QA & Security Auditor" in sys_msg:
+            reply = {"approved": True, "summary": "Diff conforme et propre", "defects": []}
+        elif "Worker `backend`" in sys_msg:
+            reply = {
+                "diagnosis": "Ajout backend/src/ping.py",
+                "summary": "Backend ping OK",
+                "done": True,
+                "files": [{"path": "backend/src/ping.py", "content": "def ping() -> str:\n    return 'pong'\n"}],
+            }
+        elif "Worker `frontend`" in sys_msg:
+            reply = {
+                "diagnosis": "Ajout frontend/src/ping.py",
+                "summary": "Frontend ping OK",
+                "done": True,
+                "files": [{"path": "frontend/src/ping.py", "content": "def ui_ping() -> str:\n    return 'ui-pong'\n"}],
+            }
+        else:
+            reply = {"diagnosis": "noop", "summary": "noop", "done": True, "edits": [], "files": []}
+
+        body = json.dumps({"message": {"content": json.dumps(reply)}}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
+
+
+class GpuMultiAgentTests(unittest.TestCase):
+    def test_context_surgery_memory_proxy_and_model_detection(self) -> None:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MultiRoleMockServer)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        old_proxy = os.environ.get("http_proxy")
+        try:
+            os.environ["http_proxy"] = "socks5://127.0.0.1:9999"
+            style, model = gpu_context.resolve_llm_endpoint(
+                f"http://127.0.0.1:{port}",
+                "missing-model",
+                style="auto",
+                fallbacks_csv="other,qwen2.5-coder:32b",
+            )
+            self.assertEqual(style, "ollama")
+            self.assertEqual(model, "qwen2.5-coder:32b")
+
+            gpu_context.strip_loopback_proxies()
+            self.assertNotIn("http_proxy", os.environ)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                wd = Path(tmp)
+                (wd / "docs").mkdir()
+                (wd / "backend" / "src").mkdir(parents=True)
+                (wd / "docs" / "WHITE_PAPER.md").write_text("# Vision\nLocal-First", encoding="utf-8")
+                (wd / "backend" / "src" / "target.py").write_text("x = 1\n", encoding="utf-8")
+                gpu_context.record_gpu_memory(wd, sprint_summary="Sprint 1 OK", failed_attempt="Eviter sleep")
+
+                ctx, _ = gpu_context.collect_scoped_context(wd, ("backend",), last_error="Erreur dans backend/src/target.py")
+                self.assertIn("API_CHEATSHEETS", ctx)
+                self.assertIn("WHITE_PAPER.md", ctx)
+                self.assertIn("Sprint 1 OK", ctx)
+                self.assertIn("backend/src/target.py", ctx)
+        finally:
+            if old_proxy is not None:
+                os.environ["http_proxy"] = old_proxy
+            server.shutdown()
+            server.server_close()
+
+    def test_runners_timeout_difflib_isolation_and_static_qa(self) -> None:
+        ok, out = gpu_runners.run_cmd(
+            [sys.executable, "-c", "import time; time.sleep(3)"],
+            Path("."),
+            os.environ.copy(),
+            timeout_sec=1,
+            label="sleep-test",
+        )
+        self.assertFalse(ok)
+        self.assertIn("TIMEOUT", out)
+
+        hint = gpu_runners.format_search_miss_feedback("backend/a.ts", "const a = 1\nconst helloWorld = 42\nconst b = 2\n", "const helloWrld = 42")
+        self.assertIn("helloWorld", hint)
+
+        iso1 = gpu_runners.prepare_isolated_worker_env({"REDIS_URL": "redis://127.0.0.1:6379"}, "backend", 1)
+        iso2 = gpu_runners.prepare_isolated_worker_env({"REDIS_URL": "redis://127.0.0.1:6379"}, "frontend", 2)
+        self.assertNotEqual(iso1["REDIS_URL"], iso2["REDIS_URL"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wd = Path(tmp)
+            (wd / "frontend").mkdir()
+            (wd / "frontend" / "leak.ts").write_text('const k = "EXPO_PUBLIC_SECRET_KEY"\n', encoding="utf-8")
+            (wd / "frontend" / "big.ts").write_text("\n".join("export const x = 1" for _ in range(110)), encoding="utf-8")
+            defects = gpu_planner._static_qa_checks(wd, ["frontend/leak.ts", "frontend/big.ts"], max_file_lines=100)
+            self.assertEqual(len(defects), 2)
+            self.assertEqual(defects[0]["severity"], "critical")
+
+    def test_parallel_multiagent_session_end_to_end(self) -> None:
+        _MultiRoleMockServer.chat_calls = []
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MultiRoleMockServer)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                wd = Path(tmp)
+                for sub in ("docs", "backend/src", "harvester/src", "frontend/src", "tests/unit"):
+                    (wd / sub).mkdir(parents=True)
+                (wd / "docs" / "WHITE_PAPER.md").write_text("# Vision\n", encoding="utf-8")
+                (wd / "docs" / "NEXT_SPRINT.md").write_text("Creer ping backend et frontend\n", encoding="utf-8")
+
+                rc, changed, note = gpu_multiagent.run_multiagent_session(
+                    workdir=wd,
+                    base_env={
+                        "OLLAMA_NUM_CTX": "8192",
+                        "GPU_MAX_MICRO_SPRINTS": "3",
+                        "GPU_WORKERS": "3",
+                        "GPU_QA_AUDITOR": "true",
+                    },
+                    api_url=f"http://127.0.0.1:{port}",
+                    configured_model="qwen2.5-coder:32b",
+                    existing_tests=set(),
+                    apply_fn=gpu_dev_loop.apply_plan_with_rollback,
+                    full_verify_fn=lambda: (True, "OK"),
+                    log_fn=lambda _msg: None,
+                    soft_deadline=1e18,
+                )
+                self.assertEqual(rc, 0, note)
+                self.assertIn("backend/src/ping.py", changed)
+                self.assertIn("frontend/src/ping.py", changed)
+                self.assertTrue((wd / "backend" / "src" / "ping.py").exists())
+                self.assertTrue((wd / "frontend" / "src" / "ping.py").exists())
+                self.assertTrue((wd / "logs" / "qa_feedback.md").exists())
+                self.assertTrue((wd / "logs" / "gpu_memory.json").exists())
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

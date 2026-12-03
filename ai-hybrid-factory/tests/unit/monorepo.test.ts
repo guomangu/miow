@@ -36,6 +36,28 @@ describe('backend Hono local-first & async 202', () => {
     assert.equal(body.queue, 'harvest-example')
     assert.equal(body.jobId, 'sha1-example-place-001')
   })
+
+  it('exposes /openapi.json and accepts batch harvest 202 Accepted', async () => {
+    const app = createApp({
+      harvest: {
+        enqueue: async (adapter, payload) => ({ queue: `harvest-${adapter}`, jobId: `sha1-${payload.externalId}` }),
+      },
+    })
+    const specRes = await app.request('/openapi.json')
+    assert.equal(specRes.status, 200)
+    const spec = (await specRes.json()) as { openapi: string }
+    assert.equal(spec.openapi, '3.1.0')
+
+    const batchRes = await app.request('/api/harvest/example/batch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ items: [{ externalId: 'a' }, { externalId: 'b' }] }),
+    })
+    assert.equal(batchRes.status, 202)
+    const batchBody = (await batchRes.json()) as { status: string; count: number }
+    assert.equal(batchBody.status, 'accepted')
+    assert.equal(batchBody.count, 2)
+  })
 })
 
 describe('harvester ACL Zod, WGS 84 bounds & graceful degradation', () => {

@@ -48,6 +48,24 @@ export async function enqueueHarvestJob(
   return { queue: queueName(adapterName), jobId: id }
 }
 
+export async function enqueueHarvestBatch(
+  adapterName: string,
+  payloads: HarvestJobPayload[]
+): Promise<{ queue: string; jobs: Array<{ externalId: string; jobId: string }> }> {
+  const queue = getQueue(adapterName)
+  const entries = payloads.map((payload) => {
+    const id = jobId(adapterName, payload)
+    return { name: 'harvest', data: payload, opts: { jobId: id }, externalId: payload.externalId, jobId: id }
+  })
+  if (entries.length > 0) {
+    await queue.addBulk(entries.map(({ name, data, opts }) => ({ name, data, opts })))
+  }
+  return {
+    queue: queueName(adapterName),
+    jobs: entries.map(({ externalId, jobId: id }) => ({ externalId, jobId: id })),
+  }
+}
+
 export async function checkRedisHealth(timeoutMs = 1_500): Promise<boolean> {
   try {
     const queue = getQueue('healthcheck')

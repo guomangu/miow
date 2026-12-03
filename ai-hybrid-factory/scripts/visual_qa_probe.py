@@ -22,6 +22,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from env_loader import load_factory_env  # noqa: E402
+from gpu_context import urlopen_no_proxy  # noqa: E402
 
 TEMPLATE_LEAK_RE = re.compile(r"\{\{[^}]+\}\}")
 AUTO_START_MARKER = "<!-- AUTO-LOCALHOST-QA-START -->"
@@ -47,6 +48,7 @@ class RouteAudit:
     has_viewport: bool = False
     h1_count: int = 0
     assets_checked: int = 0
+    agent_actions: int = 0
     defects: list[Defect] = field(default_factory=list)
 
 
@@ -64,9 +66,12 @@ class HtmlDefectParser(HTMLParser):
         self.images_without_alt: list[str] = []
         self.images_empty_src: int = 0
         self.local_assets: list[str] = []
+        self.agent_actions: int = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if attr_map.get("data-agent-action", "").strip():
+            self.agent_actions += 1
         tag_l = tag.lower()
         if tag_l == "title":
             self.in_title = True
@@ -128,7 +133,7 @@ def wait_for_localhost(base_url: str, timeout_sec: int) -> tuple[bool, str]:
     while time.monotonic() < deadline:
         try:
             req = urllib.request.Request(base_url, method="GET")
-            with urllib.request.urlopen(req, timeout=3) as resp:
+            with urlopen_no_proxy(req, timeout=3) as resp:
                 return True, f"HTTP {resp.status}"
         except urllib.error.HTTPError as exc:
             code = exc.code
@@ -152,7 +157,7 @@ def _check_asset_status(asset_url: str) -> int | None:
     for method in ("HEAD", "GET"):
         req = urllib.request.Request(asset_url, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=4) as resp:
+            with urlopen_no_proxy(req, timeout=4) as resp:
                 return resp.status
         except urllib.error.HTTPError as exc:
             code = exc.code
@@ -175,7 +180,7 @@ def audit_route(base_url: str, route: str, max_assets: int = 20) -> RouteAudit:
     body = ""
 
     try:
-        with urllib.request.urlopen(full_url, timeout=8) as resp:
+        with urlopen_no_proxy(full_url, timeout=8) as resp:
             status = resp.status
             content_type = resp.headers.get("Content-Type", "")
             raw = resp.read(512_000)
@@ -232,6 +237,7 @@ def audit_route(base_url: str, route: str, max_assets: int = 20) -> RouteAudit:
     audit.title = parser.title
     audit.has_viewport = parser.has_viewport
     audit.h1_count = parser.h1_count
+    audit.agent_actions = parser.agent_actions
 
     if not parser.title:
         audit.defects.append(

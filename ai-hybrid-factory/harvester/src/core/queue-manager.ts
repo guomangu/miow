@@ -6,7 +6,7 @@ import { AdapterError, type BaseAdapter, type JobPayload } from './base-adapter.
 import { HttpError } from './http-client.js'
 
 const DEDUPE_WINDOW_MS = 60_000
-const queues = new Map<string, Queue<JobPayload>>()
+const queues = new Map<string, Queue<JobPayload | JobPayload[]>>()
 
 export function queueName(adapterName: string): string {
   return `harvest-${adapterName.replace(/[^a-zA-Z0-9_-]/g, '-')}`
@@ -18,10 +18,10 @@ export function jobId(adapterName: string, payload: JobPayload, now = Date.now()
   return createHash('sha1').update(key).digest('hex')
 }
 
-export function getQueue(adapterName: string): Queue<JobPayload> {
+export function getQueue(adapterName: string): Queue<JobPayload | JobPayload[]> {
   let queue = queues.get(adapterName)
   if (!queue) {
-    queue = new Queue<JobPayload>(queueName(adapterName), {
+    queue = new Queue<JobPayload | JobPayload[]>(queueName(adapterName), {
       connection: redisConnection(),
       defaultJobOptions: {
         attempts: 5,
@@ -44,12 +44,17 @@ export async function dispatchNextJob(
   await getQueue(adapterName).add('harvest', payload, { jobId: jobId(adapterName, payload), ...options })
 }
 
-export function startWorker(adapter: BaseAdapter): Worker<JobPayload> {
-  const worker = new Worker<JobPayload>(
+export function startWorker(adapter: BaseAdapter): Worker<JobPayload | JobPayload[]> {
+  const worker = new Worker<JobPayload | JobPayload[]>(
     queueName(adapter.name),
-    async (job: Job<JobPayload>) => {
+    async (job: Job<JobPayload | JobPayload[]>) => {
       try {
-        await adapter.execute(job.data)
+        if (Array.isArray(job.data)) {
+          if (adapter.executeBatch) await adapter.executeBatch(job.data)
+          else for (const item of job.data) await adapter.execute(item)
+        } else {
+          await adapter.execute(job.data)
+        }
       } catch (error) {
         if (error instanceof HttpError && error.status === 429) {
           const ms = Math.max(error.retryAfterMs ?? 60_000, 1_000)
@@ -68,8 +73,7 @@ export function startWorker(adapter: BaseAdapter): Worker<JobPayload> {
       limiter: { max: adapter.rateLimit.max, duration: adapter.rateLimit.durationMs },
     }
   )
-
-  worker.on('failed', (job, error) => console.error(`[harvester:${adapter.name}] ${job?.data.externalId ?? '?'} : ${error.message}`))
+  worker.on('failed', (job, error) => console.error(`[harvester:${adapter.name}] ${job?.id ?? '?'} : ${error.message}`))
   worker.on('error', (error) => console.error(`[harvester:${adapter.name}]`, error.message))
   return worker
 }

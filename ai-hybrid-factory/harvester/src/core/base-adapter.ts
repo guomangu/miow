@@ -13,6 +13,7 @@ export interface BaseAdapter {
   rateLimit: RateLimit
   concurrency?: number
   execute(payload: JobPayload): Promise<void>
+  executeBatch?(payloads: JobPayload[]): Promise<void>
 }
 
 export class AdapterError extends Error {

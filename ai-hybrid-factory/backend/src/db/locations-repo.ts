@@ -1,6 +1,8 @@
 import { and, desc, eq, ilike, or, sql, type SQL } from 'drizzle-orm'
+import { buildSpatialCacheKey } from '../lib/geohash.js'
 import { getDb } from './client.js'
 import { externalApiCache, locations } from './schema.js'
+import { getCachedSpatialSearch, setCachedSpatialSearch } from './spatial-cache.js'
 
 export interface LocationsFilter {
   q?: string
@@ -23,7 +25,21 @@ const locationColumns = {
   updatedAt: locations.updatedAt,
 }
 
+/**
+ * Recherche des entites geolocalisees avec cache deterministe GeoHash-6 (TTL 24h).
+ */
 export async function queryLocations(filter: LocationsFilter) {
+  const hasGeo = filter.lat !== undefined && filter.lng !== undefined
+  const cacheKey =
+    hasGeo && filter.lat !== undefined && filter.lng !== undefined
+      ? buildSpatialCacheKey(filter.lat, filter.lng, filter.radiusKm, filter.source, filter.q, filter.limit, filter.offset)
+      : null
+
+  if (cacheKey) {
+    const hit = await getCachedSpatialSearch<Record<string, unknown>>(cacheKey).catch(() => null)
+    if (hit) return { ...hit, cacheHit: true }
+  }
+
   const conditions: SQL[] = []
   if (filter.source) conditions.push(eq(locations.source, filter.source))
   if (filter.q) {
@@ -31,7 +47,6 @@ export async function queryLocations(filter: LocationsFilter) {
     conditions.push(or(ilike(locations.title, pattern), ilike(locations.description, pattern))!)
   }
 
-  const hasGeo = filter.lat !== undefined && filter.lng !== undefined
   const ref = hasGeo ? sql`ST_SetSRID(ST_MakePoint(${filter.lng}, ${filter.lat}), 4326)` : null
   if (hasGeo && ref) {
     conditions.push(sql`${locations.geom} IS NOT NULL`)
@@ -54,7 +69,12 @@ export async function queryLocations(filter: LocationsFilter) {
       .offset(filter.offset),
     getDb().select({ count: sql<number>`count(*)::int` }).from(locations).where(where),
   ])
-  return { items, total: countRows[0]?.count ?? 0 }
+
+  const result = { items, total: countRows[0]?.count ?? 0, cacheHit: false }
+  if (cacheKey) {
+    await setCachedSpatialSearch(cacheKey, { items: result.items, total: result.total }).catch(() => {})
+  }
+  return result
 }
 
 export async function findLocationWithFreshness(source: string, externalId: string) {
@@ -66,19 +86,11 @@ export async function findLocationWithFreshness(source: string, externalId: stri
   if (!item) return null
 
   const [cache] = await getDb()
-    .select({
-      fetchedAt: externalApiCache.fetchedAt,
-      expiresAt: externalApiCache.expiresAt,
-      status: externalApiCache.status,
-    })
+    .select({ fetchedAt: externalApiCache.fetchedAt, expiresAt: externalApiCache.expiresAt, status: externalApiCache.status })
     .from(externalApiCache)
     .where(eq(externalApiCache.cacheKey, `${source}:${externalId}`))
     .limit(1)
 
-  const freshness = !cache
-    ? 'unknown'
-    : cache.expiresAt && cache.expiresAt.getTime() <= Date.now()
-      ? 'stale'
-      : 'fresh'
+  const freshness = !cache ? 'unknown' : cache.expiresAt && cache.expiresAt.getTime() <= Date.now() ? 'stale' : 'fresh'
   return { item, freshness, cache: cache ?? null }
 }

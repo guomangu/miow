@@ -70,6 +70,10 @@ def validate_factory_env(env: dict[str, str]) -> list[str]:
     if task_mode not in {"code", "media"}:
         errors.append(f"TASK_MODE invalide '{task_mode}' (attendu : code | media)")
 
+    llm_style = env.get("LOCAL_LLM_STYLE", "auto").strip().lower()
+    if llm_style and llm_style not in {"auto", "ollama", "openai"}:
+        errors.append(f"LOCAL_LLM_STYLE invalide '{llm_style}' (attendu : auto | ollama | openai)")
+
     timeout_gpu = env.get("CYCLE_TIMEOUT_GPU", "")
     if timeout_gpu and not TIMEOUT_RE.match(timeout_gpu):
         errors.append(f"CYCLE_TIMEOUT_GPU invalide : '{timeout_gpu}'")
@@ -80,6 +84,15 @@ def validate_factory_env(env: dict[str, str]) -> list[str]:
         ("AUTONOMOUS_MAX_HOURS", 0, 8760),
         ("MAX_LOOP_ITER", 1, 100),
         ("OLLAMA_NUM_CTX", 512, 262144),
+        ("OLLAMA_NUM_PARALLEL", 1, 16),
+        ("GPU_LLM_TIMEOUT_SEC", 10, 3600),
+        ("GPU_COMMAND_TIMEOUT_SEC", 5, 3600),
+        ("GPU_BUILD_TIMEOUT_SEC", 10, 3600),
+        ("GPU_CONTEXT_MAX_CHARS", 4000, 500000),
+        ("GPU_WORKERS", 1, 8),
+        ("GPU_MAX_MICRO_SPRINTS", 1, 50),
+        ("GPU_CHECKPOINT_INTERVAL_SEC", 0, 86400),
+        ("GPU_MAX_FILE_LINES", 40, 2000),
         ("STAGNATION_LIMIT", 0, 100),
         ("IMPROVEMENT_MIN_DNA_ALIGN", 1, 10),
         ("VAST_MIN_VRAM_GB", 1, 1024),

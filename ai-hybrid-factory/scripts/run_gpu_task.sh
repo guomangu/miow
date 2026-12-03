@@ -17,16 +17,29 @@ TASK_MODE="${TASK_MODE:-code}"
 CYCLE_TIMEOUT_GPU="${CYCLE_TIMEOUT_GPU:-26m}"
 OLLAMA_MODEL="${OLLAMA_MODEL:-${MODEL_NAME:-qwen2.5-coder:32b}}"
 OLLAMA_API_URL="${OLLAMA_API_URL:-http://127.0.0.1:11434}"
+LOCAL_LLM_STYLE="${LOCAL_LLM_STYLE:-auto}"
+OLLAMA_FALLBACK_MODELS="${OLLAMA_FALLBACK_MODELS:-}"
 OLLAMA_NUM_CTX="${OLLAMA_NUM_CTX:-16384}"
 OLLAMA_TEMPERATURE="${OLLAMA_TEMPERATURE:-0.1}"
 OLLAMA_KV_CACHE_TYPE="${OLLAMA_KV_CACHE_TYPE:-q8_0}"
-OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-30m}"
+OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-60m}"
+OLLAMA_NUM_PARALLEL="${OLLAMA_NUM_PARALLEL:-3}"
 MAX_LOOP_ITER="${MAX_LOOP_ITER:-10}"
 GPU_LLM_TIMEOUT_SEC="${GPU_LLM_TIMEOUT_SEC:-180}"
+GPU_COMMAND_TIMEOUT_SEC="${GPU_COMMAND_TIMEOUT_SEC:-90}"
+GPU_BUILD_TIMEOUT_SEC="${GPU_BUILD_TIMEOUT_SEC:-240}"
 GPU_CONTEXT_MAX_CHARS="${GPU_CONTEXT_MAX_CHARS:-48000}"
 GPU_PROTECT_TESTS="${GPU_PROTECT_TESTS:-true}"
 GPU_ALLOW_NEW_TESTS="${GPU_ALLOW_NEW_TESTS:-true}"
+GPU_MULTIAGENT_ENABLED="${GPU_MULTIAGENT_ENABLED:-true}"
+GPU_WORKERS="${GPU_WORKERS:-3}"
+GPU_LOCAL_PLANNER="${GPU_LOCAL_PLANNER:-true}"
+GPU_QA_AUDITOR="${GPU_QA_AUDITOR:-true}"
+GPU_MAX_MICRO_SPRINTS="${GPU_MAX_MICRO_SPRINTS:-6}"
+GPU_MAX_FILE_LINES="${GPU_MAX_FILE_LINES:-100}"
 VAST_AUTO_INSTALL_TOOLS="${VAST_AUTO_INSTALL_TOOLS:-true}"
+
+unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY 2>/dev/null || true
 
 log() { printf '[gpu-task] %s\n' "$*"; }
 
@@ -197,6 +210,9 @@ setup_monorepo_deps_and_schema() {
       npm run db:migrate -w backend >/dev/null 2>&1 || true
     fi
   fi
+  if [ -f "$WORKDIR/scripts/generate_openapi.mjs" ] && command -v node >/dev/null 2>&1; then
+    node "$WORKDIR/scripts/generate_openapi.mjs" >/dev/null 2>&1 || true
+  fi
   return 0
 }
 
@@ -221,6 +237,14 @@ start_ollama() {
   export OLLAMA_FLASH_ATTENTION=1
   export OLLAMA_KV_CACHE_TYPE
   export OLLAMA_KEEP_ALIVE
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    local total_vram_mb
+    total_vram_mb="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | awk '{sum += $1} END {print int(sum)}' || echo 0)"
+    if [ "${total_vram_mb:-0}" -ge 45000 ] 2>/dev/null && [ "${OLLAMA_NUM_PARALLEL:-3}" -lt 4 ]; then
+      OLLAMA_NUM_PARALLEL=4
+    fi
+  fi
+  export OLLAMA_NUM_PARALLEL
 
   if ! wait_ollama_ready >/dev/null 2>&1; then
     ollama serve >/tmp/ollama.log 2>&1 &
@@ -255,13 +279,24 @@ run_code_mode() {
   OLLAMA_MODEL="$OLLAMA_MODEL" \
   MODEL_NAME="$OLLAMA_MODEL" \
   OLLAMA_API_URL="$OLLAMA_API_URL" \
+  LOCAL_LLM_STYLE="$LOCAL_LLM_STYLE" \
+  OLLAMA_FALLBACK_MODELS="$OLLAMA_FALLBACK_MODELS" \
   OLLAMA_NUM_CTX="$OLLAMA_NUM_CTX" \
   OLLAMA_TEMPERATURE="$OLLAMA_TEMPERATURE" \
+  OLLAMA_NUM_PARALLEL="$OLLAMA_NUM_PARALLEL" \
   MAX_LOOP_ITER="$MAX_LOOP_ITER" \
   GPU_LLM_TIMEOUT_SEC="$GPU_LLM_TIMEOUT_SEC" \
+  GPU_COMMAND_TIMEOUT_SEC="$GPU_COMMAND_TIMEOUT_SEC" \
+  GPU_BUILD_TIMEOUT_SEC="$GPU_BUILD_TIMEOUT_SEC" \
   GPU_CONTEXT_MAX_CHARS="$GPU_CONTEXT_MAX_CHARS" \
   GPU_PROTECT_TESTS="$GPU_PROTECT_TESTS" \
   GPU_ALLOW_NEW_TESTS="$GPU_ALLOW_NEW_TESTS" \
+  GPU_MULTIAGENT_ENABLED="$GPU_MULTIAGENT_ENABLED" \
+  GPU_WORKERS="$GPU_WORKERS" \
+  GPU_LOCAL_PLANNER="$GPU_LOCAL_PLANNER" \
+  GPU_QA_AUDITOR="$GPU_QA_AUDITOR" \
+  GPU_MAX_MICRO_SPRINTS="$GPU_MAX_MICRO_SPRINTS" \
+  GPU_MAX_FILE_LINES="$GPU_MAX_FILE_LINES" \
     timeout "${CYCLE_TIMEOUT_GPU}" python3 "$WORKDIR/scripts/gpu_dev_loop.py"
   return 0
 }

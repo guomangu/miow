@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Planificateur GPU local (sans Neon) et Auditeur QA/Securite adversarial sur git diff."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from gpu_context import build_shared_prefix, chat_completion, load_gpu_memory
+
+MONOREPO_WORKERS = ("backend", "harvester", "frontend")
+ICMS_WORKERS = ("control-plane", "mcp-server", "bootstrap", "fossbilling", "containers", "templates")
+
+
+def _read_bounded(path: Path, limit: int = 3500) -> str:
+    if not path.exists() or not path.is_file():
+        return "(absent)"
+    return path.read_text(encoding="utf-8", errors="ignore")[:limit]
+
+
+def _detect_available_workers(workdir: Path) -> list[str]:
+    workers = [w for w in (*MONOREPO_WORKERS, *ICMS_WORKERS) if (workdir / w).is_dir()]
+    return workers or ["backend"]
+
+
+def deterministic_sprint_plan(workdir: Path) -> dict[str, Any]:
+    """Plan de repli deterministe decoupe par domaine quand le planner LLM est indisponible."""
+    workers = _detect_available_workers(workdir)
+    sprint_txt = _read_bounded(workdir / "docs" / "NEXT_SPRINT.md", 2500)
+    tasks = [
+        {
+            "worker": w,
+            "scope": [w],
+            "goal": f"Implementer et tester les objectifs de `docs/NEXT_SPRINT.md` concernant `{w}/` tout en gardant fichiers <= 100 lignes.",
+        }
+        for w in workers[:3]
+    ]
+    return {
+        "diagnosis": "Fallback deterministe base sur docs/NEXT_SPRINT.md",
+        "done": False,
+        "sprint_title": "Micro-sprint multi-scope deterministe",
+        "contract_goal": "",
+        "tasks": tasks,
+        "source_sprint_excerpt": sprint_txt[:400],
+    }
+
+
+def plan_micro_sprint(
+    workdir: Path,
+    api_url: str,
+    model: str,
+    style: str = "ollama",
+    num_ctx: int = 16384,
+    timeout_sec: int = 180,
+    sprint_index: int = 1,
+) -> dict[str, Any]:
+    """Phase 1 (Deduction) : concoit localement un plan DAG multi-agent sans appeler Gemini Neon."""
+    available = _detect_available_workers(workdir)
+    prefix = build_shared_prefix(workdir, max_chars=12000)
+    memory = load_gpu_memory(workdir)
+
+    context = "\n\n".join(
+        [
+            prefix,
+            f"=== AVAILABLE_WORKERS ===\n{', '.join(available)}",
+            "=== NEXT_SPRINT ===\n" + _read_bounded(workdir / "docs" / "NEXT_SPRINT.md", 3000),
+            "=== CYCLE_REPORT ===\n" + _read_bounded(workdir / "docs" / "CYCLE_REPORT.md", 2000),
+            "=== VISUAL_DEFECTS ===\n" + _read_bounded(workdir / "docs" / "VISUAL_DEFECTS_REPORT.md", 2000),
+            "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(workdir / "docs" / "IMPROVEMENT_AUDIT.md", 2000),
+            "=== GPU_MEMORY ===\n" + json.dumps(memory, ensure_ascii=False)[:2500],
+        ]
+    )
+
+    system_prompt = (
+        "Tu es le GPU Sprint Planner autonome (Phase 1 Deduction). "
+        "Decoupe le prochain micro-sprint en taches disjointes et parallelisables pour nos workers. "
+        "Si le contrat de donnees ou API change, renseigne `contract_goal` (execute en premier sur backend/src/db/schema.ts et openapi.ts). "
+        "Reponds UNIQUEMENT en JSON valide : "
+        '{"diagnosis": "...", "done": false, "sprint_title": "...", "contract_goal": "", '
+        '"tasks": [{"worker": "backend", "scope": ["backend"], "goal": "..."}]}.'
+    )
+    user_prompt = f"Micro-sprint #{sprint_index}. Genere un plan precis, concis et sans recouvrement entre workers.\n\n{context}"
+
+    plan = chat_completion(
+        api_url=api_url,
+        model=model,
+        messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+        temperature=0.1,
+        num_ctx=num_ctx,
+        timeout_sec=timeout_sec,
+        style=style,
+    )
+    if not plan or not isinstance(plan.get("tasks"), list):
+        return deterministic_sprint_plan(workdir)
+
+    clean_tasks: list[dict[str, Any]] = []
+    seen_workers: set[str] = set()
+    for t in plan["tasks"]:
+        if not isinstance(t, dict):
+            continue
+        worker = str(t.get("worker", "")).strip()
+        scope = [str(s).strip() for s in (t.get("scope") or [worker]) if str(s).strip() in available]
+        goal = str(t.get("goal", "")).strip()
+        if worker in available and worker not in seen_workers and scope and goal:
+            seen_workers.add(worker)
+            clean_tasks.append({"worker": worker, "scope": scope, "goal": goal})
+
+    if not clean_tasks and not plan.get("done"):
+        return deterministic_sprint_plan(workdir)
+
+    return {
+        "diagnosis": str(plan.get("diagnosis", "")),
+        "done": bool(plan.get("done", False)),
+        "sprint_title": str(plan.get("sprint_title", f"Micro-sprint #{sprint_index}")),
+        "contract_goal": str(plan.get("contract_goal", "")).strip(),
+        "tasks": clean_tasks,
+    }
+
+
+def _static_qa_checks(workdir: Path, changed_files: list[str], max_file_lines: int) -> list[dict[str, str]]:
+    """Verifications statiques deterministes avant ou avec l'auditeur LLM."""
+    defects: list[dict[str, str]] = []
+    secret_re = re.compile(r"EXPO_PUBLIC_[A-Z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD)", re.IGNORECASE)
+
+    for rel in changed_files:
+        if rel.startswith("deleted:"):
+            continue
+        p = workdir / rel
+        if not p.exists() or not p.is_file():
+            continue
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        lines = text.splitlines()
+        if p.suffix in {".ts", ".tsx", ".py", ".mjs"} and not rel.startswith("tests/") and len(lines) > max_file_lines:
+            defects.append(
+                {
+                    "worker": rel.split("/", 1)[0],
+                    "severity": "medium",
+                    "file": rel,
+                    "detail": f"Fichier trop long ({len(lines)} lignes > {max_file_lines}) : decouper en helpers SRP.",
+                }
+            )
+        if rel.startswith("frontend/") and secret_re.search(text):
+            defects.append(
+                {
+                    "worker": "frontend",
+                    "severity": "critical",
+                    "file": rel,
+                    "detail": "Variable sensible detectee dans EXPO_PUBLIC_* (interdit).",
+                }
+            )
+    return defects
+
+
+def audit_diff_with_qa(
+    workdir: Path,
+    changed_files: list[str],
+    diff_text: str,
+    runtime_logs: str,
+    api_url: str,
+    model: str,
+    style: str = "ollama",
+    num_ctx: int = 16384,
+    timeout_sec: int = 180,
+    max_file_lines: int = 100,
+) -> dict[str, Any]:
+    """Auditeur QA & Securite independant : inspecte le git diff et produit feedback.md."""
+    static_defects = _static_qa_checks(workdir, changed_files, max_file_lines)
+    critical_static = [d for d in static_defects if d["severity"] == "critical"]
+
+    system_prompt = (
+        "Tu es Senior QA & Security Auditor impitoyable. "
+        "Audite le git diff et les logs runtime selon ARCHITECTURE.md : "
+        "1) zero appel HTTP externe synchrone dans backend/; "
+        "2) idempotence ON CONFLICT + EPSG:4326 dans harvester/; "
+        "3) zero secret EXPO_PUBLIC_* + agentProps/emitAgentEvent dans frontend/; "
+        "4) gestion d'erreurs propre et tests unitaires suffisants. "
+        "Reponds UNIQUEMENT en JSON valide : "
+        '{"approved": true, "summary": "...", "defects": [{"worker": "backend", "severity": "high", "file": "...", "detail": "..."}]}.'
+    )
+    user_prompt = (
+        f"Fichiers modifies : {changed_files}\n\n"
+        f"Defauts statiques detectes : {json.dumps(static_defects, ensure_ascii=False)}\n\n"
+        f"Logs runtime :\n{runtime_logs[-2500:]}\n\n"
+        f"Git diff :\n{diff_text[:18000]}"
+    )
+
+    llm_audit = chat_completion(
+        api_url=api_url,
+        model=model,
+        messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+        temperature=0.05,
+        num_ctx=num_ctx,
+        timeout_sec=timeout_sec,
+        style=style,
+    )
+
+    llm_defects: list[dict[str, str]] = []
+    summary = "Audit QA statique valide"
+    approved = len(critical_static) == 0
+
+    if llm_audit and isinstance(llm_audit, dict):
+        summary = str(llm_audit.get("summary", summary))
+        raw_defs = llm_audit.get("defects") or []
+        if isinstance(raw_defs, list):
+            for item in raw_defs:
+                if isinstance(item, dict) and item.get("detail"):
+                    llm_defects.append(
+                        {
+                            "worker": str(item.get("worker", "backend")),
+                            "severity": str(item.get("severity", "medium")),
+                            "file": str(item.get("file", "")),
+                            "detail": str(item.get("detail", "")),
+                        }
+                    )
+        approved = bool(llm_audit.get("approved", True)) and not critical_static and not any(
+            d["severity"] in {"critical", "high"} for d in llm_defects
+        )
+
+    all_defects = static_defects + llm_defects
+    feedback_lines = [
+        "# QA & Security Audit Feedback",
+        "",
+        f"- **Statut :** {'APPROUVE' if approved else 'CORRECTIONS REQUISES'}",
+        f"- **Resume :** {summary}",
+        "",
+    ]
+    for idx, d in enumerate(all_defects, start=1):
+        feedback_lines.append(f"{idx}. **[{d['severity'].upper()}]** `{d['file'] or d['worker']}` : {d['detail']}")
+    if not all_defects:
+        feedback_lines.append("Aucun defaut releve.")
+
+    fb_path = workdir / "logs" / "qa_feedback.md"
+    fb_path.parent.mkdir(parents=True, exist_ok=True)
+    fb_path.write_text("\n".join(feedback_lines) + "\n", encoding="utf-8")
+
+    return {"approved": approved, "summary": summary, "defects": all_defects}

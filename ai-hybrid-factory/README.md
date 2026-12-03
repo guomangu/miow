@@ -2,10 +2,15 @@
 
 Architecture unifiee de boucle de developpement IA hybride (**Fedora 44 Podman 5+ rootless <-> GPU Vast.ai RTX 3090/4090 <-> Git**), integree nativement au monorepo **Expo / Hono / Harvester** et compatible avec la stack VPS **`iCMSVPS` / `cms-host-platform`**.
 
+> Voir le manifeste complet du stack optimal (Qualite / Prix / Temps) dans [../README.md](../README.md) et la reference technique vivante dans [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Architecture des Roles IA & Services
 
-- **Hote Fedora 44 (Antigravity + Gemini Neon High) :** detient exclusivement les vrais secrets dans `.env`, execute la stack conteneurisee Podman 5+ rootless (`compose.yaml`, `./start.sh`, `./stop.sh`) avec labels SELinux `:z`, realloue les ports libres (`scripts/select-ports.sh`), execute `tests/integration/`, anonymise `fixtures/`, pilote la QA **BrowserOS neo** sur `localhost` et orchestre les ameliorations (`scripts/improvement_loop.py`, `scripts/neo_doc_planner.py`).
-- **Worker GPU Vast.ai (RTX 3090 / 4090) :** recoit uniquement les dossiers non sensibles et `.env.mock` (renomme `.env`), demarre **PostgreSQL 16 + PostGIS** et **Redis 7** nativement sans `systemd` ni Podman-in-Docker (`scripts/run_gpu_task.sh`), puis execute `qwen2.5-coder:32b` (`scripts/gpu_dev_loop.py`) borne a `26m` avec pipeline de validation en 5 etapes (`tsc --noEmit`, sync SQL/Drizzle, serveur mock `:3999` + Hono `:3000` + Harvester `:3001`, `tests/unit/`, build Expo Web).
+- **Hote Fedora 44 (Secrets, Integration & QA BrowserOS) :** detient exclusivement les vrais secrets dans `.env`, execute la stack conteneurisee Podman 5+ rootless (`compose.yaml`, `./start.sh`, `./stop.sh`) avec labels SELinux `:z` et socket utilisateur, realloue les ports libres (`scripts/select-ports.sh`), execute `tests/integration/`, anonymise `fixtures/`, pilote la QA **BrowserOS neo** sur `localhost` (`data-agent-*` + `CustomEvent`) et orchestre le cadrage/amelioration (`scripts/improvement_loop.py`, `scripts/neo_doc_planner.py`).
+- **Worker GPU Vast.ai (RTX 3090 / 4090 — Multi-Agent Autonome) :** recoit uniquement les dossiers non sensibles et `.env.mock` (renomme `.env`), demarre **PostgreSQL 16 + PostGIS** et **Redis 7** nativement sans `systemd` (`scripts/run_gpu_task.sh`), et garde **un modele 32B unique resident en VRAM** (`OLLAMA_NUM_PARALLEL=3` ou vLLM prefix caching) pour executer :
+  1. `GPU Sprint Planner` (`scripts/gpu_planner.py`) : enchaine plusieurs micro-sprints autonomes depuis `docs/WHITE_PAPER.md` + `logs/gpu_memory.json` sans appeler Gemini Neon.
+  2. `Contract Lead` + Workers paralleles (`scripts/gpu_multiagent.py`) : verrouille `backend/src/db/schema.ts` + `docs/openapi.json`, puis code `backend/`, `harvester/` et `frontend/` en sandboxes disjointes avec DB/Redis isoles par worker.
+  3. Boucle *Zero Erreur* + `QA & Security Auditor` (`scripts/gpu_runners.py`, `scripts/gpu_planner.py`) : timeouts stricts par sous-commande, capture des stack traces runtime (`logs/ephemeral_*.log`), indices `difflib` sur echecs de patch et audit du diff avant cloture.
 - **Compatibilite `iCMSVPS` :** synchronisation et audit etendus aux dossiers `containers/`, `bootstrap/`, `control-plane/`, `templates/`, `mcp-server/`, `fossbilling/`, `install.sh`, `uninstall.sh` et validation multi-langages (`py_compile`, `pytest`, `bash -n`, `php -l`).
 
 ## Structure du Monorepo
@@ -14,21 +19,21 @@ Architecture unifiee de boucle de developpement IA hybride (**Fedora 44 Podman 5
 ai-hybrid-factory/
 ├── .env                          # [LOCAL FEDORA UNIQUEMENT] Vrais secrets & ports dynamiques
 ├── .env.mock                     # [SYNCHRONISE GPU] Variables simulees completes
-├── .gitignore                    # Exclusions App + Factory (.env, frontend/.env, data, .logs, dist, .CYCLE_COUNT, .DONE)
+├── .vscode/                      # Configuration IDE reproductible (organizeImports, extensions)
 ├── compose.yaml                  # Stack Podman 5+ rootless (docker.io/..., service_started, restart: always, :z)
 ├── start.sh / stop.sh            # Bootstrap & arret autonomes ($# -eq 0 strict)
 ├── package.json                  # Workspaces Node (frontend, backend, harvester)
-├── config/factory.conf           # Parametres usine (TASK_MODE, MAX_CYCLES=6, CYCLE_TIMEOUT_GPU=26m, VAST_MAX_DPH=0.20, OLLAMA_MODEL)
-├── docs/                         # ARCHITECTURE.md, NEXT_SPRINT.md, CYCLE_REPORT.md, VISUAL_DEFECTS_REPORT.md, IMPROVEMENT_AUDIT.md
+├── config/factory.conf           # Parametres usine (Multi-Agent GPU, parallelisme, timeouts, budget, QA)
+├── docs/                         # WHITE_PAPER.md, ARCHITECTURE.md, NEXT_SPRINT.md, openapi.json, rapports
 ├── fixtures/example/             # sample_response.json anonymise
-├── frontend/                     # Expo ~57, React 19.2, RN 0.86, Expo Router ~57 (RS_API_BASE_URL)
-├── backend/                      # Hono ^4.13, Zod ^4.6, Drizzle ^0.45 (backend/src/db/)
-├── harvester/                    # BullMQ ^5.81, Zod ^4.6, symlink shared-db -> ../backend/src/db
+├── frontend/                     # Expo ~57, Theme, AtomicActionCard, agentProps/CustomEvent, offline-queue
+├── backend/                      # Hono ^4.13, Zod ^4.6, Drizzle ^0.45, GeoHash-6 TTL 24h, /openapi.json
+├── harvester/                    # BullMQ ^5.81, spatial-buffer, executeBatch, symlink shared-db
 ├── infra/                        # Dockerfiles qualifies (docker.io/node:22-alpine)
-├── scripts/                      # Scripts App (git-update, select-ports, sync-urls, serve-static...) + Scripts Factory
+├── scripts/                      # Supervision, Multi-Agent GPU (context/runners/planner), QA BrowserOS, reset
 └── tests/
-    ├── mocks/external_api_server.mjs  # Serveur HTTP Node natif (:3999) lisant fixtures/<source>/sample_response.json
-    ├── unit/                          # Tests unitaires (.py et .test.ts)
+    ├── mocks/external_api_server.mjs  # Serveur HTTP Node natif (:3999)
+    ├── unit/                          # Tests unitaires Python & TS/Node (proteges SHA-256)
     └── integration/                   # Tests d'integration Fedora (.env reel, ports dynamiques)
 ```
 
@@ -43,18 +48,21 @@ cd ai-hybrid-factory
 ./start.sh
 ./stop.sh
 
-# 3. Serveur de mock externe hors-ligne (port 3999)
-node tests/mocks/external_api_server.mjs
+# 3. Generer le contrat OpenAPI & verifier les tests sans dependances externes
+node scripts/generate_openapi.mjs
+python3 -m unittest discover -s tests/unit -p 'test_*.py' -v
+node --experimental-strip-types --test tests/unit/contracts.test.ts
 
-# 4. Boucle hybride Fedora <-> Vast.ai
-scripts/vast_supervisor.sh                # 1 cycle complet
-scripts/vast_supervisor.sh --autonomous   # boucle autonome bornee par MAX_CYCLES et budget
-scripts/antigravity_hook.sh               # declencheur Git (respecte .DONE, MAX_CYCLES et [skip-factory])
+# 4. Boucle hybride Fedora <-> Vast.ai (single ou multi-heures autonome)
+scripts/vast_supervisor.sh
+scripts/vast_supervisor.sh --autonomous
 scripts/antigravity_hook.sh --qa          # QA localhost + BrowserOS + audit Copier et Faire Mieux
+node scripts/reset_project.mjs --dry-run  # Previsualiser la reinitialisation d'etat runtime
 ```
 
-## Garantes Critiques (Voir `docs/ARCHITECTURE.md`)
+## Garanties Critiques (Voir `docs/ARCHITECTURE.md`)
 
 - **Zero-Secret on GPU :** jamais de `.env` local, de `data/` ou de secrets dans `EXPO_PUBLIC_*`.
 - **Symlink `harvester/shared-db` :** preserve par `rsync -az` (sans `-L`), verifie apres rapatriement et monte en lecture seule (`./backend/src/db:/app/shared-db:ro,z`) dans `compose.yaml`.
+- **Modularite & Garde-fous :** fichiers applicatifs `<= 100` lignes, `README.md` par module, timeouts par outil, neutralisation des proxys loopback et protection SHA-256 de `tests/unit/`.
 - **Pieges Bash #30 et #31 :** `set -euo pipefail` + `trap ERR`, aucun `| head` et aucune expression `A && B` en fin de fonction.

@@ -28,6 +28,7 @@ export const externalApiCache = pgTable(
   (table) => [
     uniqueIndex('external_api_cache_key_idx').on(table.cacheKey),
     index('external_api_cache_source_idx').on(table.source),
+    index('external_api_cache_expires_at_idx').on(table.expiresAt),
   ]
 )
 

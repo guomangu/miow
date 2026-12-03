@@ -4,6 +4,7 @@ import { secureHeaders } from 'hono/secure-headers'
 import { checkDatabaseHealth } from './db/client.js'
 import { parseCorsOrigins } from './lib/env.js'
 import { registerErrorHandlers } from './lib/errors.js'
+import { buildOpenApiSpec } from './lib/openapi.js'
 import { checkRedisHealth } from './lib/queue.js'
 import { createHarvestRouter, type HarvestDeps } from './routes/harvest.js'
 import { createHealthRouter, type HealthDeps } from './routes/health.js'
@@ -31,8 +32,15 @@ export function createApp(deps: AppDeps = {}): Hono {
   )
 
   app.get('/', (c) =>
-    c.json({ name: 'universal-stack-api', status: 'running', health: '/health', locations: '/api/locations' })
+    c.json({
+      name: 'universal-stack-api',
+      status: 'running',
+      health: '/health',
+      openapi: '/openapi.json',
+      locations: '/api/locations',
+    })
   )
+  app.get('/openapi.json', (c) => c.json(buildOpenApiSpec()))
   app.route('/', createHealthRouter(deps.health ?? { checkDb: checkDatabaseHealth, checkRedis: checkRedisHealth }))
   app.route('/', createLocationsRouter(deps.locations))
   app.route('/', createHarvestRouter(deps.harvest))

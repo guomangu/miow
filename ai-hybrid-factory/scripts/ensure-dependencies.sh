@@ -94,6 +94,19 @@ install_node() {
   fi
 }
 
+ensure_podman_socket() {
+  if ! command -v podman >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl --user enable --now podman.socket >/dev/null 2>&1 || true
+    if [ -S "$XDG_RUNTIME_DIR/podman/podman.sock" ] && [ -z "${DOCKER_HOST:-}" ]; then
+      export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/podman/podman.sock"
+    fi
+  fi
+  return 0
+}
+
 ensure_dependencies() {
   local missing=() pkgs=()
   local -A seen=()
@@ -116,6 +129,7 @@ ensure_dependencies() {
   fi
 
   if [ "${#missing[@]}" -eq 0 ] && [ "$need_node" -eq 0 ]; then
+    ensure_podman_socket
     log "Dependances systeme presentes (Compose, Node 20+, npm, curl)."
     return 0
   fi
@@ -142,6 +156,7 @@ ensure_dependencies() {
   if ! command -v curl >/dev/null 2>&1; then
     die "curl introuvable apres installation."
   fi
+  ensure_podman_socket
   log "Dependances systeme verifiees."
   return 0
 }

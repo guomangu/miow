@@ -41,5 +41,10 @@ describe('Fedora Podman stack integration (ports dynamiques)', () => {
     assert.equal(htmlRes.status, 200)
     const html = await htmlRes.text()
     assert.ok(html.includes('__RS_API_BASE_URL__'))
+
+    const oaRes = await fetch(`http://127.0.0.1:${apiPort}/openapi.json`)
+    assert.equal(oaRes.status, 200)
+    const oaBody = (await oaRes.json()) as { openapi: string }
+    assert.equal(oaBody.openapi, '3.1.0')
   })
 })

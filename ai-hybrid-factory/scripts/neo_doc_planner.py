@@ -19,6 +19,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from env_loader import load_factory_env  # noqa: E402
+from gpu_context import urlopen_no_proxy  # noqa: E402
 
 GEMINI_DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -100,7 +101,7 @@ def _call_gemini_native(api_url: str, api_key: str, model: str, effort: str, pro
             headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        with urlopen_no_proxy(req, timeout=timeout_sec) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     try:
@@ -142,7 +143,7 @@ def _call_openai_compat(api_url: str, api_key: str, model: str, effort: str, pro
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        with urlopen_no_proxy(req, timeout=timeout_sec) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         content = data["choices"][0]["message"]["content"]
         return _extract_json(content)
@@ -163,11 +164,17 @@ def call_neo_api(env: dict[str, str], prompt_context: str) -> tuple[dict | None,
         return None, ""
 
     style = _resolve_api_style(api_url, env.get("NEO_API_STYLE", "auto"))
-    if style == "gemini":
-        return _call_gemini_native(api_url, api_key, neo_model, effort, prompt_context, timeout_sec), "gemini-neon-api"
-    if not api_url:
-        return None, ""
-    return _call_openai_compat(api_url, api_key, neo_model, effort, prompt_context, timeout_sec), "neo-openai-api"
+    fallback_models = [m.strip() for m in env.get("NEO_FALLBACK_MODELS", "").split(",") if m.strip()]
+    for candidate_model in [neo_model, *fallback_models]:
+        if style == "gemini":
+            res = _call_gemini_native(api_url, api_key, candidate_model, effort, prompt_context, timeout_sec)
+            if res is not None:
+                return res, "gemini-neon-api"
+        elif api_url:
+            res = _call_openai_compat(api_url, api_key, candidate_model, effort, prompt_context, timeout_sec)
+            if res is not None:
+                return res, "neo-openai-api"
+    return None, ""
 
 
 def call_neo_cli(env: dict[str, str], context_file: Path) -> dict | None:
@@ -287,10 +294,13 @@ def main(argv: list[str] | None = None) -> int:
 
     context_blob = "\n\n".join(
         [
-            "=== CYCLE_REPORT ===\n" + _read_bounded(workdir / "docs" / "CYCLE_REPORT.md", 4000),
-            "=== VISUAL_DEFECTS_REPORT ===\n" + _read_bounded(workdir / "docs" / "VISUAL_DEFECTS_REPORT.md", 4000),
-            "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(workdir / "docs" / "IMPROVEMENT_AUDIT.md", 4000),
-            "=== ARCHITECTURE ===\n" + _read_bounded(workdir / "docs" / "ARCHITECTURE.md", 4000),
+            "=== WHITE_PAPER ===\n" + _read_bounded(workdir / "docs" / "WHITE_PAPER.md", 3500),
+            "=== OPENAPI_CONTRACT ===\n" + _read_bounded(workdir / "docs" / "openapi.json", 3000),
+            "=== GPU_MEMORY ===\n" + _read_bounded(workdir / "logs" / "gpu_memory.json", 2500),
+            "=== CYCLE_REPORT ===\n" + _read_bounded(workdir / "docs" / "CYCLE_REPORT.md", 3500),
+            "=== VISUAL_DEFECTS_REPORT ===\n" + _read_bounded(workdir / "docs" / "VISUAL_DEFECTS_REPORT.md", 3500),
+            "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(workdir / "docs" / "IMPROVEMENT_AUDIT.md", 3500),
+            "=== ARCHITECTURE ===\n" + _read_bounded(workdir / "docs" / "ARCHITECTURE.md", 3500),
             "=== GIT ===\n" + _git_recent_diff(workdir),
         ]
     )

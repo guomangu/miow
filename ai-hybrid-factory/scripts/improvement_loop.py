@@ -114,7 +114,8 @@ def load_visual_defect_candidates(qa_json_path: Path) -> list[CandidateImproveme
         return []
     try:
         data = json.loads(qa_json_path.read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as exc:
+        print(f"[improvement-loop] Impossible de lire {qa_json_path}: {exc}", file=sys.stderr)
         return []
 
     items: list[CandidateImprovement] = []
@@ -140,8 +141,8 @@ def load_visual_defect_candidates(qa_json_path: Path) -> list[CandidateImproveme
     return items
 
 
-def audit_internal_codebase(workdir: Path) -> list[CandidateImprovement]:
-    """Phase 1 : Audit interne automatique des workspaces (frontend/backend/harvester/iCMSVPS) et tests/unit/."""
+def audit_internal_codebase(workdir: Path, max_file_lines: int = 100) -> list[CandidateImprovement]:
+    """Phase 1 : Audit interne automatique des workspaces, scripts/ et documentation locale."""
     items: list[CandidateImprovement] = []
     unit_dir = workdir / "tests" / "unit"
 
@@ -157,6 +158,19 @@ def audit_internal_codebase(workdir: Path) -> list[CandidateImprovement]:
         root_dir = workdir / root_name
         if not root_dir.exists():
             continue
+        if root_name in {"backend", "harvester", "frontend"} and not (root_dir / "README.md").exists():
+            items.append(
+                CandidateImprovement(
+                    title=f"[Audit Interne] Ajouter README.md dans {root_name}/",
+                    source="Audit Interne (Phase 1)",
+                    how_better=f"Documenter role, dependances et commandes dans {root_name}/README.md",
+                    impact=5,
+                    dna_alignment=9,
+                    effort=1,
+                    source_license="INTERNAL",
+                    category="dx",
+                )
+            )
         for code_file in sorted(root_dir.rglob("*")):
             if code_file.is_symlink() or not code_file.is_file():
                 continue
@@ -180,12 +194,12 @@ def audit_internal_codebase(workdir: Path) -> list[CandidateImprovement]:
                         category="quality",
                     )
                 )
-            if len(lines) > 100:
+            if len(lines) > max_file_lines:
                 items.append(
                     CandidateImprovement(
                         title=f"[Audit Interne] Decouper {rel} ({len(lines)} lignes)",
                         source="Audit Interne (Phase 1)",
-                        how_better="Extraire des helpers SRP pour rester <= 100 lignes",
+                        how_better=f"Extraire des helpers SRP pour rester <= {max_file_lines} lignes",
                         impact=6,
                         dna_alignment=8,
                         effort=4,
@@ -193,6 +207,26 @@ def audit_internal_codebase(workdir: Path) -> list[CandidateImprovement]:
                         category="architecture",
                     )
                 )
+
+    scripts_dir = workdir / "scripts"
+    if scripts_dir.exists():
+        for script_file in sorted(scripts_dir.iterdir()):
+            if script_file.is_file() and script_file.suffix in {".py", ".sh", ".mjs"}:
+                lines = script_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+                if len(lines) > max_file_lines * 2:
+                    rel = script_file.relative_to(workdir)
+                    items.append(
+                        CandidateImprovement(
+                            title=f"[Audit Scripts] Modulariser {rel} ({len(lines)} lignes)",
+                            source="Audit Interne (Phase 1)",
+                            how_better="Extraire des modules specialises pour reduire le contexte LLM",
+                            impact=5,
+                            dna_alignment=8,
+                            effort=4,
+                            source_license="INTERNAL",
+                            category="architecture",
+                        )
+                    )
     return items
 
 
@@ -271,7 +305,8 @@ def load_json_candidates(candidates_path: Path) -> list[CandidateImprovement]:
         return []
     try:
         raw = json.loads(candidates_path.read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as exc:
+        print(f"[improvement-loop] Fichier candidats invalide ({candidates_path}): {exc}", file=sys.stderr)
         return []
     result: list[CandidateImprovement] = []
     for entry in raw if isinstance(raw, list) else raw.get("candidates", []):
@@ -440,7 +475,7 @@ def main(argv: list[str] | None = None) -> int:
 
     candidates = (
         load_visual_defect_candidates(qa_json)
-        + audit_internal_codebase(workdir)
+        + audit_internal_codebase(workdir, max_file_lines=int(env.get("GPU_MAX_FILE_LINES", "100")))
         + harvest_competitors(env.get("COMPETITOR_REPOS", ""))
         + load_json_candidates(candidates_json)
     )

@@ -136,11 +136,35 @@ for (const route of ROUTES.slice(0, 5)) {
         });
       }
 
+      if (!window.__factoryAgentHooked) {
+        window.__factoryAgentHooked = true;
+        window.__factoryAgentEvents = [];
+        window.addEventListener("factory:action-status", (ev) => {
+          if (ev && ev.detail) window.__factoryAgentEvents.push(ev.detail);
+        });
+      }
+
+      const agentControls = [...document.querySelectorAll("[data-agent-action]")].map((el) => ({
+        action: el.getAttribute("data-agent-action"),
+        context: el.getAttribute("data-agent-context") || "",
+        busy: el.getAttribute("aria-busy") === "true",
+      }));
+      const stuckBusy = agentControls.filter((c) => c.busy);
+      if (stuckBusy.length > 0) {
+        defects.push({
+          type: "aria-busy-stuck",
+          severity: "medium",
+          detail: `Composants bloques en aria-busy=true: ${stuckBusy.map((s) => s.action).join(", ")}`,
+        });
+      }
+
       return {
         title: document.title,
         viewport: { width: vw, height: vh },
         scrollHeight: docEl.scrollHeight,
         interactiveCount: document.querySelectorAll("a, button, input, select, textarea").length,
+        agentControlsCount: agentControls.length,
+        agentEvents: window.__factoryAgentEvents || [],
         defects,
       };
     });

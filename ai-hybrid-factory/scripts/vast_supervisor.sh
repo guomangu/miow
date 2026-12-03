@@ -31,6 +31,7 @@ GPU_PORT=""
 SSH_HOST=""
 SSH_PORT=""
 MEDIA_SYNC_PID=""
+CKPT_SYNC_PID=""
 
 mkdir -p "$FACTORY_DIR/logs" "$HISTORY_DIR" "$FACTORY_DIR/outputs_ia"
 
@@ -40,6 +41,10 @@ cleanup() {
   if [[ -n "${MEDIA_SYNC_PID:-}" ]]; then
     kill "${MEDIA_SYNC_PID}" 2>/dev/null || true
     MEDIA_SYNC_PID=""
+  fi
+  if [[ -n "${CKPT_SYNC_PID:-}" ]]; then
+    kill "${CKPT_SYNC_PID}" 2>/dev/null || true
+    CKPT_SYNC_PID=""
   fi
   if [[ -n "${INSTANCE_ID:-}" ]]; then
     echo "[INFO] Destruction garantie de l'instance Vast.ai ${INSTANCE_ID}..."
@@ -335,14 +340,36 @@ push_code() {
   done
 
   local doc
-  for doc in NEXT_SPRINT.md ARCHITECTURE.md VISUAL_DEFECTS_REPORT.md; do
+  for doc in WHITE_PAPER.md NEXT_SPRINT.md ARCHITECTURE.md VISUAL_DEFECTS_REPORT.md IMPROVEMENT_AUDIT.md openapi.json; do
     if [[ -f "$FACTORY_DIR/docs/$doc" ]]; then
       rsync -az -e "$rsh" "$FACTORY_DIR/docs/${doc}" "${SSH_HOST}:${remote_dir}/docs/${doc}"
     fi
   done
 
+  if [[ -f "$FACTORY_DIR/logs/gpu_memory.json" ]]; then
+    ssh_cmd "mkdir -p '${remote_dir}/logs'" || true
+    rsync -az -e "$rsh" "$FACTORY_DIR/logs/gpu_memory.json" "${SSH_HOST}:${remote_dir}/logs/gpu_memory.json" || true
+  fi
+
   rsync -az -e "$rsh" "$FACTORY_DIR/.env.mock" "${SSH_HOST}:${remote_dir}/.env"
   return 0
+}
+
+checkpoint_pull_loop() {
+  local interval="${GPU_CHECKPOINT_INTERVAL_SEC:-1200}"
+  if [ "$interval" -le 0 ] 2>/dev/null; then
+    return 0
+  fi
+  local remote_dir="${REMOTE_WORKDIR:-/workspace}"
+  local rsh
+  rsh="$(ssh_rsh_str)"
+  local ckpt_dir="$FACTORY_DIR/logs/checkpoint_mirror"
+  mkdir -p "$ckpt_dir"
+  while true; do
+    sleep "$interval"
+    rsync -az -e "$rsh" "${SSH_HOST}:${remote_dir}/logs/gpu_memory.json" "${SSH_HOST}:${remote_dir}/logs/qa_feedback.md" "${SSH_HOST}:${remote_dir}/logs/gpu_dev_loop.log" "$ckpt_dir/" >/dev/null 2>&1 || true
+    rsync -az -e "$rsh" "${SSH_HOST}:${remote_dir}/docs/openapi.json" "$ckpt_dir/" >/dev/null 2>&1 || true
+  done
 }
 
 media_pull_loop() {
@@ -365,6 +392,9 @@ run_remote() {
   if [ "$TASK_MODE" = "media" ]; then
     media_pull_loop &
     MEDIA_SYNC_PID=$!
+  elif [ "${GPU_CHECKPOINT_INTERVAL_SEC:-1200}" -gt 0 ] 2>/dev/null; then
+    checkpoint_pull_loop &
+    CKPT_SYNC_PID=$!
   fi
 
   local remote_env
@@ -376,15 +406,26 @@ CYCLE_DURATION_MIN='${CYCLE_DURATION_MIN:-30}'
 OLLAMA_MODEL='${model}'
 MODEL_NAME='${model}'
 OLLAMA_API_URL='${OLLAMA_API_URL:-http://127.0.0.1:11434}'
+LOCAL_LLM_STYLE='${LOCAL_LLM_STYLE:-auto}'
+OLLAMA_FALLBACK_MODELS='${OLLAMA_FALLBACK_MODELS:-}'
 OLLAMA_NUM_CTX='${OLLAMA_NUM_CTX:-16384}'
 OLLAMA_TEMPERATURE='${OLLAMA_TEMPERATURE:-0.1}'
 OLLAMA_KV_CACHE_TYPE='${OLLAMA_KV_CACHE_TYPE:-q8_0}'
-OLLAMA_KEEP_ALIVE='${OLLAMA_KEEP_ALIVE:-30m}'
+OLLAMA_KEEP_ALIVE='${OLLAMA_KEEP_ALIVE:-60m}'
+OLLAMA_NUM_PARALLEL='${OLLAMA_NUM_PARALLEL:-3}'
 MAX_LOOP_ITER='${MAX_LOOP_ITER:-10}'
 GPU_LLM_TIMEOUT_SEC='${GPU_LLM_TIMEOUT_SEC:-180}'
+GPU_COMMAND_TIMEOUT_SEC='${GPU_COMMAND_TIMEOUT_SEC:-90}'
+GPU_BUILD_TIMEOUT_SEC='${GPU_BUILD_TIMEOUT_SEC:-240}'
 GPU_CONTEXT_MAX_CHARS='${GPU_CONTEXT_MAX_CHARS:-48000}'
 GPU_PROTECT_TESTS='${GPU_PROTECT_TESTS:-true}'
 GPU_ALLOW_NEW_TESTS='${GPU_ALLOW_NEW_TESTS:-true}'
+GPU_MULTIAGENT_ENABLED='${GPU_MULTIAGENT_ENABLED:-true}'
+GPU_WORKERS='${GPU_WORKERS:-3}'
+GPU_LOCAL_PLANNER='${GPU_LOCAL_PLANNER:-true}'
+GPU_QA_AUDITOR='${GPU_QA_AUDITOR:-true}'
+GPU_MAX_MICRO_SPRINTS='${GPU_MAX_MICRO_SPRINTS:-6}'
+GPU_MAX_FILE_LINES='${GPU_MAX_FILE_LINES:-100}'
 VAST_AUTO_INSTALL_TOOLS='${VAST_AUTO_INSTALL_TOOLS:-true}'
 EOF
 )
@@ -393,6 +434,12 @@ EOF
     log "Tache GPU terminee normalement"
   else
     warn "Tache GPU terminee en erreur : rapatriement du code avant destruction"
+  fi
+
+  if [ -n "${CKPT_SYNC_PID:-}" ]; then
+    kill "$CKPT_SYNC_PID" 2>/dev/null || true
+    wait "$CKPT_SYNC_PID" 2>/dev/null || true
+    CKPT_SYNC_PID=""
   fi
 
   if [ -n "${MEDIA_SYNC_PID:-}" ]; then
