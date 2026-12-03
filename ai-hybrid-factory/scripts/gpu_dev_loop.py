@@ -22,7 +22,9 @@ from gpu_context import (  # noqa: E402
     strip_loopback_proxies,
 )
 from gpu_runners import (  # noqa: E402
-    format_search_miss_feedback,
+    StuckDetector,
+    apply_flexible_edit,
+    check_policy_guard,
     has_node_deps,
     read_runtime_logs_tail,
     run_cmd,
@@ -267,6 +269,7 @@ def call_ollama_coder(
         timeout_sec=LLM_TIMEOUT_SEC,
         style=style,
         fallbacks_csv=OLLAMA_FALLBACK_MODELS,
+        usage_workdir=WORKDIR,
     )
     if plan is None:
         log("Appel LLM indisponible ou JSON invalide")
@@ -340,10 +343,12 @@ def apply_plan_with_rollback(
             if not target.exists():
                 raise FileNotFoundError(f"Cible introuvable pour edit : {rel}")
             current = target.read_text(encoding="utf-8")
-            if not search or search not in current:
-                raise ValueError(format_search_miss_feedback(rel, current, search))
+            updated = apply_flexible_edit(rel, current, search, replace)
+            pol_ok, pol_reason = check_policy_guard(rel, updated)
+            if not pol_ok:
+                raise ValueError(pol_reason)
             backups.setdefault(target, current)
-            target.write_text(current.replace(search, replace, 1), encoding="utf-8")
+            target.write_text(updated, encoding="utf-8")
             syn_ok, syn_err = _validate_syntax(target)
             if not syn_ok:
                 raise SyntaxError(f"Erreur syntaxe dans {rel}: {syn_err}")
@@ -357,6 +362,9 @@ def apply_plan_with_rollback(
             if not ok:
                 rejected_msgs.append(reason)
                 continue
+            pol_ok, pol_reason = check_policy_guard(rel, content)
+            if not pol_ok:
+                raise ValueError(pol_reason)
             target = (root / rel).resolve()
             old_text = target.read_text(encoding="utf-8") if target.exists() else None
             if old_text is not None and not allow_shrink and len(old_text.splitlines()) > 20 and len(content) < int(len(old_text) * 0.45):
@@ -445,7 +453,7 @@ def main() -> int:
     log(f"Demarrage boucle GPU ({OLLAMA_MODEL}, ctx={OLLAMA_NUM_CTX}, max_iter={MAX_LOOP_ITER})")
     last_error = "Premier passage : implementer docs/NEXT_SPRINT.md et valider les 5 etapes."
     all_changed: list[str] = []
-    noop_fail_streak = 0
+    detector = StuckDetector(limit=3)
 
     for iteration in range(1, MAX_LOOP_ITER + 1):
         if time.monotonic() >= soft_deadline:
@@ -476,8 +484,13 @@ def main() -> int:
         all_changed.extend(changed)
         if not applied:
             record_gpu_memory(WORKDIR, failed_attempt=note)
-            last_error = note
+            stuck, stuck_reason, hint = detector.observe(WORKDIR, [], False, note)
+            last_error = f"{hint}\n{note}".strip()
             log(note)
+            if stuck:
+                log(f"Arret anticipe ({stuck_reason})")
+                _write_summary(stuck_reason.split()[0], iteration, all_changed, last_error[-500:])
+                return 1
             continue
 
         post_ok, post_output = run_unit_tests()
@@ -486,15 +499,12 @@ def main() -> int:
             log("Pipeline 5 etapes valide et sprint confirme termine par l'agent GPU")
             _write_summary("success", iteration, all_changed, plan.get("summary", ""))
             return 0
-        if not changed and not post_ok:
-            noop_fail_streak += 1
-            if noop_fail_streak >= 3:
-                log("Arret anticipe : 3 iterations consecutives sans modification ni progression")
-                _write_summary("stalled_noop", iteration, all_changed, post_output[-500:])
-                return 1
-        else:
-            noop_fail_streak = 0
-        last_error = (note + "\n" + post_output).strip()
+        stuck, stuck_reason, hint = detector.observe(WORKDIR, changed, post_ok, post_output)
+        if stuck:
+            log(f"Arret anticipe : {stuck_reason}")
+            _write_summary(stuck_reason.split()[0], iteration, all_changed, post_output[-500:])
+            return 1
+        last_error = "\n".join(p for p in (hint, note, post_output) if p).strip()
 
     log("Nombre max d'iterations atteint")
     _write_summary("max_iter", MAX_LOOP_ITER, all_changed, last_error[-500:])

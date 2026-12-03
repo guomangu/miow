@@ -20,7 +20,7 @@ from gpu_context import (
     resolve_llm_endpoint,
 )
 from gpu_planner import audit_diff_with_qa, plan_micro_sprint
-from gpu_runners import prepare_isolated_worker_env, run_scoped_checks
+from gpu_runners import StuckDetector, prepare_isolated_worker_env, run_scoped_checks
 
 COPY_IGNORE = shutil.ignore_patterns(
     ".git",
@@ -122,6 +122,7 @@ def _run_worker_task(
         last_error = f"Objectif worker `{worker_name}` : {goal}"
         changed_all: list[str] = []
         passed = False
+        detector = StuckDetector(limit=3)
 
         for it in range(1, max_iter + 1):
             ctx_text, _ = collect_scoped_context(sandbox, scope, last_error)
@@ -141,6 +142,7 @@ def _run_worker_task(
                 num_ctx=num_ctx,
                 timeout_sec=timeout_sec,
                 style=style,
+                usage_workdir=workdir,
             )
             if not plan:
                 last_error = "Reponse LLM invalide ou timeout."
@@ -148,7 +150,11 @@ def _run_worker_task(
 
             ok_apply, changed, note = apply_fn(plan, existing_tests, target_workdir=sandbox, allowed_roots=scope)
             if not ok_apply:
-                last_error = note
+                stuck, reason, hint = detector.observe(sandbox, [], False, note)
+                last_error = f"{hint}\n{note}".strip()
+                if stuck:
+                    last_error = f"{reason}: {last_error}"
+                    break
                 continue
             changed_all.extend(changed)
 
@@ -156,7 +162,11 @@ def _run_worker_task(
             if chk_ok and (plan.get("done") or changed):
                 passed = True
                 break
-            last_error = (note + "\n" + chk_out).strip()
+            stuck, reason, hint = detector.observe(sandbox, changed, chk_ok, chk_out)
+            last_error = "\n".join(p for p in (hint, note, chk_out) if p).strip()
+            if stuck:
+                last_error = f"{reason}: {last_error}"
+                break
 
         staged_files: dict[str, str | None] = {}
         for rel in set(changed_all):

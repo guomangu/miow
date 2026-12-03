@@ -52,6 +52,7 @@ cleanup() {
     INSTANCE_ID=""
     rm -f "$ACTIVE_INST_FILE"
   fi
+  release_portable_lock
   exit "${exit_code}"
 }
 
@@ -60,12 +61,9 @@ if [ "${SUPERVISOR_LIBRARY_ONLY:-0}" != "1" ]; then
 fi
 
 acquire_lock() {
-  if command -v flock >/dev/null 2>&1; then
-    exec 9>"$LOCK_FILE"
-    if ! flock -n 9; then
-      log "Un cycle est deja actif ($LOCK_FILE) : arret propre."
-      exit 0
-    fi
+  if ! acquire_portable_lock "$LOCK_FILE"; then
+    log "Un cycle est deja actif ($LOCK_FILE) : arret propre."
+    exit 0
   fi
   return 0
 }
@@ -148,9 +146,11 @@ check_guards() {
     die "Cle Vast.ai manquante : renseigner VAST_API_KEY dans .env ou executer vastai set api-key"
   fi
   command -v vastai >/dev/null 2>&1 || die "vastai CLI introuvable (pip install vastai)"
-  command -v rsync >/dev/null 2>&1 || die "rsync introuvable"
   command -v ssh >/dev/null 2>&1 || die "ssh introuvable"
   command -v python3 >/dev/null 2>&1 || die "python3 introuvable"
+  if ! command -v rsync >/dev/null 2>&1 && ! command -v tar >/dev/null 2>&1; then
+    die "rsync ou tar+ssh requis pour synchroniser vers Vast.ai"
+  fi
   if [ ! -f "$FACTORY_DIR/.env.mock" ]; then
     die ".env.mock manquant"
   fi
@@ -307,51 +307,98 @@ PY
   return 1
 }
 
-push_code() {
-  log "Synchronisation aller Fedora -> Vast.ai (par repertoire cible, symlinks preserves)"
-  local remote_dir="${REMOTE_WORKDIR:-/workspace}"
+sync_dir_push() {
+  local src="$1" dst="$2"
   local rsh
   rsh="$(ssh_rsh_str)"
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -az --delete -e "$rsh" \
+      --exclude='node_modules/' \
+      --exclude='dist/' \
+      --exclude='.env' \
+      --exclude='data/' \
+      --exclude='.logs/' \
+      --exclude='logs/' \
+      --exclude='.expo/' \
+      --exclude='.venv/' \
+      --exclude='__pycache__/' \
+      --exclude='.pytest_cache/' \
+      "$src/" "${SSH_HOST}:${dst}/"
+    return 0
+  fi
+  ssh_cmd "rm -rf '${dst}' && mkdir -p '${dst}'"
+  tar -C "$src" \
+    --exclude='node_modules' --exclude='dist' --exclude='.env' --exclude='data' \
+    --exclude='.logs' --exclude='logs' --exclude='.expo' --exclude='.venv' \
+    --exclude='__pycache__' --exclude='.pytest_cache' -cf - . \
+    | ssh_cmd "tar -C '${dst}' -xf -"
+  return 0
+}
+
+sync_file_push() {
+  local src="$1" dst="$2"
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -az -e "$(ssh_rsh_str)" "$src" "${SSH_HOST}:${dst}"
+    return 0
+  fi
+  scp -P "$GPU_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q "$src" "${SSH_HOST}:${dst}"
+  return 0
+}
+
+sync_dir_pull() {
+  local remote_src="$1" local_dst="$2"
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -az --delete -e "$(ssh_rsh_str)" \
+      --exclude='node_modules/' \
+      --exclude='dist/' \
+      --exclude='.env' \
+      --exclude='data/' \
+      --exclude='.logs/' \
+      --exclude='logs/' \
+      --exclude='.expo/' \
+      --exclude='.venv/' \
+      --exclude='__pycache__/' \
+      --exclude='.pytest_cache/' \
+      "${SSH_HOST}:${remote_src}/" "$local_dst/" || true
+    return 0
+  fi
+  ssh_cmd "tar -C '${remote_src}' --exclude='node_modules' --exclude='dist' --exclude='.env' --exclude='data' --exclude='.logs' --exclude='logs' --exclude='.expo' --exclude='.venv' --exclude='__pycache__' --exclude='.pytest_cache' -cf - ." \
+    | tar -C "$local_dst" -xf - || true
+  return 0
+}
+
+push_code() {
+  log "Synchronisation aller Hote -> Vast.ai (par repertoire cible, symlinks preserves)"
+  local remote_dir="${REMOTE_WORKDIR:-/workspace}"
   ssh_cmd "mkdir -p '$remote_dir' '$remote_dir/docs'"
 
   local dir
   for dir in frontend backend harvester infra containers bootstrap control-plane templates mcp-server fossbilling database deploy scripts tests fixtures config; do
     if [[ -d "$FACTORY_DIR/$dir" ]]; then
-      rsync -az --delete -e "$rsh" \
-        --exclude='node_modules/' \
-        --exclude='dist/' \
-        --exclude='.env' \
-        --exclude='data/' \
-        --exclude='.logs/' \
-        --exclude='logs/' \
-        --exclude='.expo/' \
-        --exclude='.venv/' \
-        --exclude='__pycache__/' \
-        --exclude='.pytest_cache/' \
-        "$FACTORY_DIR/${dir}/" "${SSH_HOST}:${remote_dir}/${dir}/"
+      sync_dir_push "$FACTORY_DIR/${dir}" "${remote_dir}/${dir}"
     fi
   done
 
   local file
   for file in compose.yaml compose.prod.yaml package.json package-lock.json tsconfig.json pyproject.toml .env.example; do
     if [[ -f "$FACTORY_DIR/$file" ]]; then
-      rsync -az -e "$rsh" "$FACTORY_DIR/$file" "${SSH_HOST}:${remote_dir}/${file}"
+      sync_file_push "$FACTORY_DIR/$file" "${remote_dir}/${file}"
     fi
   done
 
   local doc
   for doc in WHITE_PAPER.md NEXT_SPRINT.md ARCHITECTURE.md VISUAL_DEFECTS_REPORT.md IMPROVEMENT_AUDIT.md openapi.json; do
     if [[ -f "$FACTORY_DIR/docs/$doc" ]]; then
-      rsync -az -e "$rsh" "$FACTORY_DIR/docs/${doc}" "${SSH_HOST}:${remote_dir}/docs/${doc}"
+      sync_file_push "$FACTORY_DIR/docs/${doc}" "${remote_dir}/docs/${doc}"
     fi
   done
 
   if [[ -f "$FACTORY_DIR/logs/gpu_memory.json" ]]; then
     ssh_cmd "mkdir -p '${remote_dir}/logs'" || true
-    rsync -az -e "$rsh" "$FACTORY_DIR/logs/gpu_memory.json" "${SSH_HOST}:${remote_dir}/logs/gpu_memory.json" || true
+    sync_file_push "$FACTORY_DIR/logs/gpu_memory.json" "${remote_dir}/logs/gpu_memory.json" || true
   fi
 
-  rsync -az -e "$rsh" "$FACTORY_DIR/.env.mock" "${SSH_HOST}:${remote_dir}/.env"
+  sync_file_push "$FACTORY_DIR/.env.mock" "${remote_dir}/.env"
   return 0
 }
 
@@ -361,24 +408,36 @@ checkpoint_pull_loop() {
     return 0
   fi
   local remote_dir="${REMOTE_WORKDIR:-/workspace}"
-  local rsh
-  rsh="$(ssh_rsh_str)"
   local ckpt_dir="$FACTORY_DIR/logs/checkpoint_mirror"
   mkdir -p "$ckpt_dir"
   while true; do
     sleep "$interval"
-    rsync -az -e "$rsh" "${SSH_HOST}:${remote_dir}/logs/gpu_memory.json" "${SSH_HOST}:${remote_dir}/logs/qa_feedback.md" "${SSH_HOST}:${remote_dir}/logs/gpu_dev_loop.log" "$ckpt_dir/" >/dev/null 2>&1 || true
-    rsync -az -e "$rsh" "${SSH_HOST}:${remote_dir}/docs/openapi.json" "$ckpt_dir/" >/dev/null 2>&1 || true
+    if command -v rsync >/dev/null 2>&1; then
+      local rsh
+      rsh="$(ssh_rsh_str)"
+      rsync -az -e "$rsh" "${SSH_HOST}:${remote_dir}/logs/gpu_memory.json" "${SSH_HOST}:${remote_dir}/logs/qa_feedback.md" "${SSH_HOST}:${remote_dir}/logs/gpu_dev_loop.log" "$ckpt_dir/" >/dev/null 2>&1 || true
+      rsync -az -e "$rsh" "${SSH_HOST}:${remote_dir}/docs/openapi.json" "$ckpt_dir/" >/dev/null 2>&1 || true
+    else
+      scp -P "$GPU_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q "${SSH_HOST}:${remote_dir}/logs/gpu_memory.json" "$ckpt_dir/" >/dev/null 2>&1 || true
+      scp -P "$GPU_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q "${SSH_HOST}:${remote_dir}/docs/openapi.json" "$ckpt_dir/" >/dev/null 2>&1 || true
+    fi
   done
+}
+
+sync_media_once() {
+  local remote_dir="${REMOTE_WORKDIR:-/workspace}"
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -az --remove-source-files -e "$(ssh_rsh_str)" "${SSH_HOST}:${remote_dir}/output/" "$FACTORY_DIR/outputs_ia/" || true
+  else
+    scp -P "$GPU_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -r -q "${SSH_HOST}:${remote_dir}/output/." "$FACTORY_DIR/outputs_ia/" >/dev/null 2>&1 || true
+  fi
+  return 0
 }
 
 media_pull_loop() {
   log "Synchronisation media en direct vers outputs_ia/"
-  local remote_dir="${REMOTE_WORKDIR:-/workspace}"
-  local rsh
-  rsh="$(ssh_rsh_str)"
   while true; do
-    rsync -az --remove-source-files -e "$rsh" "${SSH_HOST}:${remote_dir}/output/" "$FACTORY_DIR/outputs_ia/" || true
+    sync_media_once
     sleep "${PULL_INTERVAL_SEC:-15}"
   done
 }
@@ -446,7 +505,7 @@ EOF
     kill "$MEDIA_SYNC_PID" 2>/dev/null || true
     wait "$MEDIA_SYNC_PID" 2>/dev/null || true
     MEDIA_SYNC_PID=""
-    rsync -az --remove-source-files -e "$(ssh_rsh_str)" "${SSH_HOST}:${remote_dir}/output/" "$FACTORY_DIR/outputs_ia/" || true
+    sync_media_once
   fi
   return 0
 }
@@ -509,37 +568,25 @@ verify_no_test_tamper() {
 }
 
 pull_back() {
-  log "Rapatriement cible Vast.ai -> Fedora et verification des symlinks"
+  log "Rapatriement cible Vast.ai -> Hote et verification des symlinks"
   local remote_dir="${REMOTE_WORKDIR:-/workspace}"
-  local rsh
-  rsh="$(ssh_rsh_str)"
   snapshot_pre_pull_tests
 
   local dir
   for dir in frontend backend harvester infra containers bootstrap control-plane templates mcp-server fossbilling database deploy scripts tests; do
     if [[ -d "$FACTORY_DIR/$dir" ]]; then
-      rsync -az --delete -e "$rsh" \
-        --exclude='node_modules/' \
-        --exclude='dist/' \
-        --exclude='.env' \
-        --exclude='data/' \
-        --exclude='.logs/' \
-        --exclude='logs/' \
-        --exclude='.expo/' \
-        --exclude='.venv/' \
-        --exclude='__pycache__/' \
-        --exclude='.pytest_cache/' \
-        "${SSH_HOST}:${remote_dir}/${dir}/" "$FACTORY_DIR/${dir}/" || true
+      sync_dir_pull "${remote_dir}/${dir}" "$FACTORY_DIR/${dir}"
     fi
   done
 
-  rsync -az -e "$rsh" "${SSH_HOST}:${remote_dir}/logs/" "$FACTORY_DIR/logs/" || true
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -az -e "$(ssh_rsh_str)" "${SSH_HOST}:${remote_dir}/logs/" "$FACTORY_DIR/logs/" || true
+  else
+    ssh_cmd "tar -C '${remote_dir}/logs' -cf - ." | tar -C "$FACTORY_DIR/logs" -xf - || true
+  fi
 
   if [[ -d "$FACTORY_DIR/harvester" ]] && [[ -d "$FACTORY_DIR/backend/src/db" ]]; then
-    if [[ ! -L "$FACTORY_DIR/harvester/shared-db" ]]; then
-      rm -rf "$FACTORY_DIR/harvester/shared-db"
-      ln -sfn ../backend/src/db "$FACTORY_DIR/harvester/shared-db"
-    fi
+    ensure_symlink_or_copy "../backend/src/db" "$FACTORY_DIR/harvester/shared-db" "$FACTORY_DIR/backend/src/db"
   fi
 
   verify_no_test_tamper

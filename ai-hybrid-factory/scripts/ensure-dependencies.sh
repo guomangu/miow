@@ -9,8 +9,12 @@ if ! declare -F die >/dev/null 2>&1; then
   die() { printf '[deps] ERREUR: %s\n' "$*" >&2; exit 1; }
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
 run_root() {
-  if [ "$(id -u)" -eq 0 ]; then
+  if [ "$(id -u 2>/dev/null || echo 1)" -eq 0 ]; then
     "$@"
   elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
     sudo -n "$@"
@@ -45,6 +49,11 @@ node_ok() {
 }
 
 compose_ok() {
+  if command -v docker >/dev/null 2>&1; then
+    if docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
   if command -v podman >/dev/null 2>&1; then
     if command -v podman-compose >/dev/null 2>&1 && podman-compose version >/dev/null 2>&1; then
       return 0
@@ -53,45 +62,118 @@ compose_ok() {
       return 0
     fi
   fi
-  if command -v docker >/dev/null 2>&1; then
-    if docker compose version >/dev/null 2>&1; then
-      return 0
-    fi
-    if command -v docker-compose >/dev/null 2>&1 && docker-compose version >/dev/null 2>&1; then
-      return 0
-    fi
-  fi
   return 1
 }
 
 install_packages() {
   local pkgs=("$@")
-  if command -v dnf >/dev/null 2>&1; then
-    run_root dnf install -y "${pkgs[@]}"
-  elif command -v apt-get >/dev/null 2>&1; then
-    run_root env DEBIAN_FRONTEND=noninteractive apt-get update -y
-    run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}"
-  elif command -v pacman >/dev/null 2>&1; then
-    run_root pacman -S --needed --noconfirm "${pkgs[@]}"
-  elif command -v zypper >/dev/null 2>&1; then
-    run_root zypper --non-interactive install -y "${pkgs[@]}"
-  else
-    die "Gestionnaire de paquets non reconnu. Installez : ${pkgs[*]}"
-  fi
+  local os
+  os="$(detect_os_family)"
+  case "$os" in
+    fedora)
+      run_root dnf install -y "${pkgs[@]}"
+      ;;
+    debian)
+      run_root env DEBIAN_FRONTEND=noninteractive apt-get update -y
+      run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}"
+      ;;
+    macos)
+      command -v brew >/dev/null 2>&1 || die "Homebrew requis sur macOS (https://brew.sh)."
+      brew install "${pkgs[@]}"
+      ;;
+    linux-other)
+      if command -v pacman >/dev/null 2>&1; then
+        run_root pacman -S --needed --noconfirm "${pkgs[@]}"
+      elif command -v zypper >/dev/null 2>&1; then
+        run_root zypper --non-interactive install -y "${pkgs[@]}"
+      else
+        die "Gestionnaire de paquets non reconnu. Installez : ${pkgs[*]}"
+      fi
+      ;;
+    *)
+      die "Installation auto non prise en charge sur $os pour : ${pkgs[*]}"
+      ;;
+  esac
 }
 
 install_node() {
-  if command -v dnf >/dev/null 2>&1; then
-    if run_root dnf install -y nodejs npm >/dev/null 2>&1; then
-      return 0
-    fi
-    if run_root dnf install -y nodejs22 nodejs22-npm >/dev/null 2>&1; then
-      return 0
-    fi
-    run_root dnf install -y nodejs20 nodejs20-npm
-  else
-    install_packages nodejs npm
-  fi
+  local os
+  os="$(detect_os_family)"
+  case "$os" in
+    fedora)
+      if run_root dnf install -y nodejs npm >/dev/null 2>&1 && node_ok; then
+        return 0
+      fi
+      if run_root dnf install -y nodejs22 nodejs22-npm >/dev/null 2>&1; then
+        return 0
+      fi
+      run_root dnf install -y nodejs20 nodejs20-npm
+      ;;
+    debian)
+      run_root env DEBIAN_FRONTEND=noninteractive apt-get update -y
+      run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg || true
+      if ! node_ok; then
+        log "Mise a niveau Node.js 22.x (NodeSource) pour Debian/Ubuntu..."
+        curl -fsSL https://deb.nodesource.com/setup_22.x | run_root bash -
+        run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
+      fi
+      ;;
+    macos)
+      brew install node
+      ;;
+    windows)
+      if command -v winget >/dev/null 2>&1; then
+        winget install --id OpenJS.NodeJS.LTS --exact --accept-source-agreements --accept-package-agreements --silent
+      elif command -v choco >/dev/null 2>&1; then
+        choco install -y nodejs-lts
+      elif command -v scoop >/dev/null 2>&1; then
+        scoop install nodejs-lts
+      else
+        die "Installer Node.js 20+ manuellement (winget/choco/scoop introuvable)."
+      fi
+      ;;
+    *)
+      install_packages nodejs npm
+      ;;
+  esac
+}
+
+install_compose_engine() {
+  local os
+  os="$(detect_os_family)"
+  case "$os" in
+    fedora)
+      install_packages podman podman-compose
+      ;;
+    debian)
+      run_root env DEBIAN_FRONTEND=noninteractive apt-get update -y
+      if ! run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y podman podman-compose 2>/dev/null; then
+        log "podman-compose absent des depots APT : utilisation de l'alternative Docker Compose..."
+        run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2 2>/dev/null \
+          || run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose
+      fi
+      ;;
+    macos)
+      brew install podman podman-compose
+      if [ -z "$(podman machine list --quiet 2>/dev/null || true)" ]; then
+        podman machine init || true
+      fi
+      podman machine start || true
+      ;;
+    windows)
+      if command -v winget >/dev/null 2>&1; then
+        winget install --id Docker.DockerDesktop --exact --accept-source-agreements --accept-package-agreements --silent \
+          || winget install --id RedHat.Podman-Desktop --exact --accept-source-agreements --accept-package-agreements --silent
+      elif command -v choco >/dev/null 2>&1; then
+        choco install -y docker-desktop || choco install -y podman-desktop
+      else
+        die "Installer Docker Desktop ou Podman Desktop sur Windows."
+      fi
+      ;;
+    *)
+      install_packages podman podman-compose
+      ;;
+  esac
 }
 
 ensure_podman_socket() {
@@ -108,45 +190,32 @@ ensure_podman_socket() {
 }
 
 ensure_dependencies() {
-  local missing=() pkgs=()
-  local -A seen=()
-  local item need_node=0
+  local need_curl=0 need_compose=0 need_node=0
 
-  if ! command -v curl >/dev/null 2>&1; then
-    missing+=(curl)
-  fi
-  if ! compose_ok; then
-    if ! command -v podman >/dev/null 2>&1; then
-      missing+=(podman)
-    fi
-    missing+=(podman-compose)
-  fi
-  if ! node_ok; then
-    need_node=1
-  fi
+  command -v curl >/dev/null 2>&1 || need_curl=1
+  compose_ok || need_compose=1
+  node_ok || need_node=1
   if ! command -v npm >/dev/null 2>&1 || ! command -v npx >/dev/null 2>&1; then
     need_node=1
   fi
 
-  if [ "${#missing[@]}" -eq 0 ] && [ "$need_node" -eq 0 ]; then
+  if [ "$need_curl" -eq 0 ] && [ "$need_compose" -eq 0 ] && [ "$need_node" -eq 0 ]; then
     ensure_podman_socket
     log "Dependances systeme presentes (Compose, Node 20+, npm, curl)."
     return 0
   fi
 
-  log "Installation automatique des dependances manquantes..."
+  log "Installation automatique des dependances manquantes ($(detect_os_family))..."
+  if [ "$need_curl" -eq 1 ] && [ "$(detect_os_family)" != "windows" ]; then
+    install_packages curl || die "Echec installation curl."
+  fi
   if [ "$need_node" -eq 1 ]; then
     install_node || die "Echec installation Node.js 20+."
   fi
-  for item in "${missing[@]}"; do
-    if [ -z "${seen[$item]:-}" ]; then
-      seen[$item]=1
-      pkgs+=("$item")
-    fi
-  done
-  if [ "${#pkgs[@]}" -gt 0 ]; then
-    install_packages "${pkgs[@]}" || die "Installez manuellement : ${pkgs[*]}"
+  if [ "$need_compose" -eq 1 ]; then
+    install_compose_engine || die "Echec installation Podman/Docker Compose."
   fi
+
   hash -r
   compose_ok || die "Aucun moteur Compose operationnel."
   node_ok || die "Node.js 20+ requis."

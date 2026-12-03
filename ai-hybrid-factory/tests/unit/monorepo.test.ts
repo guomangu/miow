@@ -58,6 +58,27 @@ describe('backend Hono local-first & async 202', () => {
     assert.equal(batchBody.status, 'accepted')
     assert.equal(batchBody.count, 2)
   })
+
+  it('returns /health 200 ok or 503 degraded, structured 404/400 errors and /api/locations', async () => {
+    const okApp = createApp({
+      health: { checkDb: async () => true, checkRedis: async () => true },
+      locations: {
+        queryLocations: async () => ({ items: [], total: 0, cacheHit: false }),
+        findLocationWithFreshness: async () => null,
+      },
+    })
+    assert.equal((await okApp.request('/health')).status, 200)
+    assert.equal((await okApp.request('/api/locations?lat=48.85&lng=2.35')).status, 200)
+    const missingLoc = await okApp.request('/api/locations/example/missing')
+    assert.equal(missingLoc.status, 404)
+    const badGeo = await okApp.request('/api/locations?lat=48.85')
+    assert.equal(badGeo.status, 400)
+
+    const downApp = createApp({
+      health: { checkDb: async () => false, checkRedis: async () => true },
+    })
+    assert.equal((await downApp.request('/health')).status, 503)
+  })
 })
 
 describe('harvester ACL Zod, WGS 84 bounds & graceful degradation', () => {

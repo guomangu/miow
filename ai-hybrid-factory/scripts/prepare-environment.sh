@@ -57,10 +57,27 @@ persist_auth_secret() {
   local secret
   secret="$(generate_secret)"
   export AUTH_SECRET="$secret"
-  if grep -q '^AUTH_SECRET=' "$env_file" 2>/dev/null; then
-    sed -i "s|^AUTH_SECRET=.*|AUTH_SECRET=${secret}|" "$env_file"
-  else
-    printf '\nAUTH_SECRET=%s\n' "$secret" >> "$env_file"
+  if [ -f "$PROJECT_DIR/scripts/common.sh" ]; then
+    # shellcheck source=common.sh
+    source "$PROJECT_DIR/scripts/common.sh"
+    update_env_var "AUTH_SECRET" "$secret" "$env_file"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 - "$env_file" "$secret" <<'PY'
+import re, sys
+from pathlib import Path
+p, s = Path(sys.argv[1]), sys.argv[2]
+lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+out, found = [], False
+for ln in lines:
+    if re.match(r"^\s*AUTH_SECRET\s*=", ln):
+        out.append(f"AUTH_SECRET={s}")
+        found = True
+    else:
+        out.append(ln)
+if not found:
+    out.append(f"AUTH_SECRET={s}")
+p.write_text("\n".join(out) + "\n", encoding="utf-8")
+PY
   fi
   log "AUTH_SECRET aleatoire enregistre dans .env."
 }
@@ -99,9 +116,13 @@ prepare_environment() {
   mkdir -p "$PROJECT_DIR/data/postgres" "$PROJECT_DIR/data/redis" "$PROJECT_DIR/.logs" "$PROJECT_DIR/logs" "$PROJECT_DIR/outputs_ia"
 
   if [ -d "$PROJECT_DIR/harvester" ] && [ -d "$PROJECT_DIR/backend/src/db" ]; then
-    if [ ! -L "$PROJECT_DIR/harvester/shared-db" ]; then
+    if [ -f "$PROJECT_DIR/scripts/common.sh" ]; then
+      # shellcheck source=common.sh
+      source "$PROJECT_DIR/scripts/common.sh"
+      ensure_symlink_or_copy "../backend/src/db" "$PROJECT_DIR/harvester/shared-db" "$PROJECT_DIR/backend/src/db"
+    elif [ ! -L "$PROJECT_DIR/harvester/shared-db" ]; then
       rm -rf "$PROJECT_DIR/harvester/shared-db"
-      ln -sfn ../backend/src/db "$PROJECT_DIR/harvester/shared-db"
+      ln -sfn ../backend/src/db "$PROJECT_DIR/harvester/shared-db" || cp -R "$PROJECT_DIR/backend/src/db" "$PROJECT_DIR/harvester/shared-db"
     fi
   fi
 

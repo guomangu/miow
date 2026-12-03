@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { buildSpatialCacheKey, encodeGeohash } from '../../backend/src/lib/geohash.ts'
 import { buildOpenApiSpec } from '../../backend/src/lib/openapi.ts'
+import { Theme } from '../../frontend/src/constants/theme.ts'
 import { agentProps, emitAgentEvent } from '../../frontend/src/lib/agent-events.ts'
 import { enqueueOfflineAction, flushOfflineQueue, readOfflineQueue, type StorageLike } from '../../frontend/src/lib/offline-queue.ts'
 import { chunkBatchIds, haversineKm, mergeZoneCodes, needsNeighborZones } from '../../harvester/src/core/spatial-buffer.ts'
@@ -71,5 +72,11 @@ describe('Frontend Agent-First DOM & Offline-First queue', () => {
     assert.deepEqual(res, { flushed: 2, remaining: 0 })
     assert.equal(seen.length, 2)
     assert.equal(readOfflineQueue(store).length, 0)
+  })
+
+  it('defines coherent Aero luminous Theme tokens', () => {
+    assert.ok(Theme.colors.textPrimary.startsWith('#'))
+    assert.ok(Theme.radius.pill >= 999)
+    assert.ok(Theme.spacing.lg > Theme.spacing.sm)
   })
 })

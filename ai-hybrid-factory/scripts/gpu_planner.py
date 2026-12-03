@@ -91,6 +91,7 @@ def plan_micro_sprint(
         num_ctx=num_ctx,
         timeout_sec=timeout_sec,
         style=style,
+        usage_workdir=workdir,
     )
     if not plan or not isinstance(plan.get("tasks"), list):
         return deterministic_sprint_plan(workdir)
@@ -194,6 +195,7 @@ def audit_diff_with_qa(
         num_ctx=num_ctx,
         timeout_sec=timeout_sec,
         style=style,
+        usage_workdir=workdir,
     )
 
     llm_defects: list[dict[str, str]] = []

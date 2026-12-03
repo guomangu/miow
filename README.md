@@ -76,11 +76,15 @@ La majorité des pipelines agentiques échouent sur l'un des trois axes :
 - **Sandboxes disjointes & isolation PostgreSQL/Redis :** Chaque worker travaille dans sa propre copie isolée avec son schéma/base cloné (`TEMPLATE`) et son index Redis dédié (`/1`, `/2`, `/3`), exécutant `tsc` et ses tests en parallèle sans collision.
 - **Contexte chirurgical & préfixe partagé :** Les prompts commencent par un préfixe fixe (`API_CHEATSHEETS` type Context7 + `WHITE_PAPER.md` + `ARCHITECTURE.md` + `openapi.json` + `schema.ts`) pour exploiter le KV-cache préfixé, suivi uniquement des `README.md` locaux, des fichiers cités dans la stacktrace et du scope du worker.
 
-### C. Boucle « Zéro Erreur » & Garde-fous d'Exécution
-- **Capture des logs runtime réels :** Les services éphémères sur GPU (`external_api_server.mjs`, `backend`, `harvester`) écrivent dans `logs/ephemeral_*.log` et leurs dernières traces sont injectées dans le diagnostic LLM en cas d'échec.
-- **Timeouts granulaires stricts :** Chaque `subprocess.run` (`tsc`, SQL, tests unitaires, build Expo Web) possède son propre timeout (`GPU_COMMAND_TIMEOUT_SEC`, `GPU_BUILD_TIMEOUT_SEC`).
-- **Assistance chirurgicale aux patchs :** En cas d'échec `search/replace`, `difflib` renvoie au modèle les lignes réelles les plus proches avec leurs numéros de ligne.
-- **Auditeur QA & Sécurité adversarial :** Vérifie chaque `git diff` (contrôles statiques `<= 100` lignes, détection de secrets `EXPO_PUBLIC_*`, asynchronisme Hono, idempotence PostGIS, couverture de tests) et produit `logs/qa_feedback.md`.
+### C. Boucle « Zéro Erreur », Garde-fous & Améliorations Issues du Benchmark Concurrentiel
+Inspirés des meilleurs frameworks open source d'agents (`Aider` Apache-2.0, `OpenHands` MIT, `SWE-agent` MIT, `Goose` Apache-2.0) et réécrits en stdlib Python sans surcoût de dépendances :
+- **Repo Map structurel (`scripts/repo_map.py`) :** Carte de symboles (classes, fonctions, routes Hono, fonctions Bash) classée par références croisées : même les fichiers écartés du budget contexte restent visibles structurellement.
+- **Éditions flexibles sans ambiguïté (`apply_flexible_edit`) :** Rejet automatique d'un `search` ambigu (> 1 occurrence) avec numéros de lignes, tolérance aux espaces en fin de ligne, et indices `difflib` sur échec.
+- **`StuckDetector` triple signature (`scripts/gpu_runners.py`) :** Détection des boucles `noop`, des mêmes erreurs répétées malgré des éditions différentes, et des oscillations ping-pong (injection `STUCK_WARNING` puis arrêt propre).
+- **`PolicyGuard` temps réel :** Bloque avant écriture les secrets codés en dur, les `fetch()` synchrones dans `backend/src/routes/` et les constructions shell interdites (`| head`, `rm -rf /`).
+- **Memory Condenser & suivi tokens (`logs/gpu_memory.json`) :** Condense automatiquement les sprints au-delà de 6 entrées et cumule `prompt_tokens` / `completion_tokens`.
+- **Capture des logs runtime réels & timeouts stricts :** Les services éphémères (`external_api_server.mjs`, `backend`, `harvester`) écrivent dans `logs/ephemeral_*.log` et chaque sous-commande (`tsc`, SQL, tests, build Expo) dispose de son propre timeout (`GPU_COMMAND_TIMEOUT_SEC`, `GPU_BUILD_TIMEOUT_SEC`).
+- **Auditeur QA & Sécurité adversarial (`scripts/gpu_planner.py`) :** Vérifie chaque diff (`<= 100` lignes, sécurité, tests) et produit `logs/qa_feedback.md`.
 - **Immunité réseau & modèle :** Purge systématique des proxys système sur loopback (`127.0.0.1` / `localhost`) et auto-détection `/api/tags` ou `/v1/models` avec bascule sur `OLLAMA_FALLBACK_MODELS` / `NEO_FALLBACK_MODELS`.
 
 ### D. Stack Applicatif « AI-Native, Local-First & Agent-First »
@@ -100,36 +104,49 @@ Formalisé dans [culture_et_protocole_copier_et_faire_mieux.md](./culture_et_pro
 
 ---
 
-## 4. Arborescence du Dépôt
+## 4. Compatibilité Multi-OS (Fedora, Debian/Ubuntu, macOS, Windows)
+
+Chaque OS dispose d'alternatives automatiques sans dépendance bloquante :
+
+| OS Cible | Installateur | Moteur Conteneur | Symlink `shared-db` & Verrou | Sync GPU (`Vast.ai`) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Fedora 44** | `./install.sh` (`dnf`) | `podman` + `podman-compose` rootless (`:z` + `podman.socket`) | Symlink natif + `flock` | `rsync -az` + `ssh` |
+| **Debian / Ubuntu** | `./install.sh` (`apt-get` + NodeSource `22.x` si Node < 20) | `podman`/`podman-compose` ou fallback `docker.io` / `docker-compose-v2` | Symlink natif + `flock` | `rsync -az` + `ssh` |
+| **macOS** | `./install.sh` (`Homebrew`) | `podman machine` auto-démarré ou fallback **Docker Desktop** / OrbStack | Symlink natif + verrou atomique `mkdir` (sans `flock`) + rewriting `.env` sans BSD `sed -i` | `rsync -az` + `ssh` |
+| **Windows** | `.\install.ps1` / `./install.sh` (`winget` / `choco` / `scoop`) + `.\start.ps1` / `.\stop.ps1` | **Docker Desktop** (ou Podman Desktop) avec `MSYS_NO_PATHCONV=1` | Symlink si autorisé, sinon copie auto-synchronisée + verrou `mkdir` + `taskkill` | `rsync` ou fallback natif **`tar` sur `ssh` / `scp`** |
+
+---
+
+## 5. Arborescence du Dépôt
 
 ```text
 Dev/
 ├── README.md                                          # Concept complet du stack IA (Qualité / Prix / Temps)
-├── install.sh                                         # Bootstrap multi-OS (Fedora, Debian, macOS, Windows)
+├── install.sh / install.ps1                           # Bootstrap multi-OS (Fedora, Debian, macOS, Windows)
 ├── architecture_cahier_des_charges_boucle_ia_hybride.md
 ├── culture_et_protocole_copier_et_faire_mieux.md      # Protocole stratégique S = (I × A) / E
 └── ai-hybrid-factory/                                 # Monorepo portable & usine autonome
     ├── README.md                                      # Guide opérationnel de la factory
-    ├── compose.yaml                                   # Stack Podman 5+ rootless (SELinux :z)
-    ├── start.sh / stop.sh                             # Démarrage / arrêt stricts ($# -eq 0)
+    ├── compose.yaml                                   # Stack Podman / Docker (SELinux :z)
+    ├── start.sh / stop.sh / start.ps1 / stop.ps1      # Démarrage / arrêt stricts ($# -eq 0)
     ├── config/factory.conf                            # Paramètres GPU, multi-agent, budget & QA
     ├── docs/                                          # WHITE_PAPER.md, ARCHITECTURE.md, openapi.json, rapports
     ├── backend/                                       # API Hono, Drizzle/PostGIS, GeoHash-6, OpenAPI
     ├── harvester/                                     # Workers BullMQ, batching, spatial-buffer, shared-db
     ├── frontend/                                      # Expo Router, Atomic UI, Agent-First & Offline-First
-    ├── scripts/                                       # Superviseur, GPU Multi-Agent, Planner, QA & OpenAPI
+    ├── scripts/                                       # Superviseur, GPU Multi-Agent, Repo Map, QA & OpenAPI
     └── tests/                                         # Tests unitaires protégés (SHA-256), mocks & intégration
 ```
 
 ---
 
-## 5. Démarrage Rapide
+## 6. Démarrage Rapide
 
 ```bash
-# 1. Installer les dépendances système et initialiser l'environnement (depuis la racine)
+# 1. Installer les dépendances système (Linux / macOS / Windows Git Bash ; sous PowerShell: .\install.ps1)
 ./install.sh
 
-# 2. Démarrer / arrêter la stack locale Fedora (Podman rootless + ports dynamiques)
+# 2. Démarrer / arrêter la stack locale (sous PowerShell: .\start.ps1 et .\stop.ps1)
 cd ai-hybrid-factory
 ./start.sh
 ./stop.sh

@@ -6,12 +6,17 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+from repo_map import build_repo_map
+
+_MEMORY_LOCK = threading.Lock()
 
 PROXY_ENV_VARS = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 
@@ -120,8 +125,9 @@ def chat_completion(
     timeout_sec: int = 180,
     style: str = "ollama",
     fallbacks_csv: str = "",
+    usage_workdir: Path | None = None,
 ) -> dict[str, Any] | None:
-    """Interroge Ollama (/api/chat) ou vLLM/OpenAI (/v1/chat/completions) avec bascule auto si modele absent."""
+    """Interroge Ollama (/api/chat) ou vLLM/OpenAI (/v1/chat/completions) avec bascule auto et suivi tokens."""
     base = api_url.rstrip("/")
 
     def _send(use_style: str, use_model: str) -> dict[str, Any]:
@@ -150,6 +156,12 @@ def chat_completion(
         )
         with urlopen_no_proxy(req, timeout=timeout_sec) as resp:
             data = json.loads(resp.read().decode("utf-8"))
+        if usage_workdir is not None:
+            usage = data.get("usage") if use_style == "openai" else {}
+            p_tok = int((usage or {}).get("prompt_tokens") or data.get("prompt_eval_count") or 0)
+            c_tok = int((usage or {}).get("completion_tokens") or data.get("eval_count") or 0)
+            if p_tok or c_tok:
+                record_gpu_memory(usage_workdir, token_delta=(p_tok, c_tok))
         content = data["choices"][0]["message"]["content"] if use_style == "openai" else data.get("message", {}).get("content", "")
         return extract_json_payload(content)
 
@@ -172,7 +184,13 @@ def chat_completion(
 
 def load_gpu_memory(workdir: Path) -> dict[str, Any]:
     mem_path = workdir / "logs" / "gpu_memory.json"
-    default: dict[str, Any] = {"completed_sprints": [], "failed_attempts": [], "notes": []}
+    default: dict[str, Any] = {
+        "completed_sprints": [],
+        "condensed_history": "",
+        "failed_attempts": [],
+        "notes": [],
+        "token_usage": {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0},
+    }
     if not mem_path.exists():
         return default
     try:
@@ -189,21 +207,38 @@ def record_gpu_memory(
     sprint_summary: str | None = None,
     failed_attempt: str | None = None,
     note: str | None = None,
+    token_delta: tuple[int, int] | None = None,
 ) -> None:
-    mem = load_gpu_memory(workdir)
-    if sprint_summary:
-        mem["completed_sprints"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "summary": sprint_summary[:240]})
-        mem["completed_sprints"] = mem["completed_sprints"][-20:]
-    if failed_attempt:
-        mem["failed_attempts"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "detail": failed_attempt[:320]})
-        mem["failed_attempts"] = mem["failed_attempts"][-12:]
-    if note:
-        if note not in mem["notes"]:
+    """Enregistre la memoire inter-sprints avec condensation auto (OpenHands Condenser) et suivi tokens."""
+    with _MEMORY_LOCK:
+        mem = load_gpu_memory(workdir)
+        if sprint_summary:
+            mem["completed_sprints"].append(
+                {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "summary": sprint_summary[:240]}
+            )
+            if len(mem["completed_sprints"]) > 6:
+                evicted = mem["completed_sprints"][:-6]
+                mem["completed_sprints"] = mem["completed_sprints"][-6:]
+                old_summaries = [e.get("summary", "") for e in evicted if e.get("summary")]
+                prefix = (mem.get("condensed_history") or "").strip()
+                merged = " | ".join(filter(None, [prefix, *old_summaries]))
+                mem["condensed_history"] = merged[-1600:]
+        if failed_attempt:
+            mem["failed_attempts"].append(
+                {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "detail": failed_attempt[:320]}
+            )
+            mem["failed_attempts"] = mem["failed_attempts"][-10:]
+        if note and note not in mem["notes"]:
             mem["notes"].append(note[:240])
             mem["notes"] = mem["notes"][-15:]
-    mem_path = workdir / "logs" / "gpu_memory.json"
-    mem_path.parent.mkdir(parents=True, exist_ok=True)
-    mem_path.write_text(json.dumps(mem, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if token_delta:
+            tu = mem.setdefault("token_usage", {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0})
+            tu["calls"] = int(tu.get("calls", 0)) + 1
+            tu["prompt_tokens"] = int(tu.get("prompt_tokens", 0)) + max(0, int(token_delta[0]))
+            tu["completion_tokens"] = int(tu.get("completion_tokens", 0)) + max(0, int(token_delta[1]))
+        mem_path = workdir / "logs" / "gpu_memory.json"
+        mem_path.parent.mkdir(parents=True, exist_ok=True)
+        mem_path.write_text(json.dumps(mem, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _extract_error_paths(workdir: Path, last_error: str) -> list[Path]:
@@ -266,6 +301,7 @@ def collect_scoped_context(
             scope_files.append(p)
 
     prefix = build_shared_prefix(workdir, max_chars=min(16000, max_chars // 2))
+    repo_map_txt = build_repo_map(workdir, allowed_dirs, ignore_dirs=ignored, max_chars=min(4500, max_chars // 8))
     mem = load_gpu_memory(workdir)
     mem_block = "=== GPU_MEMORY ===\n" + json.dumps(mem, ensure_ascii=False)[:3000] + "\n"
     header = "=== REPO_FILES ===\n" + ("\n".join(inventory) if inventory else "(vide)") + "\n"
@@ -286,7 +322,7 @@ def collect_scoped_context(
             seen.add(rp)
             ordered.append(p)
 
-    chunks = [prefix, header, mem_block]
+    chunks = [prefix, repo_map_txt, header, mem_block]
     used = sum(len(c) for c in chunks)
     skipped: list[str] = []
     for path in ordered:

@@ -310,6 +310,8 @@ def load_json_candidates(candidates_path: Path) -> list[CandidateImprovement]:
         return []
     result: list[CandidateImprovement] = []
     for entry in raw if isinstance(raw, list) else raw.get("candidates", []):
+        if str(entry.get("status", "open")).strip().lower() in {"done", "implemented", "closed"}:
+            continue
         result.append(
             CandidateImprovement(
                 title=str(entry["title"]),

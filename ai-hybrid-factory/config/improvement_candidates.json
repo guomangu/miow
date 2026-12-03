@@ -1,3 +1,70 @@
 {
-  "candidates": []
+  "candidates": [
+    {
+      "title": "[Aider] Repo Map symbolique classe par references (sans Tree-sitter lourd)",
+      "source": "Aider (Apache-2.0)",
+      "how_better": "Reecrit en stdlib Python (ast + extracteur TS/Bash + scoring d'imports) dans scripts/repo_map.py — 0 binaire natif.",
+      "impact": 9,
+      "dna_alignment": 9,
+      "effort": 2,
+      "source_license": "Apache-2.0",
+      "category": "context-architecture",
+      "status": "implemented"
+    },
+    {
+      "title": "[OpenHands] StuckDetector anti-oscillation ping-pong & erreurs identiques",
+      "source": "OpenHands (MIT)",
+      "how_better": "Detection triple signature (noop, hash erreur normalisee, hash d'etat ping-pong) + avertissement STUCK_WARNING avant arret.",
+      "impact": 9,
+      "dna_alignment": 10,
+      "effort": 2,
+      "source_license": "MIT",
+      "category": "reliability",
+      "status": "implemented"
+    },
+    {
+      "title": "[Aider + SWE-agent] Edition flexible sans ambiguite (>1 occurrence rejetee)",
+      "source": "Aider (Apache-2.0) / SWE-agent (MIT)",
+      "how_better": "Rejet des patchs ambigus avec numeros de lignes + fallback tolerant aux espaces + indices difflib.",
+      "impact": 9,
+      "dna_alignment": 10,
+      "effort": 2,
+      "source_license": "Apache-2.0",
+      "category": "editing-precision",
+      "status": "implemented"
+    },
+    {
+      "title": "[Goose] Policy Guard temps reel bloquant secrets & HTTP synchrone",
+      "source": "Goose (Apache-2.0)",
+      "how_better": "Filtrage instantane avant ecriture (tokens/cles, fetch synchrone backend/routes/, pieges Bash) en plus du QA Auditor.",
+      "impact": 9,
+      "dna_alignment": 10,
+      "effort": 2,
+      "source_license": "Apache-2.0",
+      "category": "security",
+      "status": "implemented"
+    },
+    {
+      "title": "[OpenHands + Aider] Memory Condenser inter-sprints & suivi tokens GPU",
+      "source": "OpenHands (MIT) / Aider (Apache-2.0)",
+      "how_better": "Condensation automatique des anciens sprints au-dela de 6 entrees + comptage thread-safe prompt/completion tokens.",
+      "impact": 8,
+      "dna_alignment": 9,
+      "effort": 2,
+      "source_license": "MIT",
+      "category": "cost-optimization",
+      "status": "implemented"
+    },
+    {
+      "title": "[Cross-OS] Compatibilite integrale Debian 12+, macOS & Windows",
+      "source": "Audit Multi-OS (Fedora / Debian / macOS / Windows)",
+      "how_better": "Zero sed -i non portable, verrou POSIX portable (flock/mkdir), Node 22 sur Debian, Podman machine / Docker Desktop + install.ps1/start.ps1.",
+      "impact": 10,
+      "dna_alignment": 9,
+      "effort": 3,
+      "source_license": "MIT",
+      "category": "portability",
+      "status": "implemented"
+    }
+  ]
 }

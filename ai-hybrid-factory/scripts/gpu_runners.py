@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import os
 import re
 import shutil
@@ -15,6 +16,12 @@ from pathlib import Path
 from typing import IO
 
 from gpu_context import urlopen_no_proxy
+
+SECRET_TOKEN_RE = re.compile(
+    r"(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+)
+SYNC_HTTP_RE = re.compile(r"\b(?:fetch|axios|urllib\.request\.urlopen|http\.request|https\.request)\s*\(")
+DANGEROUS_SH_RE = re.compile(r"(?:\|\s*head\b|rm\s+-rf\s+/\s|:\(\)\s*\{)")
 
 
 def run_cmd(
@@ -248,3 +255,127 @@ def format_search_miss_feedback(rel_path: str, current_text: str, search_block: 
         head = "\n".join(f"{i}: {ln}" for i, ln in enumerate(lines[:15], start=1))
         hints.append(f"Debut reel de {rel_path}:\n{head}")
     return f"Bloc 'search' introuvable dans {rel_path}.\n" + "\n".join(hints)
+
+
+def apply_flexible_edit(rel_path: str, current_text: str, search_block: str, replace_block: str) -> str:
+    """Applique un edit sans ambiguite (rejet si >1 occurrence, fallback tolerant espaces)."""
+    if not search_block:
+        raise ValueError(f"Bloc 'search' vide dans {rel_path}")
+
+    occurrences = current_text.count(search_block)
+    if occurrences > 1:
+        line_nums = [
+            str(current_text[: m.start()].count("\n") + 1)
+            for m in re.finditer(re.escape(search_block), current_text)
+        ]
+        raise ValueError(
+            f"Bloc 'search' ambigu dans {rel_path} ({occurrences} occurrences aux lignes {', '.join(line_nums)}) : elargir le contexte."
+        )
+    if occurrences == 1:
+        return current_text.replace(search_block, replace_block, 1)
+
+    src_lines = current_text.splitlines(keepends=True)
+    needle_norm = [ln.strip() for ln in search_block.splitlines()]
+    if not any(needle_norm):
+        raise ValueError(format_search_miss_feedback(rel_path, current_text, search_block))
+
+    n_len = len(needle_norm)
+    hits: list[int] = []
+    for i in range(len(src_lines) - n_len + 1):
+        window = [src_lines[i + j].strip() for j in range(n_len)]
+        if window == needle_norm:
+            hits.append(i)
+
+    if len(hits) > 1:
+        lines_str = ", ".join(str(idx + 1) for idx in hits)
+        raise ValueError(f"Bloc 'search' ambigu apres normalisation d'espaces dans {rel_path} (lignes {lines_str}).")
+    if len(hits) == 1:
+        idx = hits[0]
+        trailing = "\n" if current_text.endswith("\n") else ""
+        rep_lines = [ln + "\n" for ln in replace_block.splitlines()]
+        if replace_block and not replace_block.endswith("\n") and not (idx + n_len < len(src_lines)):
+            rep_lines[-1] = rep_lines[-1].rstrip("\n")
+        merged = "".join(src_lines[:idx]) + "".join(rep_lines) + "".join(src_lines[idx + n_len :])
+        if trailing and not merged.endswith("\n"):
+            merged += "\n"
+        return merged
+
+    raise ValueError(format_search_miss_feedback(rel_path, current_text, search_block))
+
+
+def check_policy_guard(rel_path: str, content: str) -> tuple[bool, str]:
+    """Garde-fou temps reel (type Goose) bloquant secrets, HTTP synchrone backend/ et pieges Bash."""
+    if SECRET_TOKEN_RE.search(content):
+        return False, f"PolicyGuard : secret ou cle privee detectee dans {rel_path}"
+    norm = rel_path.replace("\\", "/")
+    if norm.startswith("backend/src/routes/") and SYNC_HTTP_RE.search(content):
+        return False, f"PolicyGuard : appel HTTP externe synchrone interdit dans {rel_path} (pousser en BullMQ 202)"
+    if norm.endswith(".sh") and DANGEROUS_SH_RE.search(content):
+        return False, f"PolicyGuard : construction shell dangereuse ou interdite (`| head` / `rm -rf /`) dans {rel_path}"
+    return True, ""
+
+
+class StuckDetector:
+    """Detecteur de boucle type OpenHands (noop, erreur identique ou oscillation ping-pong)."""
+
+    def __init__(self, limit: int = 3) -> None:
+        self.limit = max(2, limit)
+        self.noop_streak = 0
+        self.last_error_hash = ""
+        self.error_streak = 0
+        self.seen_states: set[str] = set()
+        self.oscillation_hits = 0
+
+    @staticmethod
+    def _hash_error(error_text: str) -> str:
+        norm = re.sub(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}Z?", "<TS>", error_text or "")
+        norm = re.sub(r"\b\d+\s*ms\b", "<MS>", norm)
+        return hashlib.sha256(norm.strip()[-1500:].encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _hash_workspace(workdir: Path, rel_paths: list[str]) -> str:
+        h = hashlib.sha256()
+        for rel in sorted(set(rel_paths)):
+            p = workdir / rel.removeprefix("deleted:")
+            h.update(rel.encode("utf-8"))
+            if p.exists() and p.is_file():
+                h.update(p.read_bytes())
+        return h.hexdigest()[:16]
+
+    def observe(self, workdir: Path, changed_files: list[str], ok: bool, error_text: str) -> tuple[bool, str, str]:
+        """Retourne (is_stuck, reason, warning_hint)."""
+        if ok:
+            self.noop_streak = 0
+            self.error_streak = 0
+            return False, "", ""
+
+        if not changed_files:
+            self.noop_streak += 1
+            if self.noop_streak >= self.limit:
+                return True, f"stalled_noop ({self.noop_streak} iterations sans modification)", ""
+        else:
+            self.noop_streak = 0
+
+        err_h = self._hash_error(error_text)
+        if err_h == self.last_error_hash:
+            self.error_streak += 1
+        else:
+            self.last_error_hash = err_h
+            self.error_streak = 1
+
+        if changed_files:
+            state_h = self._hash_workspace(workdir, changed_files)
+            if state_h in self.seen_states:
+                self.oscillation_hits += 1
+            else:
+                self.seen_states.add(state_h)
+
+        if self.error_streak >= self.limit:
+            return True, f"stalled_same_error ({self.error_streak} echecs identiques sig={err_h})", ""
+        if self.oscillation_hits >= self.limit:
+            return True, f"stalled_oscillation (ping-pong sur etats deja vus)", ""
+
+        hint = ""
+        if self.error_streak == self.limit - 1 or self.oscillation_hits >= 1:
+            hint = "STUCK_WARNING: les tentatives precedentes repetent la meme erreur/etat ; change d'approche."
+        return False, "", hint

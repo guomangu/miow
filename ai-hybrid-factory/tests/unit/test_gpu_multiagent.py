@@ -6,6 +6,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,6 +22,7 @@ import gpu_dev_loop  # noqa: E402
 import gpu_multiagent  # noqa: E402
 import gpu_planner  # noqa: E402
 import gpu_runners  # noqa: E402
+import repo_map  # noqa: E402
 
 
 class _MultiRoleMockServer(http.server.BaseHTTPRequestHandler):
@@ -199,6 +201,83 @@ class GpuMultiAgentTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_repo_map_flexible_edit_policy_guard_stuck_and_condenser(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wd = Path(tmp)
+            (wd / "backend" / "src" / "routes").mkdir(parents=True)
+            (wd / "backend" / "src" / "db").mkdir(parents=True)
+            (wd / "backend" / "src" / "db" / "schema.ts").write_text(
+                "export const locations = {}\n", encoding="utf-8"
+            )
+            (wd / "backend" / "src" / "routes" / "health.ts").write_text(
+                "import { locations } from '../db/schema.js'\nexport function makeRouter() {}\nrouter.get('/health', () => {})\n",
+                encoding="utf-8",
+            )
+            rmap = repo_map.build_repo_map(wd, ("backend",))
+            self.assertIn("REPO_MAP (Symbols)", rmap)
+            self.assertIn("locations", rmap)
+            self.assertIn("GET /health", rmap)
+
+            for i in range(8):
+                gpu_context.record_gpu_memory(wd, sprint_summary=f"Sprint {i}", token_delta=(100, 50))
+            mem = gpu_context.load_gpu_memory(wd)
+            self.assertEqual(len(mem["completed_sprints"]), 6)
+            self.assertIn("Sprint 0", mem["condensed_history"])
+            self.assertEqual(mem["token_usage"]["calls"], 8)
+            self.assertEqual(mem["token_usage"]["prompt_tokens"], 800)
+
+        # Flexible edit: rejects ambiguous match, succeeds with trimmed whitespace tolerance
+        ambig = "const x = 1\nconst x = 1\n"
+        with self.assertRaises(ValueError) as ctx:
+            gpu_runners.apply_flexible_edit("a.ts", ambig, "const x = 1", "const x = 2")
+        self.assertIn("ambigu", str(ctx.exception))
+
+        spaced = "function ok() {\n  return 1  \n}\n"
+        patched = gpu_runners.apply_flexible_edit("a.ts", spaced, "function ok() {\n  return 1\n}", "function ok() {\n  return 2\n}")
+        self.assertIn("return 2", patched)
+
+        # PolicyGuard: blocks secret, sync fetch in backend/src/routes/, and | head in .sh
+        self.assertFalse(gpu_runners.check_policy_guard("backend/a.ts", 'const s = "ghp_1234567890123456789012345"')[0])
+        self.assertFalse(gpu_runners.check_policy_guard("backend/src/routes/foo.ts", "await fetch('https://x.test')")[0])
+        self.assertFalse(gpu_runners.check_policy_guard("scripts/a.sh", "ls | head -n 5")[0])
+        self.assertTrue(gpu_runners.check_policy_guard("harvester/src/http.ts", "await fetch('https://x.test')")[0])
+
+        # StuckDetector: detects same error repeated even with non-empty changed_files
+        det = gpu_runners.StuckDetector(limit=3)
+        with tempfile.TemporaryDirectory() as tmp2:
+            w2 = Path(tmp2)
+            (w2 / "a.ts").write_text("v1", encoding="utf-8")
+            self.assertFalse(det.observe(w2, ["a.ts"], False, "TypeError at 10ms")[0])
+            (w2 / "a.ts").write_text("v2", encoding="utf-8")
+            stuck2, _, hint2 = det.observe(w2, ["a.ts"], False, "TypeError at 25ms")
+            self.assertFalse(stuck2)
+            self.assertIn("STUCK_WARNING", hint2)
+            (w2 / "a.ts").write_text("v3", encoding="utf-8")
+            stuck3, reason3, _ = det.observe(w2, ["a.ts"], False, "TypeError at 44ms")
+            self.assertTrue(stuck3)
+            self.assertIn("stalled_same_error", reason3)
+
+    def test_cross_os_common_helpers_and_portable_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_f = root / ".env"
+            env_f.write_text("A=1\nAUTH_SECRET=old\n", encoding="utf-8")
+            lock_f = root / "test.lock"
+            cmd = f"""
+source "{SCRIPTS_DIR / 'common.sh'}"
+update_env_var "AUTH_SECRET" "new_val" "{env_f}"
+update_env_var "NEW_VAR" "ok" "{env_f}"
+acquire_portable_lock "{lock_f}"
+os_name="$(detect_os_family)"
+release_portable_lock
+printf '%s' "$os_name"
+"""
+            proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            self.assertIn(proc.stdout.strip(), {"fedora", "debian", "macos", "windows", "linux-other", "unknown"})
+            txt = env_f.read_text(encoding="utf-8")
+            self.assertIn("AUTH_SECRET=new_val", txt)
+            self.assertIn("NEW_VAR=ok", txt)
 
 
 if __name__ == "__main__":

@@ -28,8 +28,7 @@ STARTED_COMPOSE=0
 cleanup_localhost() {
   if [ "$STOP_LOCALHOST_AFTER_QA" = "true" ] && [ -n "$STARTED_BG_PID" ]; then
     log "Arret du serveur localhost temporaire (PID $STARTED_BG_PID)"
-    pkill -P "$STARTED_BG_PID" 2>/dev/null || true
-    kill "$STARTED_BG_PID" 2>/dev/null || true
+    kill_process_tree "$STARTED_BG_PID"
     rm -f "$PID_FILE"
   fi
   if [ "$STOP_LOCALHOST_AFTER_QA" = "true" ] && [ "$STARTED_COMPOSE" -eq 1 ]; then

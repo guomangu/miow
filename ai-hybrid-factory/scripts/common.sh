@@ -104,12 +104,122 @@ get_env_or_default() {
 
 update_env_var() {
   local key="$1" val="$2" file="$3"
-  if grep -q "^${key}=" "$file" 2>/dev/null; then
-    sed -i "s|^${key}=.*|${key}=${val}|" "$file"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$file" "$key" "$val" <<'PY'
+import re, sys
+from pathlib import Path
+p, key, val = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+out, found = [], False
+for line in lines:
+    if re.match(rf"^\s*{re.escape(key)}\s*=", line):
+        out.append(f"{key}={val}")
+        found = True
+    else:
+        out.append(line)
+if not found:
+    out.append(f"{key}={val}")
+p.write_text("\n".join(out) + "\n", encoding="utf-8")
+PY
   else
-    echo "${key}=${val}" >> "$file"
+    local tmp="${file}.tmp.$$"
+    if [ -f "$file" ]; then
+      grep -v "^${key}=" "$file" > "$tmp" || true
+    else
+      : > "$tmp"
+    fi
+    printf '%s=%s\n' "$key" "$val" >> "$tmp"
+    mv "$tmp" "$file"
   fi
   export "${key}=${val}"
+  return 0
+}
+
+detect_os_family() {
+  case "$(uname -s 2>/dev/null || echo unknown)" in
+    Linux*)
+      if [ -r /etc/fedora-release ] || command -v dnf >/dev/null 2>&1; then
+        echo "fedora"
+      elif [ -r /etc/debian_version ] || command -v apt-get >/dev/null 2>&1; then
+        echo "debian"
+      else
+        echo "linux-other"
+      fi
+      ;;
+    Darwin*) echo "macos" ;;
+    MINGW*|MSYS*|CYGWIN*) echo "windows" ;;
+    *) echo "unknown" ;;
+  esac
+}
+
+ensure_symlink_or_copy() {
+  local target_rel="$1"
+  local link_path="$2"
+  local src_dir="$3"
+  if [ -L "$link_path" ]; then
+    return 0
+  fi
+  rm -rf "$link_path"
+  if ln -sfn "$target_rel" "$link_path" 2>/dev/null && [ -L "$link_path" ]; then
+    return 0
+  fi
+  mkdir -p "$link_path"
+  cp -R "$src_dir/." "$link_path/" 2>/dev/null || true
+  return 0
+}
+
+kill_process_tree() {
+  local pid="$1"
+  if [ -z "$pid" ]; then
+    return 0
+  fi
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -P "$pid" 2>/dev/null || true
+  elif [ "$(detect_os_family)" = "windows" ] && command -v taskkill >/dev/null 2>&1; then
+    taskkill //F //T //PID "$pid" >/dev/null 2>&1 || true
+    return 0
+  fi
+  kill "$pid" 2>/dev/null || true
+  return 0
+}
+
+PORTABLE_LOCK_DIR=""
+
+acquire_portable_lock() {
+  local lock_file="$1"
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$lock_file"
+    if ! flock -n 9; then
+      return 1
+    fi
+    return 0
+  fi
+  local lock_dir="${lock_file}.d"
+  if mkdir "$lock_dir" 2>/dev/null; then
+    printf '%s\n' "$$" > "$lock_dir/pid"
+    PORTABLE_LOCK_DIR="$lock_dir"
+    return 0
+  fi
+  if [ -f "$lock_dir/pid" ]; then
+    local old_pid
+    old_pid="$(tr -d '[:space:]' < "$lock_dir/pid" 2>/dev/null || true)"
+    if [ -n "$old_pid" ] && ! kill -0 "$old_pid" 2>/dev/null; then
+      rm -rf "$lock_dir"
+      if mkdir "$lock_dir" 2>/dev/null; then
+        printf '%s\n' "$$" > "$lock_dir/pid"
+        PORTABLE_LOCK_DIR="$lock_dir"
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+
+release_portable_lock() {
+  if [ -n "${PORTABLE_LOCK_DIR:-}" ] && [ -d "$PORTABLE_LOCK_DIR" ]; then
+    rm -rf "$PORTABLE_LOCK_DIR"
+    PORTABLE_LOCK_DIR=""
+  fi
   return 0
 }
 
