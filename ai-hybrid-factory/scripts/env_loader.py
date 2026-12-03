@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
+import sys
+import urllib.parse
 from pathlib import Path
 
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -50,3 +53,71 @@ def load_factory_env(factory_dir: Path, apply_to_environ: bool = False) -> dict[
         for key, val in merged.items():
             os.environ.setdefault(key, val)
     return merged
+
+
+def validate_factory_env(env: dict[str, str]) -> list[str]:
+    """Valide les types, bornes et valeurs critiques de configuration."""
+    errors: list[str] = []
+
+    task_mode = env.get("TASK_MODE", "code")
+    if task_mode not in {"code", "media"}:
+        errors.append(f"TASK_MODE invalide '{task_mode}' (attendu : code | media)")
+
+    int_bounds = [
+        ("CYCLE_DURATION_MIN", 1, 1440),
+        ("MAX_CYCLES", 0, 10000),
+        ("AUTONOMOUS_MAX_HOURS", 0, 8760),
+        ("MAX_LOOP_ITER", 1, 100),
+        ("OLLAMA_NUM_CTX", 512, 262144),
+        ("STAGNATION_LIMIT", 0, 100),
+        ("IMPROVEMENT_MIN_DNA_ALIGN", 1, 10),
+        ("APP_PORT", 1, 65535),
+    ]
+    for key, low, high in int_bounds:
+        raw = env.get(key)
+        if raw is None or raw == "":
+            continue
+        try:
+            val = int(raw)
+            if not (low <= val <= high):
+                errors.append(f"{key}={val} hors bornes [{low}, {high}]")
+        except ValueError:
+            errors.append(f"{key}='{raw}' doit etre un entier")
+
+    for key in ("MAX_PRICE_PER_HOUR", "MAX_BUDGET_USD"):
+        raw = env.get(key)
+        if raw is None or raw == "":
+            continue
+        try:
+            if float(raw) < 0:
+                errors.append(f"{key}={raw} doit etre >= 0")
+        except ValueError:
+            errors.append(f"{key}='{raw}' doit etre numerique")
+
+    url = env.get("LOCALHOST_URL", "")
+    if url:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            errors.append(f"LOCALHOST_URL invalide : '{url}'")
+
+    return errors
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Validation de configuration factory.conf + .env")
+    parser.add_argument("--workdir", default=".")
+    parser.add_argument("--validate", action="store_true")
+    args = parser.parse_args(argv)
+    env = load_factory_env(Path(args.workdir).resolve())
+    if args.validate:
+        errs = validate_factory_env(env)
+        if errs:
+            for e in errs:
+                print(f"[env-validate] ERREUR: {e}", file=sys.stderr)
+            return 1
+        print("[env-validate] Configuration OK")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -22,12 +22,19 @@ BROWSEROS_AUTO_CMD="${BROWSEROS_AUTO_CMD:-}"
 
 PID_FILE="$FACTORY_DIR/logs/localhost_server.pid"
 STARTED_BG_PID=""
+STARTED_COMPOSE=0
 
 cleanup_localhost() {
   if [ "$STOP_LOCALHOST_AFTER_QA" = "true" ] && [ -n "$STARTED_BG_PID" ]; then
     log "Arret du serveur localhost temporaire (PID $STARTED_BG_PID)"
+    pkill -P "$STARTED_BG_PID" 2>/dev/null || true
     kill "$STARTED_BG_PID" 2>/dev/null || true
     rm -f "$PID_FILE"
+  fi
+  if [ "$STOP_LOCALHOST_AFTER_QA" = "true" ] && [ "$STARTED_COMPOSE" -eq 1 ] && command -v podman-compose >/dev/null 2>&1; then
+    local env_flag=()
+    [ -f "$FACTORY_DIR/.env" ] && env_flag=(--env-file "$FACTORY_DIR/.env")
+    podman-compose "${env_flag[@]}" down >/dev/null 2>&1 || true
   fi
 }
 trap cleanup_localhost EXIT
@@ -85,8 +92,16 @@ start_localhost_stack() {
       env_flag=(--env-file "$FACTORY_DIR/.env.mock")
     fi
     log "Demarrage de la stack locale pour QA BrowserOS"
-    podman-compose "${env_flag[@]}" up -d --build || warn "podman-compose up a retourne une erreur"
+    if podman-compose "${env_flag[@]}" up -d --build; then
+      STARTED_COMPOSE=1
+    else
+      warn "podman-compose up a retourne une erreur"
+    fi
     return 0
+  fi
+
+  if [ -f "$FACTORY_DIR/src/package.json" ] && [ -z "$LOCALHOST_START_CMD" ]; then
+    warn "src/package.json detecte sans Dockerfile ni LOCALHOST_START_CMD : renseigner LOCALHOST_START_CMD dans .env"
   fi
 
   if [ -f "$FACTORY_DIR/src/index.html" ]; then
@@ -127,7 +142,9 @@ main() {
     --workdir "$FACTORY_DIR"; then
     if [ -n "$BROWSEROS_AUTO_CMD" ]; then
       log "Execution du hook BrowserOS automatise (BROWSEROS_AUTO_CMD)"
-      bash -c "$BROWSEROS_AUTO_CMD" || warn "BROWSEROS_AUTO_CMD a retourne une erreur"
+      BROWSEROS_MANIFEST="$FACTORY_DIR/logs/browseros_audit_manifest.json" \
+      BROWSEROS_PROBE_SCRIPT="$FACTORY_DIR/logs/browseros_run_ready.js" \
+        bash -c "$BROWSEROS_AUTO_CMD" || warn "BROWSEROS_AUTO_CMD a retourne une erreur"
     fi
     log "Sonde localhost OK. Manifeste BrowserOS pret : logs/browseros_audit_manifest.json"
     log "Rapport visuel mis a jour : docs/VISUAL_DEFECTS_REPORT.md"

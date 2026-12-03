@@ -51,6 +51,14 @@ load_factory_config() {
   parse_kv_file "$env_file"
 }
 
+validate_factory_config() {
+  local factory_dir="$1"
+  local loader="$factory_dir/scripts/env_loader.py"
+  if command -v python3 >/dev/null 2>&1 && [ -f "$loader" ]; then
+    python3 "$loader" --workdir "$factory_dir" --validate >/dev/null || die "Configuration .env/factory.conf invalide"
+  fi
+}
+
 current_cycle() {
   local cycle_file="${1:-$FACTORY_DIR/.CYCLE_COUNT}"
   if [ -f "$cycle_file" ]; then

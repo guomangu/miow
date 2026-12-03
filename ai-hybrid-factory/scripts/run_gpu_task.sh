@@ -39,6 +39,9 @@ ensure_gpu_tools() {
   if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import pytest' >/dev/null 2>&1; then
     python3 -m pip install -q pytest >/dev/null 2>&1 || true
   fi
+  if [ -f docker-compose.yml ] && [ -f src/Dockerfile ] && ! command -v podman-compose >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    python3 -m pip install -q podman-compose >/dev/null 2>&1 || true
+  fi
 }
 
 setup_podman_rootless() {
@@ -78,7 +81,13 @@ start_llm() {
       ollama serve >/workspace/logs/ollama.log 2>&1 &
     fi
     if wait_ollama_ready; then
-      if ollama list 2>/dev/null | grep -qF "${MODEL_NAME%%:*}"; then
+      local expected_tag="$MODEL_NAME"
+      case "$expected_tag" in
+        *:*) ;;
+        *) expected_tag="${expected_tag}:latest" ;;
+      esac
+      log "Espace disque disponible : $(df -h "$WORKDIR" | awk 'NR==2 {print $4 " libres sur " $2}')"
+      if ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -Fxq "$expected_tag"; then
         log "Modele $MODEL_NAME deja en cache"
       elif ollama pull "$MODEL_NAME" >>/workspace/logs/ollama.log 2>&1; then
         log "Modele $MODEL_NAME pret (RTX 3090)"

@@ -307,6 +307,45 @@ def audit_route(base_url: str, route: str, max_assets: int = 20) -> RouteAudit:
     return audit
 
 
+def render_browseros_probe_script(
+    template_path: Path,
+    base_url: str,
+    routes: list[str],
+    viewports: list[str],
+) -> str:
+    """Genere une version prete a executer de browseros_visual_probe.js selon .env."""
+    if not template_path.exists():
+        return ""
+    text = template_path.read_text(encoding="utf-8")
+    vp_objs = []
+    for raw in viewports:
+        if "x" in raw.lower():
+            w_s, h_s = raw.lower().split("x", 1)
+            if w_s.isdigit() and h_s.isdigit():
+                w, h = int(w_s), int(h_s)
+                vp_objs.append(
+                    {
+                        "label": "mobile" if w <= 600 else "desktop",
+                        "width": w,
+                        "height": h,
+                        "mobile": w <= 600,
+                    }
+                )
+    if not vp_objs:
+        vp_objs = [{"label": "desktop", "width": 1440, "height": 900, "mobile": False}]
+
+    text = re.sub(r'const BASE_URL = ".*?";', f"const BASE_URL = {json.dumps(base_url)};", text, count=1)
+    text = re.sub(r"const ROUTES = \[.*?\];", f"const ROUTES = {json.dumps(routes)};", text, count=1)
+    text = re.sub(
+        r"const VIEWPORTS = \[.*?\];",
+        f"const VIEWPORTS = {json.dumps(vp_objs)};",
+        text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    return text
+
+
 def build_browseros_manifest(
     base_url: str,
     routes: Iterable[str],
@@ -470,10 +509,15 @@ def main(argv: list[str] | None = None) -> int:
         routes=routes,
         viewports=viewports,
         session_name=session_name,
-        probe_script="scripts/browseros_visual_probe.js",
+        probe_script="logs/browseros_run_ready.js",
     )
     manifest_out = logs_dir / "browseros_audit_manifest.json"
     manifest_out.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    probe_template = workdir / "scripts" / "browseros_visual_probe.js"
+    rendered_probe = render_browseros_probe_script(probe_template, target_url, routes, viewports)
+    if rendered_probe:
+        (logs_dir / "browseros_run_ready.js").write_text(rendered_probe, encoding="utf-8")
 
     update_visual_report(docs_dir / "VISUAL_DEFECTS_REPORT.md", summary)
 

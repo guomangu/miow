@@ -8,6 +8,8 @@ import json
 import os
 import sys
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
@@ -131,6 +133,125 @@ def load_visual_defect_candidates(qa_json_path: Path) -> list[CandidateImproveme
                     category="visual-qa",
                 )
             )
+    return items
+
+
+def audit_internal_codebase(workdir: Path) -> list[CandidateImprovement]:
+    """Phase 1 : Audit interne automatique de src/ et tests/unit/."""
+    items: list[CandidateImprovement] = []
+    src_dir = workdir / "src"
+    unit_dir = workdir / "tests" / "unit"
+    if not src_dir.exists():
+        return items
+
+    existing_tests_text = ""
+    if unit_dir.exists():
+        existing_tests_text = "\n".join(
+            p.name + p.read_text(encoding="utf-8", errors="ignore")[:2000]
+            for p in unit_dir.rglob("*.py")
+            if p.is_file()
+        )
+
+    for src_file in sorted(src_dir.rglob("*.py")):
+        if src_file.name == "__init__.py":
+            continue
+        stem = src_file.stem
+        lines = src_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+        if stem not in existing_tests_text:
+            items.append(
+                CandidateImprovement(
+                    title=f"[Audit Interne] Ajouter tests unitaires pour src/{src_file.name}",
+                    source="Audit Interne (Phase 1)",
+                    how_better=f"Couvrir {src_file.name} par un fichier tests/unit/test_{stem}.py",
+                    impact=8,
+                    dna_alignment=9,
+                    effort=2,
+                    source_license="INTERNAL",
+                    category="quality",
+                )
+            )
+        if len(lines) > 300:
+            items.append(
+                CandidateImprovement(
+                    title=f"[Audit Interne] Decouper src/{src_file.name} ({len(lines)} lignes)",
+                    source="Audit Interne (Phase 1)",
+                    how_better="Extraire des helpers single-purpose pour rester leger et lisible",
+                    impact=6,
+                    dna_alignment=8,
+                    effort=4,
+                    source_license="INTERNAL",
+                    category="architecture",
+                )
+            )
+    return items
+
+
+def _detect_local_license(repo_dir: Path) -> str:
+    for name in ("LICENSE", "LICENSE.md", "LICENSE.txt"):
+        lic = repo_dir / name
+        if lic.exists():
+            head = lic.read_text(encoding="utf-8", errors="ignore")[:1000].upper()
+            if "AGPL" in head:
+                return "AGPL-3.0"
+            if "GNU GENERAL PUBLIC LICENSE" in head or "GPL" in head:
+                return "GPL-3.0"
+            if "APACHE" in head:
+                return "Apache-2.0"
+            if "MIT" in head:
+                return "MIT"
+            if "BSD" in head:
+                return "BSD-3-Clause"
+    return "UNKNOWN"
+
+
+def harvest_competitors(repos_raw: str) -> list[CandidateImprovement]:
+    """Phase 2 : Extraction concurrentielle legere depuis COMPETITOR_REPOS (chemins locaux ou GitHub)."""
+    items: list[CandidateImprovement] = []
+    entries = [r.strip() for r in repos_raw.replace(",", " ").split() if r.strip()]
+    for entry in entries[:10]:
+        local_path = Path(entry)
+        if local_path.exists() and local_path.is_dir():
+            lic = _detect_local_license(local_path)
+            has_ci = (local_path / ".github" / "workflows").exists()
+            has_tests = (local_path / "tests").exists()
+            if has_tests or has_ci:
+                items.append(
+                    CandidateImprovement(
+                        title=f"[Harvest {local_path.name}] Adopter bonnes pratiques CI/Tests",
+                        source=str(local_path),
+                        how_better="Reecrire de zero des checks equivalents sans dependance superflue",
+                        impact=7,
+                        dna_alignment=8,
+                        effort=3,
+                        source_license=lic,
+                        category="competitive-harvest",
+                    )
+                )
+        elif "github.com/" in entry:
+            slug = entry.rstrip("/").split("github.com/", 1)[-1]
+            parts = slug.split("/")
+            if len(parts) >= 2:
+                api_url = f"https://api.github.com/repos/{parts[0]}/{parts[1]}"
+                try:
+                    req = urllib.request.Request(api_url, headers={"Accept": "application/vnd.github+json"})
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        meta = json.loads(resp.read().decode("utf-8"))
+                    lic = (meta.get("license") or {}).get("spdx_id") or "UNKNOWN"
+                    desc = meta.get("description") or "patterns architecture et DX"
+                    items.append(
+                        CandidateImprovement(
+                            title=f"[Harvest {parts[1]}] Evaluer patterns DX/Robustesse",
+                            source=entry,
+                            how_better=f"Transmuter de zero les bonnes idees ({desc[:80]}) dans notre stack",
+                            impact=6,
+                            dna_alignment=7,
+                            effort=4,
+                            source_license=lic,
+                            category="competitive-harvest",
+                        )
+                    )
+                except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+                    continue
     return items
 
 
@@ -307,7 +428,12 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             localhost_status = "Rapport QA illisible"
 
-    candidates = load_visual_defect_candidates(qa_json) + load_json_candidates(candidates_json)
+    candidates = (
+        load_visual_defect_candidates(qa_json)
+        + audit_internal_codebase(workdir)
+        + harvest_competitors(env.get("COMPETITOR_REPOS", ""))
+        + load_json_candidates(candidates_json)
+    )
     accepted, rejected = prioritize_candidates(
         candidates,
         min_dna_align=min_dna_align,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Concepteur documentaire hote (Antigravity + modele Neo) pour piloter la 3090."""
+"""Concepteur documentaire hote (Antigravity + Gemini Neon en High) pour piloter la 3090."""
 
 from __future__ import annotations
 
@@ -20,6 +20,16 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from env_loader import load_factory_env  # noqa: E402
 
+GEMINI_DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta"
+
+SYSTEM_PROMPT = (
+    "Tu es l'architecte Antigravity utilisant le modele Gemini Neon en raisonnement High. "
+    "Concois des plans de developpement et de corrections clairs, atomiques et testables dans NEXT_SPRINT.md "
+    "pour qu'un agent rapide sur RTX 3090 les implemente de maniere fiable. "
+    "Reponds UNIQUEMENT en JSON valide : "
+    '{"next_sprint_md": "...", "architecture_note": "...", "done": false, "done_reason": "..."}.'
+)
+
 
 def _read_bounded(path: Path, limit: int = 8000) -> str:
     if not path.exists():
@@ -28,18 +38,8 @@ def _read_bounded(path: Path, limit: int = 8000) -> str:
 
 
 def _git_recent_diff(workdir: Path) -> str:
-    proc = subprocess.run(
-        ["git", "status", "--short"],
-        cwd=workdir,
-        capture_output=True,
-        text=True,
-    )
-    diff = subprocess.run(
-        ["git", "diff", "--stat"],
-        cwd=workdir,
-        capture_output=True,
-        text=True,
-    )
+    proc = subprocess.run(["git", "status", "--short"], cwd=workdir, capture_output=True, text=True)
+    diff = subprocess.run(["git", "diff", "--stat"], cwd=workdir, capture_output=True, text=True)
     return (proc.stdout + "\n" + diff.stdout).strip()[:3000]
 
 
@@ -55,44 +55,83 @@ def _extract_json(raw: str) -> dict:
     return json.loads(cleaned)
 
 
-def call_neo_api(
-    env: dict[str, str],
-    prompt_context: str,
-) -> dict | None:
-    """Interroge l'endpoint Neo configure dans .env (jamais envoye au GPU)."""
-    api_url = env.get("NEO_API_URL", "").strip().rstrip("/")
-    api_key = env.get("NEO_API_KEY", "").strip()
-    neo_model = env.get("NEO_MODEL", "neo").strip() or "neo"
-    timeout_sec = int(env.get("NEO_TIMEOUT_SEC", "120"))
+def _has_real_files(directory: Path) -> bool:
+    if not directory.exists():
+        return False
+    return any(p.is_file() and p.name != ".gitkeep" for p in directory.rglob("*"))
 
-    if not api_url or not api_key or api_key.startswith("mock-"):
+
+def _resolve_api_style(api_url: str, style_cfg: str) -> str:
+    style = style_cfg.strip().lower()
+    if style in {"gemini", "openai"}:
+        return style
+    if not api_url or "generativelanguage.googleapis.com" in api_url or ":generateContent" in api_url:
+        return "gemini"
+    return "openai"
+
+
+def _call_gemini_native(api_url: str, api_key: str, model: str, effort: str, prompt_context: str, timeout_sec: int) -> dict | None:
+    base = (api_url or GEMINI_DEFAULT_BASE).rstrip("/")
+    endpoint = base if base.endswith(":generateContent") else f"{base}/models/{model}:generateContent"
+
+    gen_cfg: dict = {
+        "temperature": 0.2,
+        "responseMimeType": "application/json",
+    }
+    if effort:
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": effort.upper()}
+
+    def _send(cfg: dict) -> dict:
+        payload = {
+            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt_context}]}],
+            "generationConfig": cfg,
+        }
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        try:
+            data = _send(gen_cfg)
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            exc.close()
+            if code == 400 and "thinkingConfig" in gen_cfg:
+                fallback_cfg = {k: v for k, v in gen_cfg.items() if k != "thinkingConfig"}
+                data = _send(fallback_cfg)
+            else:
+                raise
+        parts = data["candidates"][0]["content"]["parts"]
+        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and "text" in p)
+        return _extract_json(text)
+    except (urllib.error.URLError, TimeoutError, KeyError, IndexError, json.JSONDecodeError, OSError) as exc:
+        print(f"[neo-planner] API Gemini Neon indisponible ({exc}), bascule en mode deterministe", file=sys.stderr)
         return None
 
+
+def _call_openai_compat(api_url: str, api_key: str, model: str, effort: str, prompt_context: str, timeout_sec: int) -> dict | None:
     endpoint = api_url if api_url.endswith("/chat/completions") else f"{api_url}/chat/completions"
-    payload = {
-        "model": neo_model,
+    payload: dict = {
+        "model": model,
         "temperature": 0.2,
         "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Tu es l'architecte Antigravity utilisant le modele Neo. "
-                    "Concois des specifications claires, atomiques et testables dans NEXT_SPRINT.md "
-                    "pour qu'un agent rapide sur RTX 3090 les implemente en toute fiabilite. "
-                    "Reponds UNIQUEMENT en JSON valide : "
-                    '{"next_sprint_md": "...", "architecture_note": "...", "done": false, "done_reason": "..."}.'
-                ),
-            },
+            {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": prompt_context},
         ],
     }
+    if effort:
+        payload["reasoning_effort"] = effort.lower()
+
     req = urllib.request.Request(
         endpoint,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
         method="POST",
     )
     try:
@@ -103,6 +142,25 @@ def call_neo_api(
     except (urllib.error.URLError, TimeoutError, KeyError, IndexError, json.JSONDecodeError, OSError) as exc:
         print(f"[neo-planner] API Neo indisponible ({exc}), bascule en mode deterministe", file=sys.stderr)
         return None
+
+
+def call_neo_api(env: dict[str, str], prompt_context: str) -> tuple[dict | None, str]:
+    """Interroge Gemini Neon (High) ou endpoint compatible configure dans .env."""
+    api_url = env.get("NEO_API_URL", "").strip().rstrip("/")
+    api_key = env.get("NEO_API_KEY", "").strip()
+    neo_model = env.get("NEO_MODEL", "gemini-neon").strip() or "gemini-neon"
+    effort = env.get("NEO_REASONING_EFFORT", "high").strip() or "high"
+    timeout_sec = int(env.get("NEO_TIMEOUT_SEC", "120"))
+
+    if not api_key or api_key.startswith("mock-"):
+        return None, ""
+
+    style = _resolve_api_style(api_url, env.get("NEO_API_STYLE", "auto"))
+    if style == "gemini":
+        return _call_gemini_native(api_url, api_key, neo_model, effort, prompt_context, timeout_sec), "gemini-neon-api"
+    if not api_url:
+        return None, ""
+    return _call_openai_compat(api_url, api_key, neo_model, effort, prompt_context, timeout_sec), "neo-openai-api"
 
 
 def call_neo_cli(env: dict[str, str], context_file: Path) -> dict | None:
@@ -132,6 +190,9 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
     qa_json_path = workdir / "logs" / "localhost_qa.json"
     audit_path = workdir / "docs" / "IMPROVEMENT_AUDIT.md"
 
+    has_src = _has_real_files(workdir / "src")
+    has_tests = _has_real_files(workdir / "tests" / "unit")
+
     defects: list[str] = []
     if qa_json_path.exists():
         try:
@@ -151,6 +212,10 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
                 break
 
     objectives: list[str] = []
+    if not has_src:
+        objectives.append("Initialiser l'application cible dans `src/` selon l'architecture du projet.")
+    if not has_tests:
+        objectives.append("Creer les premiers tests unitaires dans `tests/unit/test_*.py`.")
     if integration_failed:
         objectives.append("Corriger en priorite les erreurs d'integration signalees dans `docs/CYCLE_REPORT.md`.")
     if defects:
@@ -162,10 +227,12 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
     if not objectives:
         objectives.append("Maintenir et etendre les fonctionnalites dans `src/` et les tests dans `tests/unit/`.")
 
+    neo_model = env.get("NEO_MODEL", "gemini-neon")
+    effort = env.get("NEO_REASONING_EFFORT", "high")
     sprint_lines = [
-        "# Prochain sprint (concu par Antigravity / Neo)",
+        "# Prochain sprint (concu par Antigravity / Gemini Neon)",
         "",
-        f"- **Modele concepteur :** `{env.get('NEO_MODEL', 'neo')}` (synthese deterministe)",
+        f"- **Modele concepteur :** `{neo_model}` (raisonnement `{effort}`, synthese deterministe)",
         f"- **Modele executeur GPU :** `{env.get('MODEL_NAME', 'qwen2.5-coder:14b')}`",
         f"- **Genere le :** {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}",
         "",
@@ -183,24 +250,32 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
         ]
     )
 
-    done = (not integration_failed) and (not defects) and (not top_action or "Priorite #1" not in top_action)
+    ready_to_finish = (
+        has_src
+        and has_tests
+        and (not integration_failed)
+        and (not defects)
+        and (not top_action or "Priorite #1" not in top_action)
+    )
     return {
         "next_sprint_md": "\n".join(sprint_lines) + "\n",
         "architecture_note": "",
-        "done": done and env.get("AUTO_MARK_DONE", "false").lower() == "true",
-        "done_reason": "Integration OK et aucun defaut ouvert" if done else "",
+        "done": ready_to_finish and env.get("AUTO_MARK_DONE", "false").lower() == "true",
+        "done_reason": "Code + tests presents, integration OK et aucun defaut ouvert" if ready_to_finish else "",
         "mode": "deterministic-fallback",
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Concepteur documentaire Neo (hote)")
+    parser = argparse.ArgumentParser(description="Concepteur documentaire Gemini Neon High (hote)")
     parser.add_argument("--workdir", default=os.environ.get("FACTORY_DIR", "."))
     args = parser.parse_args(argv)
 
     workdir = Path(args.workdir).resolve()
     env = load_factory_env(workdir)
     planner_mode = env.get("HOST_PLANNER_MODE", "auto").lower()
+    neo_model = env.get("NEO_MODEL", "gemini-neon")
+    effort = env.get("NEO_REASONING_EFFORT", "high")
 
     context_blob = "\n\n".join(
         [
@@ -218,14 +293,21 @@ def main(argv: list[str] | None = None) -> int:
 
     plan: dict | None = None
     used_mode = "deterministic-fallback"
+    fallback_reason = ""
     if planner_mode != "deterministic":
         plan = call_neo_cli(env, ctx_file)
-        if plan:
+        if plan and str(plan.get("next_sprint_md", "")).strip():
             used_mode = "neo-cli"
         else:
-            plan = call_neo_api(env, context_blob)
-            if plan:
-                used_mode = "neo-api"
+            if env.get("NEO_CLI_CMD", "").strip():
+                fallback_reason = "neo-cli sans sortie JSON valide"
+            plan, api_mode = call_neo_api(env, context_blob)
+            if plan and str(plan.get("next_sprint_md", "")).strip():
+                used_mode = api_mode
+                fallback_reason = ""
+            elif env.get("NEO_API_KEY", "").strip() and not env.get("NEO_API_KEY", "").startswith("mock-"):
+                fallback_reason = "API Gemini Neon indisponible ou reponse vide"
+                plan = None
 
     if plan is None:
         plan = build_deterministic_plan(workdir, env)
@@ -240,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         arch_path = workdir / "docs" / "ARCHITECTURE.md"
         existing = arch_path.read_text(encoding="utf-8") if arch_path.exists() else "# Architecture vivante\n"
         arch_path.write_text(
-            existing.rstrip() + f"\n\n### Mise a jour Neo ({time.strftime('%Y-%m-%d %H:%M')})\n{arch_note}\n",
+            existing.rstrip() + f"\n\n### Mise a jour Gemini Neon ({time.strftime('%Y-%m-%d %H:%M')})\n{arch_note}\n",
             encoding="utf-8",
         )
 
@@ -249,7 +331,23 @@ def main(argv: list[str] | None = None) -> int:
         (workdir / ".DONE").write_text(reason + "\n", encoding="utf-8")
         print(f"[neo-planner] Marqueur .DONE cree : {reason}")
 
-    print(f"[neo-planner] Sprint mis a jour (mode={used_mode}, modele={env.get('NEO_MODEL', 'neo')})")
+    (logs_dir / "neo_planner_last_run.json").write_text(
+        json.dumps(
+            {
+                "model": neo_model,
+                "reasoning_effort": effort,
+                "mode": used_mode,
+                "fallback_reason": fallback_reason,
+                "done": bool(plan.get("done", False)),
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    print(f"[neo-planner] Plan concu (mode={used_mode}, modele={neo_model}, effort={effort})")
     return 0
 
 

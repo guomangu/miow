@@ -80,35 +80,48 @@ def run_unit_tests() -> tuple[bool, str]:
 
 
 def collect_context_snapshot(max_chars: int = CONTEXT_MAX_CHARS) -> str:
-    """Rassemble un contexte compact (docs sprint, fixtures, src, tests) borne en taille."""
-    chunks: list[str] = []
-    used = 0
-
+    """Rassemble un contexte borne avec inventaire complet et avertissement si troncature."""
     priority_files = [
         WORKDIR / "docs" / "NEXT_SPRINT.md",
         WORKDIR / "docs" / "VISUAL_DEFECTS_REPORT.md",
         WORKDIR / "fixtures" / "sample_api_response.json",
     ]
-    for sub in ("src", "tests/unit"):
+    repo_files: list[Path] = []
+    for sub in ("tests/unit", "src"):
         base = WORKDIR / sub
         if base.exists():
             for p in sorted(base.rglob("*")):
                 if p.is_file() and not any(part in IGNORE_DIRS for part in p.parts) and p.name != ".gitkeep":
-                    priority_files.append(p)
+                    repo_files.append(p)
 
-    for path in priority_files:
+    all_candidates = priority_files + repo_files
+    inventory = [str(p.relative_to(WORKDIR)) for p in repo_files]
+    header = "=== REPO_FILES ===\n" + ("\n".join(inventory) if inventory else "(vide)") + "\n"
+    chunks: list[str] = [header]
+    used = len(header)
+    skipped: list[str] = []
+
+    for path in all_candidates:
         if not path.exists() or not path.is_file():
             continue
         try:
             text = path.read_text(encoding="utf-8")
         except Exception:
             continue
-        rel = path.relative_to(WORKDIR)
-        block = f"=== FILE: {rel} ===\n{text[:8000]}\n"
+        rel = str(path.relative_to(WORKDIR))
+        excerpt = text[:8000]
+        if len(text) > 8000:
+            excerpt += f"\n# ... [TRONQUE: {len(text)} chars au total ; utiliser 'edits' cible]"
+        block = f"=== FILE: {rel} ===\n{excerpt}\n"
         if used + len(block) > max_chars:
-            break
+            skipped.append(rel)
+            continue
         chunks.append(block)
         used += len(block)
+
+    if skipped:
+        log(f"Contexte borne a {max_chars} chars : fichiers omis ({len(skipped)}) : {', '.join(skipped[:8])}")
+        chunks.append(f"=== OMITTED_FOR_BUDGET ===\n{', '.join(skipped)}\n")
     return "\n".join(chunks)
 
 
@@ -121,7 +134,10 @@ def _extract_json_payload(raw_text: str) -> dict:
     end = cleaned.rfind("}")
     if start != -1 and end != -1 and end > start:
         cleaned = cleaned[start : end + 1]
-    return json.loads(cleaned)
+    parsed = json.loads(cleaned)
+    if not isinstance(parsed, dict):
+        raise ValueError("La reponse JSON doit etre un objet")
+    return parsed
 
 
 def call_ollama_coder(
@@ -133,15 +149,17 @@ def call_ollama_coder(
     """Interroge Ollama /api/chat et renvoie un plan d'edition JSON structure."""
     system_prompt = (
         "Tu es un ingenieur logiciel senior sur GPU RTX 3090. "
-        "Implemente strictement les objectifs de docs/NEXT_SPRINT.md et corrige les erreurs de tests. "
+        "Implemente strictement les objectifs de docs/NEXT_SPRINT.md, ajoute des tests unitaires dans tests/unit/test_*.py si besoin, "
+        "et corrige les erreurs de tests. "
         "Reponds UNIQUEMENT en JSON valide de la forme: "
-        '{"summary": "...", "done": false, "files": [{"path": "src/...", "content": "..."}], "delete": []}. '
-        "N'ecris que dans src/ ou de nouveaux fichiers tests/unit/test_*.py. "
-        "Ne modifie ni ne supprime jamais les tests unitaires preexistants ni .env."
+        '{"summary": "...", "done": false, "edits": [{"path": "src/...", "search": "...", "replace": "..."}], '
+        '"files": [{"path": "src/...", "content": "..."}], "delete": []}. '
+        "Prefere 'edits' (remplacement exact) pour modifier un fichier existant long sans rien supprimer par accident. "
+        "Ne mets done=true que lorsque l'implementation et les tests unitaires couvrent tout le sprint."
     )
     user_prompt = (
         f"Iteration {iteration}/{MAX_LOOP_ITER}.\n"
-        f"Tests preexistants proteges : {sorted(allow_edit_existing_tests)}\n\n"
+        f"Tests preexistants proteges (interdits en modification/suppression) : {sorted(allow_edit_existing_tests)}\n\n"
         f"Derniere sortie de tests / erreurs :\n{last_error[-3500:]}\n\n"
         f"Contexte du depot :\n{context_text}"
     )
@@ -205,22 +223,53 @@ def _validate_syntax(path: Path) -> tuple[bool, str]:
 
 
 def apply_plan_with_rollback(plan: dict, existing_tests: set[str]) -> tuple[bool, list[str], str]:
-    """Applique les modifications atomiquement avec pre-validation syntaxique et rollback."""
+    """Applique edits/files atomiquement avec garde anti-troncature, syntaxe et rollback."""
     backups: dict[Path, str | None] = {}
     changed_files: list[str] = []
     rejected_msgs: list[str] = []
 
     try:
-        for entry in plan.get("files", []):
-            rel = str(entry.get("path", "")).strip()
-            content = str(entry.get("content", ""))
+        for patch in plan.get("edits", []):
+            rel = str(patch.get("path", "")).strip()
+            search = str(patch.get("search", ""))
+            replace = str(patch.get("replace", ""))
             ok, reason = _is_safe_target(rel, existing_tests)
             if not ok:
                 rejected_msgs.append(reason)
                 continue
             target = (WORKDIR / rel).resolve()
-            if target not in backups:
-                backups[target] = target.read_text(encoding="utf-8") if target.exists() else None
+            if not target.exists():
+                raise FileNotFoundError(f"Cible introuvable pour edit : {rel}")
+            current = target.read_text(encoding="utf-8")
+            if not search or search not in current:
+                raise ValueError(f"Bloc 'search' introuvable dans {rel}")
+            backups.setdefault(target, current)
+            target.write_text(current.replace(search, replace, 1), encoding="utf-8")
+            syn_ok, syn_err = _validate_syntax(target)
+            if not syn_ok:
+                raise SyntaxError(f"Erreur syntaxe dans {rel}: {syn_err}")
+            changed_files.append(rel)
+
+        for entry in plan.get("files", []):
+            rel = str(entry.get("path", "")).strip()
+            content = str(entry.get("content", ""))
+            allow_shrink = bool(entry.get("allow_shrink", False))
+            ok, reason = _is_safe_target(rel, existing_tests)
+            if not ok:
+                rejected_msgs.append(reason)
+                continue
+            target = (WORKDIR / rel).resolve()
+            old_text = target.read_text(encoding="utf-8") if target.exists() else None
+            if (
+                old_text is not None
+                and not allow_shrink
+                and len(old_text.splitlines()) > 20
+                and len(content) < int(len(old_text) * 0.45)
+            ):
+                raise ValueError(
+                    f"Reecriture suspecte ({rel} reduit de {len(old_text)} a {len(content)} chars) : utiliser 'edits' ou allow_shrink=true"
+                )
+            backups.setdefault(target, old_text)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
             if rel.endswith((".py", ".sh")):
@@ -285,8 +334,9 @@ def main() -> int:
     )
 
     log(f"Demarrage boucle GPU ({MODEL_NAME}, ctx={OLLAMA_NUM_CTX}, max_iter={MAX_LOOP_ITER})")
-    last_error = "Premier passage : verifier NEXT_SPRINT.md et les tests."
+    last_error = "Premier passage : implementer docs/NEXT_SPRINT.md et verifier les tests."
     all_changed: list[str] = []
+    noop_fail_streak = 0
 
     for iteration in range(1, MAX_LOOP_ITER + 1):
         if time.monotonic() >= soft_deadline:
@@ -296,10 +346,6 @@ def main() -> int:
 
         ok, output = run_unit_tests()
         log(f"Iteration {iteration}/{MAX_LOOP_ITER} : tests={'OK' if ok else 'ECHEC'}")
-
-        if ok and iteration > 1:
-            _write_summary("success", iteration, all_changed, "Tests unitaires valides apres modifications")
-            return 0
 
         if ok and not (WORKDIR / "docs" / "NEXT_SPRINT.md").exists():
             _write_summary("success", iteration, all_changed, "Tests initiaux OK")
@@ -324,16 +370,19 @@ def main() -> int:
             log(note)
             continue
 
-        if plan.get("done") and not changed and ok:
-            log("Agent LLM signale le sprint termine et tests OK")
-            _write_summary("success", iteration, all_changed, plan.get("summary", ""))
-            return 0
-
         post_ok, post_output = run_unit_tests()
-        if post_ok and plan.get("done"):
-            log("Tests unitaires valides apres edition LLM")
+        if post_ok and (plan.get("done") or (not changed and all_changed)):
+            log("Tests unitaires valides et sprint confirme termine par l'agent GPU")
             _write_summary("success", iteration, all_changed, plan.get("summary", ""))
             return 0
+        if not changed and not post_ok:
+            noop_fail_streak += 1
+            if noop_fail_streak >= 3:
+                log("Arret anticipe : 3 iterations consecutives sans modification ni progression")
+                _write_summary("stalled_noop", iteration, all_changed, post_output[-500:])
+                return 1
+        else:
+            noop_fail_streak = 0
         last_error = (note + "\n" + post_output).strip()
 
     log("Nombre max d'iterations atteint")

@@ -2,7 +2,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FACTORY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+if [ "${SUPERVISOR_LIBRARY_ONLY:-0}" != "1" ] || [ -z "${FACTORY_DIR:-}" ]; then
+  FACTORY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+fi
 cd "$FACTORY_DIR"
 
 LOG_PREFIX="supervisor"
@@ -96,6 +98,7 @@ PY
 }
 
 check_guards() {
+  validate_factory_config "$FACTORY_DIR"
   if [ -f "$DONE_FILE" ]; then
     notify_webhook "ai-hybrid-factory TERMINE" "Marqueur .DONE present"
     die "Fichier .DONE present : orchestration arretee"
@@ -113,6 +116,11 @@ check_guards() {
     die "STAGNATION_LIMIT=${STAGNATION_LIMIT:-3} atteint : intervention requise"
   fi
   check_budget_guard
+  if [ -n "${VAST_API_KEY:-}" ] && [[ "${VAST_API_KEY}" != mock-* ]]; then
+    vastai set api-key "$VAST_API_KEY" >/dev/null 2>&1 || true
+  elif [ ! -f "$HOME/.vast_api_key" ] && [ ! -f "$HOME/.config/vastai/vast_api_key" ]; then
+    die "Cle Vast.ai manquante : renseigner VAST_API_KEY dans .env ou configurer vastai set api-key"
+  fi
   command -v vastai >/dev/null 2>&1 || die "vastai CLI introuvable (pip install vastai)"
   command -v rsync >/dev/null 2>&1 || die "rsync introuvable"
   command -v ssh >/dev/null 2>&1 || die "ssh introuvable"
@@ -151,12 +159,25 @@ PY
 
 create_instance() {
   log "Creation de l'instance (image $VAST_IMAGE)"
-  vastai create instance "$OFFER_ID" \
+  local create_raw
+  create_raw="$(vastai create instance "$OFFER_ID" \
     --image "$VAST_IMAGE" \
     --disk "$VAST_DISK_GB" \
     --ssh \
-    --env "TASK_MODE=$TASK_MODE" >/dev/null 2>&1 || true
-  INSTANCE_ID="$(vastai show instances --raw 2>/dev/null | python3 -c '
+    --raw \
+    --env "TASK_MODE=$TASK_MODE" 2>/dev/null || true)"
+  INSTANCE_ID="$(python3 - "$create_raw" <<'PY'
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+    cid = data.get("new_contract") or data.get("id") or ""
+    print(str(cid) if cid else "")
+except Exception:
+    print("")
+PY
+)"
+  if [ -z "$INSTANCE_ID" ]; then
+    INSTANCE_ID="$(vastai show instances --raw 2>/dev/null | python3 -c '
 import json, sys
 try:
     inst = json.load(sys.stdin)
@@ -165,6 +186,7 @@ try:
 except Exception:
     print("")
 ')"
+  fi
   [ -n "$INSTANCE_ID" ] || die "Impossible de determiner l'ID d'instance"
   printf '%s\n' "$INSTANCE_ID" > "$ACTIVE_INST_FILE"
   CYCLE_START_EPOCH="$(date +%s)"
@@ -174,13 +196,27 @@ except Exception:
 wait_for_ssh() {
   local waited=0
   while [ "$waited" -lt "$SSH_TIMEOUT_SEC" ]; do
-    local url
+    local url parsed
     url="$(vastai ssh-url "$INSTANCE_ID" 2>/dev/null || true)"
     if [ -n "$url" ]; then
-      SSH_HOST="$(printf '%s' "$url" | awk '{print $(NF-2)}')"
-      SSH_PORT="$(printf '%s' "$url" | awk '{print $NF}')"
-      case "$SSH_HOST" in *@*) : ;; *) return 1 ;; esac
-      return 0
+      parsed="$(python3 - "$url" <<'PY'
+import re, sys
+raw = sys.argv[1].strip()
+m_uri = re.search(r"ssh://([^@\s]+@[^:\s]+):(\d+)", raw)
+if m_uri:
+    print(f"{m_uri.group(1)} {m_uri.group(2)}")
+    sys.exit(0)
+m_host = re.search(r"([A-Za-z0-9._-]+@[A-Za-z0-9._-]+)", raw)
+m_port = re.search(r"(?:-p\s*|:)(\d+)", raw)
+if m_host and m_port:
+    print(f"{m_host.group(1)} {m_port.group(1)}")
+PY
+)"
+      SSH_HOST="$(printf '%s' "$parsed" | awk '{print $1}')"
+      SSH_PORT="$(printf '%s' "$parsed" | awk '{print $2}')"
+      if [ -n "$SSH_HOST" ] && [ -n "$SSH_PORT" ] && ssh_cmd "true" >/dev/null 2>&1; then
+        return 0
+      fi
     fi
     sleep 5
     waited=$((waited + 5))
@@ -198,7 +234,8 @@ ssh_cmd() {
 
 push_code() {
   log "Push du code non sensible (arborescence relative preservee)"
-  local items=(src tests fixtures config docs/NEXT_SPRINT.md scripts/run_gpu_task.sh scripts/gpu_dev_loop.py)
+  local items=(src tests fixtures config scripts/run_gpu_task.sh scripts/gpu_dev_loop.py)
+  [ -f "$FACTORY_DIR/docs/NEXT_SPRINT.md" ] && items+=(docs/NEXT_SPRINT.md)
   [ -f "$FACTORY_DIR/docs/VISUAL_DEFECTS_REPORT.md" ] && items+=(docs/VISUAL_DEFECTS_REPORT.md)
   ssh_cmd "mkdir -p '$REMOTE_WORKDIR'"
   rsync -az --delete --relative -e "$(ssh_rsh_str)" \
@@ -255,27 +292,49 @@ EOF
 
 snapshot_pre_pull_tests() {
   local snap_dir="$FACTORY_DIR/logs/.pre_pull_tests"
-  rm -rf "$snap_dir"
+  local manifest="$FACTORY_DIR/logs/.pre_pull_tests.sha256"
+  rm -rf "$snap_dir" "$manifest"
   mkdir -p "$snap_dir"
   if [ -d "$FACTORY_DIR/tests/unit" ]; then
     cp -a "$FACTORY_DIR/tests/unit/." "$snap_dir/" 2>/dev/null || true
+    python3 - "$snap_dir" "$manifest" <<'PY'
+import hashlib, sys
+from pathlib import Path
+snap, out = Path(sys.argv[1]), Path(sys.argv[2])
+lines = []
+for p in sorted(snap.rglob("*")):
+    if p.is_file() and p.name != ".gitkeep":
+        digest = hashlib.sha256(p.read_bytes()).hexdigest()
+        lines.append(f"{digest} {p.relative_to(snap)}")
+out.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+PY
   fi
 }
 
 verify_no_test_tamper() {
   [ "${AUTO_ROLLBACK_ON_TAMPER:-true}" = "true" ] || return 0
   local snap_dir="$FACTORY_DIR/logs/.pre_pull_tests"
-  [ -d "$snap_dir" ] || return 0
-  local f rel restored=0
-  while IFS= read -r -d '' f; do
-    rel="${f#$snap_dir/}"
-    if [ ! -e "$FACTORY_DIR/tests/unit/$rel" ]; then
-      warn "Suppression de test preexistant detectee ($rel) : restauration automatique"
-      cp -a "$f" "$FACTORY_DIR/tests/unit/$rel"
+  local manifest="$FACTORY_DIR/logs/.pre_pull_tests.sha256"
+  [ -f "$manifest" ] || return 0
+  local restored=0 expected_hash rel cur_file cur_hash
+  while IFS=' ' read -r expected_hash rel; do
+    [ -n "$rel" ] || continue
+    cur_file="$FACTORY_DIR/tests/unit/$rel"
+    if [ ! -e "$cur_file" ]; then
+      warn "Suppression de test preexistant detectee ($rel) : restauration"
+      mkdir -p "$(dirname "$cur_file")"
+      cp -a "$snap_dir/$rel" "$cur_file"
+      restored=1
+      continue
+    fi
+    cur_hash="$(python3 -c 'import hashlib,sys; from pathlib import Path; print(hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest())' "$cur_file")"
+    if [ "$cur_hash" != "$expected_hash" ]; then
+      warn "Modification non autorisee du test preexistant ($rel) : restauration"
+      cp -a "$snap_dir/$rel" "$cur_file"
       restored=1
     fi
-  done < <(find "$snap_dir" -type f -print0 2>/dev/null)
-  [ "$restored" -eq 0 ] || log "Garde-fou tests unitaires : fichiers restaures"
+  done < "$manifest"
+  [ "$restored" -eq 0 ] || log "Garde-fou tests unitaires : integrite restauree"
 }
 
 pull_back() {
@@ -311,14 +370,27 @@ rotate_history() {
 
 update_stagnation() {
   local status="$1"
-  local sig="$2"
+  local report_path="$2"
   if [ "$status" = "OK" ]; then
     printf '0\n' > "$STAGNATION_FILE"
     rm -f "$LAST_ERR_FILE"
     return 0
   fi
   local err_hash
-  err_hash="$(printf '%s' "$sig" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.read().encode()).hexdigest()[:16])')"
+  err_hash="$(python3 - "$report_path" <<'PY'
+import hashlib, re, sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="ignore")
+lines = []
+for line in text.splitlines():
+    if any(k in line for k in ("ECHEC", "ERREUR", "FAIL", "Indisponible", "Resultat global")):
+        norm = re.sub(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}Z?", "<TS>", line)
+        norm = re.sub(r"\b\d+\s*ms\b", "<MS>", norm)
+        lines.append(norm.strip())
+payload = "\n".join(lines) or text[-500:]
+print(hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16])
+PY
+)"
   local prev_hash=""
   [ -f "$LAST_ERR_FILE" ] && prev_hash="$(cat "$LAST_ERR_FILE" || true)"
   local stag=1
@@ -332,6 +404,7 @@ update_stagnation() {
 
 run_integration() {
   local status="OK"
+  local compose_started=0
   local cycle_num
   cycle_num="$(current_cycle "$CYCLE_FILE")"
   local report_tmp
@@ -344,6 +417,7 @@ run_integration() {
     echo
     if [ -f "$FACTORY_DIR/src/Dockerfile" ] && command -v podman-compose >/dev/null 2>&1; then
       if podman-compose --env-file .env up -d --build; then
+        compose_started=1
         echo "- Stack locale (vrai .env) : demarree"
       else
         status="ECHEC"
@@ -400,7 +474,11 @@ run_integration() {
     fi
     if [ "${HOST_PLANNER_MODE:-auto}" != "off" ] && [ -f "$SCRIPT_DIR/neo_doc_planner.py" ]; then
       FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/neo_doc_planner.py" --workdir "$FACTORY_DIR" || true
-      echo "- Concepteur documentaire Neo : NEXT_SPRINT.md mis a jour"
+      echo "- Concepteur documentaire Gemini Neon (${NEO_REASONING_EFFORT:-high}) : NEXT_SPRINT.md mis a jour"
+    fi
+    if [ "$compose_started" -eq 1 ] && [ "${STOP_LOCALHOST_AFTER_QA:-true}" = "true" ]; then
+      podman-compose --env-file .env down >/dev/null 2>&1 || true
+      echo "- Stack locale podman-compose : arretee proprement"
     fi
     echo
     echo "Resultat global : $status"
@@ -410,22 +488,30 @@ run_integration() {
   printf -v hist_file '%s/cycle_%04d.md' "$HISTORY_DIR" "$cycle_num"
   mv "$report_tmp" "$hist_file"
   rotate_history
-  update_stagnation "$status" "$(tail -n 25 "$REPORT_FILE")"
+  update_stagnation "$status" "$REPORT_FILE"
   echo "$status"
 }
 
 auto_git_checkpoint() {
   [ "${AUTO_GIT_COMMIT:-true}" = "true" ] || return 0
-  git -C "$FACTORY_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  [ -d "$FACTORY_DIR/.git" ] || { warn "Aucun depot git dedie dans $FACTORY_DIR : checkpoint ignore"; return 0; }
   local branch="${GIT_WORK_BRANCH:-ai-auto-improve}"
   if [ -n "$branch" ]; then
-    git -C "$FACTORY_DIR" checkout -B "$branch" -q 2>/dev/null || true
+    git -C "$FACTORY_DIR" checkout -B "$branch" -q || warn "Impossible de basculer sur la branche $branch"
+  fi
+  if [ -z "$(git -C "$FACTORY_DIR" config user.name || true)" ]; then
+    git -C "$FACTORY_DIR" config user.name "ai-hybrid-factory"
+    git -C "$FACTORY_DIR" config user.email "factory@localhost"
   fi
   if git -C "$FACTORY_DIR" status --porcelain | grep -q .; then
     git -C "$FACTORY_DIR" add -A
-    git -C "$FACTORY_DIR" commit -q -m "cycle $(current_cycle "$CYCLE_FILE"): auto-update (integration + QA)" || true
+    git -C "$FACTORY_DIR" commit -q -m "cycle $(current_cycle "$CYCLE_FILE"): auto-update (integration + QA)" || warn "git commit en echec"
     if [ "${AUTO_GIT_PUSH:-false}" = "true" ] && [ -n "$branch" ]; then
-      git -C "$FACTORY_DIR" push -u origin "$branch" -q || warn "git push echoue"
+      if git -C "$FACTORY_DIR" remote get-url origin >/dev/null 2>&1; then
+        git -C "$FACTORY_DIR" push -u origin "$branch" -q || warn "git push echoue"
+      else
+        warn "AUTO_GIT_PUSH=true mais aucun remote origin configure"
+      fi
     fi
   fi
 }
@@ -440,6 +526,7 @@ bump_cycle() {
 }
 
 run_single_cycle() {
+  trap cleanup EXIT
   check_guards
   cleanup_orphan_instances
   pick_offer || die "Aucune offre Vast.ai ne correspond aux criteres (prix < $MAX_PRICE_PER_HOUR \$/h, GPU : $GPU_QUERY)"
@@ -458,7 +545,7 @@ run_single_cycle() {
 }
 
 run_autonomous_loop() {
-  local start_ts max_sec
+  local start_ts max_sec infra_failures=0 max_infra="${MAX_CONSECUTIVE_INFRA_ERRORS:-5}"
   start_ts="$(date +%s)"
   max_sec=$(( ${AUTONOMOUS_MAX_HOURS:-72} * 3600 ))
   log "Demarrage en mode autonome continu (plafond=${AUTONOMOUS_MAX_HOURS:-72}h, budget=${MAX_BUDGET_USD:-10} USD)"
@@ -471,7 +558,18 @@ run_autonomous_loop() {
       notify_webhook "ai-hybrid-factory FIN" "Duree autonome ${AUTONOMOUS_MAX_HOURS}h atteinte"
       break
     fi
-    run_single_cycle
+    check_guards
+    if ( run_single_cycle ); then
+      infra_failures=0
+    else
+      infra_failures=$((infra_failures + 1))
+      cleanup
+      warn "Echec transitoire du cycle ($infra_failures/$max_infra) : nouvelle tentative apres pause"
+      if [ "$infra_failures" -ge "$max_infra" ]; then
+        notify_webhook "ai-hybrid-factory ERREUR" "$max_infra echecs d'infrastructure consecutifs"
+        die "Arret autonome apres $max_infra echecs d'infrastructure consecutifs"
+      fi
+    fi
     if [ -f "$DONE_FILE" ]; then
       log "Objectif atteint (.DONE cree) : arret autonome propre"
       notify_webhook "ai-hybrid-factory SUCCES" "Cycle termine avec .DONE"
@@ -489,4 +587,6 @@ main() {
   esac
 }
 
-main "$@"
+if [ "${SUPERVISOR_LIBRARY_ONLY:-0}" != "1" ]; then
+  main "$@"
+fi
