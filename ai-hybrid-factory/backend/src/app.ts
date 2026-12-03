@@ -32,7 +32,10 @@ export function createApp(deps: AppDeps = {}): Hono {
     nodeEnv: process.env.NODE_ENV,
     secret,
   })
-  const limiter = new SlidingWindowLimiter(deps.rateLimitMax ?? Number(process.env.RATE_LIMIT_MAX || 120), 60_000)
+  const limiter = new SlidingWindowLimiter(
+    deps.rateLimitMax ?? Number(process.env.RATE_LIMIT_MAX || 120),
+    Math.max(1_000, Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000))
+  )
 
   app.use('*', async (c, next) => {
     const reqId = resolveRequestId(c.req.header('x-request-id'))

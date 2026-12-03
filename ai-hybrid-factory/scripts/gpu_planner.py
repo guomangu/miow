@@ -83,34 +83,51 @@ def plan_micro_sprint(
     num_ctx: int = 16384,
     timeout_sec: int = 180,
     sprint_index: int = 1,
+    remaining_sec: int = 0,
+    expansion_mode: bool = False,
 ) -> dict[str, Any]:
-    """Phase 1 (Deduction) : concoit localement un plan DAG multi-agent sans appeler Gemini Neon."""
+    """Phase 1 (Deduction) : concoit localement un plan DAG multi-agent aligne sur Copier et Faire Mieux."""
     available = _detect_available_workers(workdir)
-    prefix = build_shared_prefix(workdir, max_chars=12000)
+    prefix = build_shared_prefix(workdir, max_chars=14000)
     memory = load_gpu_memory(workdir)
 
     context = "\n\n".join(
         [
             prefix,
             f"=== AVAILABLE_WORKERS ===\n{', '.join(available)}",
-            "=== NEXT_SPRINT ===\n" + _read_bounded(workdir / "docs" / "NEXT_SPRINT.md", 3000),
+            "=== NEXT_SPRINT ===\n" + _read_bounded(workdir / "docs" / "NEXT_SPRINT.md", 3500),
             "=== QA_FEEDBACK ===\n" + _read_bounded(workdir / "logs" / "qa_feedback.md", 2000),
             "=== CYCLE_REPORT ===\n" + _read_bounded(workdir / "docs" / "CYCLE_REPORT.md", 2000),
             "=== VISUAL_DEFECTS ===\n" + _read_bounded(workdir / "docs" / "VISUAL_DEFECTS_REPORT.md", 2000),
-            "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(workdir / "docs" / "IMPROVEMENT_AUDIT.md", 2000),
+            "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(workdir / "docs" / "IMPROVEMENT_AUDIT.md", 2500),
             "=== GPU_MEMORY ===\n" + json.dumps(memory, ensure_ascii=False)[:2500],
         ]
     )
 
     system_prompt = (
         "Tu es le GPU Sprint Planner autonome (Phase 1 Deduction). "
-        "Decoupe le prochain micro-sprint en taches disjointes et parallelisables pour nos workers. "
+        "Decoupe le prochain micro-sprint en taches MASSIVES, disjointes et parallelisables pour nos workers, "
+        "en appliquant le protocole `Copier et Faire Mieux` sur toutes les facettes des concurrents de la meme niche "
+        "(concepts metier, categories fonctionnelles, UI, UX, workflows utilisateurs, connexions services tiers, "
+        "architecture, robustesse, performance, tests ; alignement A >= 5, S = I*A/E, zero bloat). "
+        "Tant que du temps cycle GPU reste disponible ou qu'il reste des priorites ouvertes dans NEXT_SPRINT / IMPROVEMENT_AUDIT, "
+        "continue l'evolution iterative organique (style Akira) avec `done: false`. "
         "Si le contrat de donnees ou API change, renseigne `contract_goal` (execute en premier sur backend/src/db/schema.ts et openapi.ts). "
         "Reponds UNIQUEMENT en JSON valide : "
         '{"diagnosis": "...", "done": false, "sprint_title": "...", "contract_goal": "", '
         '"tasks": [{"worker": "backend", "scope": ["backend"], "goal": "..."}]}.'
     )
-    user_prompt = f"{context}\n\nMicro-sprint #{sprint_index}. Genere un plan precis, concis et sans recouvrement entre workers."
+    budget_note = f"Temps GPU restant: ~{max(0, remaining_sec // 60)} min." if remaining_sec > 0 else ""
+    mode_note = (
+        "EXPANSION ITERATIVE AKIRA : le sprint de base est vert ; selectionne les meilleures ameliorations ouvertes "
+        "(IMPROVEMENT_AUDIT / concurrents du meme sujet) pour renforcer encore l'architecture et les tests."
+        if expansion_mode
+        else ""
+    )
+    user_prompt = (
+        f"{context}\n\nMicro-sprint #{sprint_index}. {budget_note} {mode_note} "
+        "Genere un plan riche, coherent avec le sujet et sans recouvrement entre workers."
+    ).strip()
 
     plan = chat_completion(
         api_url=api_url,

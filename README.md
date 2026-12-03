@@ -1,8 +1,8 @@
-# AI Hybrid Factory — Stack IA Autonome Optimal (Qualité / Prix / Temps)
+# AI Hybrid Factory — Usine Logicielle IA Multi-Plateforme & Autonome
 
-Une usine logicielle hybride **Local-First & Multi-Agent** combinant la sécurité d'un poste hôte **Fedora 44 (Podman 5+ rootless)** et la puissance de calcul jetable de GPU **Vast.ai (RTX 3090 / 4090)** pour produire du code full-stack vérifié à haute vitesse pendant plusieurs heures en autonomie totale.
+Une usine logicielle hybride **Multi-OS (Linux, macOS, Windows), Local-First & Multi-Agent** combinant la sécurité de votre poste hôte (**Podman rootless** ou **Docker Desktop**) et la puissance de calcul jetable de **GPU dédiés Vast.ai configurables** (ex. RTX 3090 / 4090, ≥ 24 Go VRAM) pour développer et vérifier du code full-stack de manière itérative (« comme Akira ») pendant plusieurs heures en autonomie totale.
 
-> **Objectif d'ingénierie :** Maximiser le ratio **Code vérifié / Coût USD / Temps écoulé** tout en garantissant une cohérence architecturale absolue sans appels incessants à des modèles cloud coûteux.
+> **Objectif d'ingénierie :** Maximiser le ratio **Code vérifié / Coût USD / Temps écoulé** en occupant pleinement chaque cycle GPU avec des chantiers massifs guidés par la culture [Copier et Faire Mieux](./culture_et_protocole_copier_et_faire_mieux.md), tout en restant 100 % cohérent avec le sujet du projet.
 
 ---
 
@@ -11,15 +11,15 @@ Une usine logicielle hybride **Local-First & Multi-Agent** combinant la sécurit
 La majorité des pipelines agentiques échouent sur l'un des trois axes :
 - **Modèles trop petits (`7B`)** : peu chers mais sujets aux hallucinations, aux régressions et aux boucles d'erreurs infinies.
 - **Orchestrateurs cloud continus** : coûteux en API et lents par les allers-retours réseau à chaque micro-étape.
-- **Cycles GPU trop courts (`26m` puis destruction)** : gaspillage financier et temporel répété (provisioning, `apt-get`, `npm ci`, pull de ~20 Go de poids LLM).
+- **Cycles GPU courts ou sous-utilisés** : gaspillage financier et temporel répété (provisioning, dépendances, tirage de ~20 Go de poids LLM) si les objectifs ne remplissent pas la durée allouée.
 
 **Notre architecture résout ces trois problèmes simultanément :**
 
 | Axe | Choix Technique | Impact Mesurable |
 | :--- | :--- | :--- |
-| **Qualité (Fiabilité)** | Modèle codeur `32B` (`qwen2.5-coder:32b`) + séparation **Phase 1 Déduction → Phase 2 Action** + contrat `schema.ts` / `openapi.json` + **QA & Security Auditor** adversarial + tests protégés par SHA-256 | Zéro divergence entre couches (`backend` / `harvester` / `frontend`), suppression des régressions silencieuses |
-| **Prix (`$/h` optimal)** | Location GPU **Vast.ai RTX 3090** (≥ 24 Go VRAM, ~`0.10–0.20 USD/h`), **session chaude continue** avec checkpoints incrémentaux vers Fedora, **0 appel Gemini Neon** pendant la boucle de production | Amortissement maximal du cold-start GPU ; coût d'inférence marginal quasi nul comparé aux APIs frontier |
-| **Temps (Débit)** | **1 seul modèle `32B` résident en VRAM** (`OLLAMA_NUM_PARALLEL=3` ou vLLM avec *Prefix Caching*) + **3 workers parallèles** en sandboxes disjointes + **tests isolés par scope** sans rebuild Expo complet à chaque essai | Zéro *VRAM swapping* sur 24 Go, débit multiplié par parallélisme réel sur les 3 domaines |
+| **Qualité (Fiabilité)** | Modèle codeur `32B` (`OLLAMA_MODEL`) + séparation **Phase 1 Déduction → Phase 2 Action** + contrat `schema.ts` / `openapi.json` + **QA & Security Auditor** non contournable + tests protégés par SHA-256 | Zéro divergence entre couches (`backend` / `harvester` / `frontend`), suppression des régressions silencieuses |
+| **Prix (`$/h` optimal)** | Location GPU dédiée configurable (`GPU_QUERY`, `VAST_MAX_DPH`), **session chaude réutilisable** (`GPU_REUSE_WARM_INSTANCE=true`) avec checkpoints incrémentaux vers l'hôte, **0 appel Gemini Neon** pendant la boucle de production | Amortissement maximal du cold-start GPU ; coût d'inférence marginal quasi nul comparé aux APIs frontier |
+| **Temps & Croissance Itérative (« Akira »)** | **1 seul modèle `32B` résident en VRAM** (`OLLAMA_NUM_PARALLEL=3` ou vLLM *Prefix Caching*) + **workers parallèles** + cahiers des charges massifs d'Antigravity Neon & **expansion itérative** (`GPU_ITERATIVE_EXPANSION=true`) sur toute la durée `CYCLE_DURATION_MIN` / `AUTONOMOUS_MAX_HOURS` | Zéro *VRAM swapping*, saturation productive de chaque cycle GPU avec enrichissement continu inspiré des meilleurs concurrents du même sujet |
 
 ---
 
@@ -27,37 +27,37 @@ La majorité des pipelines agentiques échouent sur l'un des trois axes :
 
 ```text
 ┌───────────────────────────────────────────────────────────────────────────────┐
-│ HÔTE FEDORA 44 (Souveraineté, Secrets, Validation Réelle & Git)               │
-│ • Détient exclusivement `.env` (clés API, secrets), clés SSH, Git remotes     │
-│ • Cadrage initial : `docs/WHITE_PAPER.md` + `docs/ARCHITECTURE.md`            │
-│ • Orchestration : `scripts/vast_supervisor.sh` (flock, budget, stagnation)   │
-│ • Validation réelle : `./stop.sh && ./start.sh` (Podman 5+ rootless, `:z`)    │
+│ POSTE HÔTE MULTI-OS (Linux Fedora/Debian, macOS, Windows — Secrets & Git)     │
+│ • Détient exclusivement `.env` (temps, GPU, clés API, secrets), SSH & Git     │
+│ • Cadrage massif : `neo_doc_planner.py` (WHITE_PAPER + CULTURE + sujet)       │
+│ • Orchestration : `scripts/vast_supervisor.sh` (verrou portable, budget, QA)  │
+│ • Validation réelle : `./start.sh` / `.\start.ps1` (Podman rootless / Docker) │
 │ • QA Visuelle & Interactive : BrowserOS neo (`data-agent-*` + `CustomEvent`)  │
 │ • Amélioration continue : `improvement_loop.py` (Score S = I×A/E) + Git push  │
 └───────────────────────────────┬───────────────────────────▲───────────────────┘
-                                │ rsync code + .env.mock    │ checkpoints + pull
-                                │ (Zéro secret, zéro .git)  │ + SHA-256 check
+                                │ rsync/tar code + .env.mock│ checkpoints + pull
+                                │ + CULTURE_COPIER_...      │ + SHA-256 check
 ┌───────────────────────────────▼───────────────────────────┴───────────────────┐
-│ WORKER GPU VAST.AI (RTX 3090/4090 — Jetable, Amnésique & Sans Systemd)        │
-│ • PostgreSQL 16 + PostGIS + Redis 7 natifs + Mock API `:3999` (fixtures)      │
-│ • 1 Modèle 32B résident en VRAM (`OLLAMA_NUM_PARALLEL=3`, KV-cache `q8_0`)    │
+│ WORKER GPU VAST.AI (GPU dédiée configurable `GPU_QUERY` — Jetable)            │
+│ • PostgreSQL 16 + PostGIS + Redis 7 natifs + Mock API configurable            │
+│ • 1 Modèle résident en VRAM (`OLLAMA_NUM_PARALLEL=3`, KV-cache `q8_0`)        │
 │                                                                               │
-│  [1. GPU Sprint Planner] ──► Lit WHITE_PAPER.md + openapi.json + gpu_memory   │
-│           │                  Planifie un DAG de micro-sprints autonomes       │
+│  [1. GPU Sprint Planner] ──► Lit WHITE_PAPER + CULTURE + openapi + gpu_memory │
+│           │                  Planifie des micro-sprints massifs et itératifs  │
 │           ▼                                                                   │
-│  [2. Contract Lead]      ──► Met à jour `schema.ts` + `docs/openapi.json`     │
-│           │                  Valide `tsc` + `drizzle-kit push` avant split    │
+│  [2. Contract Gate]      ──► Met à jour `schema.ts` + `docs/openapi.json`     │
+│           │                  Valide `tsc` + `drizzle-kit` + parité `--check`  │
 │           ▼                                                                   │
 │  [3. Workers Parallèles] ──► Sandboxes disjointes (ThreadPoolExecutor)        │
-│    ├── Worker Backend    (`backend/` + DB/Redis isolés)                       │
-│    ├── Worker Harvester  (`harvester/` + DB/Redis isolés)                     │
+│    ├── Worker Backend    (`backend/` + DB/Redis TCP isolés)                   │
+│    ├── Worker Harvester  (`harvester/` + DB/Redis TCP isolés)                 │
 │    └── Worker Frontend   (`frontend/` + checks ciblés rapides)                │
 │           │                                                                   │
 │           ▼                                                                   │
-│  [4. Merge & Boucle Zéro Erreur]                                              │
-│    • Merge déterministe sans conflit -> Pipeline complet 5 étapes             │
-│    • Capture stack traces runtime (`logs/ephemeral_*.log`, fin du DEVNULL)    │
-│    • [QA & Security Auditor] audite le diff unifié -> `logs/qa_feedback.md`  │
+│  [4. Merge Transactionnel, Re-Audit QA & Expansion Akira]                     │
+│    • Merge sans collision + rollback snapshot sur échec (`gpu_transactions.py`)│
+│    • [QA & Security Auditor] audite + ré-audite après fix -> `qa_feedback.md` │
+│    • S'il reste du budget temps cycle, enchaîne la priorité suivante S=I×A/E  │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -100,21 +100,32 @@ Inspirés des meilleurs frameworks open source d'agents (`Aider` Apache-2.0, `Op
   - Sémantique DOM **Agent-First** (`data-agent-action`, `data-agent-context`, `aria-busy`) et émission de `CustomEvent` (`factory:action-status`) vérifiés par `scripts/browseros_visual_probe.js`.
   - File locale de mutations **Offline-First** (`frontend/src/lib/offline-queue.ts`) avec *dead-letter queue* anti « poison pill » sur erreurs `4xx` permanentes ou retries épuisés.
 
-### E. Protocole « Copier et Faire Mieux » & Anti-Bloat
-Formalisé dans [culture_et_protocole_copier_et_faire_mieux.md](./culture_et_protocole_copier_et_faire_mieux.md) et automatisé dans [improvement_loop.py](./ai-hybrid-factory/scripts/improvement_loop.py) via le score $S = \frac{I \times A}{E}$ (rejet automatique si alignement ADN $A < 5$, vérification des licences open source).  
+### E. Protocole « Copier et Faire Mieux » & Évolution Itérative (« Akira »)
+Formalisé dans [culture_et_protocole_copier_et_faire_mieux.md](./culture_et_protocole_copier_et_faire_mieux.md), synchronisé vers le GPU (`docs/CULTURE_COPIER_ET_FAIRE_MIEUX.md`) et automatisé dans [improvement_loop.py](./ai-hybrid-factory/scripts/improvement_loop.py) via le score $S = \frac{I \times A}{E}$ (rejet automatique si alignement ADN $A < 5$, cohérence stricte avec `PROJECT_SUBJECT` / `WHITE_PAPER.md`, vérification des licences open source).  
+- **Ordres massifs d'Antigravity Neon (`neo_doc_planner.py`) :** génère des plans multi-chantiers calibrés sur `CYCLE_DURATION_MIN` et `AUTONOMOUS_MAX_HOURS`.
+- **Expansion itérative sur GPU (`GPU_ITERATIVE_EXPANSION=true`) :** tant qu'il reste du budget temps dans le cycle GPU, l'orchestrateur ré-audite le dépôt, puise dans les améliorations concurrentes du même sujet et étend le système de manière organique et testée.
 *Choix assumés (« No Bloat ») :* zéro CrewAI/LangChain sur GPU (0 surcharge token, 0 fragilité Python 3.14), zéro script monolithique `build_project.sh`, et pas de chargement multi-modèles concurrent sur 24 Go VRAM.
 
 ---
 
-## 4. Compatibilité Multi-OS (Fedora, Debian/Ubuntu, macOS, Windows)
+## 4. Configuration Centralisée par Environnement (`.env`) & Compatibilité Multi-OS
+
+**Zéro valeur figée critique :** toute la durée, le matériel GPU, les ports, les seuils de cache/rate-limit et les clés de services sont configurables depuis [`ai-hybrid-factory/.env.example`](./ai-hybrid-factory/.env.example) (copié vers `.env` local au premier lancement).
+
+| Catégorie `.env` | Variables Clés | Rôle |
+| :--- | :--- | :--- |
+| **Temps de cycle** | `CYCLE_DURATION_MIN`, `CYCLE_GPU_MARGIN_MIN`, `CYCLE_TIMEOUT_GPU` | Durée d'un cycle complet ; `CYCLE_TIMEOUT_GPU` est calculé automatiquement (`durée - marge`) s'il reste vide |
+| **Temps complet & budget** | `AUTONOMOUS_MAX_HOURS` (`TOTAL_DEV_HOURS`), `MAX_CYCLES`, `MAX_BUDGET_USD` | Enveloppe totale de développement autonome (`MAX_CYCLES=0` = continu dans la limite d'heures et de budget) |
+| **GPU dédiée & LLM** | `GPU_QUERY` (`DEDICATED_GPU`), `VAST_MIN_VRAM_GB`, `VAST_MAX_DPH`, `OLLAMA_MODEL`, `GPU_WORKERS` | Sélection exacte du GPU Vast.ai, du modèle local résident et du parallélisme |
+| **Clés des services** | `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `NOTIFY_WEBHOOK_URL`, `COMPETITOR_REPOS`, `PROJECT_SUBJECT` | Identifiants locaux exclusivement sur l'hôte (jamais copiés sur le GPU) et cibles concurrentes |
 
 Chaque OS dispose d'alternatives automatiques sans dépendance bloquante :
 
 | OS Cible | Installateur | Moteur Conteneur | Symlink `shared-db` & Verrou | Sync GPU (`Vast.ai`) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Fedora 44** | `./install.sh` (`dnf`) | `podman` + `podman-compose` rootless (`:z` + `podman.socket`) | Symlink natif + `flock` | `rsync -az` + `ssh` |
-| **Debian / Ubuntu** | `./install.sh` (`apt-get` + NodeSource `22.x` si Node < 20) | `podman`/`podman-compose` ou fallback `docker.io` / `docker-compose-v2` | Symlink natif + `flock` | `rsync -az` + `ssh` |
-| **macOS** | `./install.sh` (`Homebrew`) | `podman machine` auto-démarré ou fallback **Docker Desktop** / OrbStack | Symlink natif + verrou atomique `mkdir` (sans `flock`) + rewriting `.env` sans BSD `sed -i` | `rsync -az` + `ssh` |
+| **Linux (Fedora)** | `./install.sh` (`dnf`) | `podman` + `podman-compose` rootless (`:z` + `podman.socket`) | Symlink natif + `flock` | `rsync -az` + `ssh` |
+| **Linux (Debian / Ubuntu)** | `./install.sh` (`apt-get` + NodeSource `22.x` si Node < 20) | `podman`/`podman-compose` ou fallback `docker.io` / `docker-compose-v2` | Symlink natif + `flock` | `rsync -az` + `ssh` |
+| **macOS** | `./install.sh` (`Homebrew`) | `podman machine` auto-démarré ou fallback **Docker Desktop** / OrbStack | Symlink natif + verrou atomique `mkdir` + rewriting `.env` portable | `rsync -az` + `ssh` |
 | **Windows** | `.\install.ps1` / `./install.sh` (`winget` / `choco` / `scoop`) + `.\start.ps1` / `.\stop.ps1` | **Docker Desktop** (ou Podman Desktop) avec `MSYS_NO_PATHCONV=1` | Symlink si autorisé, sinon copie auto-synchronisée + verrou `mkdir` + `taskkill` | `rsync` ou fallback natif **`tar` sur `ssh` / `scp`** |
 
 ---

@@ -56,6 +56,18 @@ def load_factory_env(factory_dir: Path, apply_to_environ: bool = False) -> dict[
         merged["MODEL_NAME"] = merged["OLLAMA_MODEL"]
     if "VAST_MAX_DPH" not in merged and "MAX_PRICE_PER_HOUR" in merged:
         merged["VAST_MAX_DPH"] = merged["MAX_PRICE_PER_HOUR"]
+    if not merged.get("AUTONOMOUS_MAX_HOURS") and merged.get("TOTAL_DEV_HOURS"):
+        merged["AUTONOMOUS_MAX_HOURS"] = merged["TOTAL_DEV_HOURS"]
+    if not merged.get("GPU_QUERY"):
+        merged["GPU_QUERY"] = merged.get("DEDICATED_GPU") or merged.get("GPU_CARD") or "RTX_3090"
+    raw_gpu_to = merged.get("CYCLE_TIMEOUT_GPU", "").strip().lower()
+    if not raw_gpu_to or raw_gpu_to == "auto":
+        try:
+            cyc_min = int(merged.get("CYCLE_DURATION_MIN", "30"))
+            margin_min = int(merged.get("CYCLE_GPU_MARGIN_MIN", "4"))
+            merged["CYCLE_TIMEOUT_GPU"] = f"{max(cyc_min - margin_min, 1)}m"
+        except ValueError:
+            pass
     if apply_to_environ:
         for key, val in merged.items():
             os.environ.setdefault(key, val)
@@ -75,11 +87,12 @@ def validate_factory_env(env: dict[str, str]) -> list[str]:
         errors.append(f"LOCAL_LLM_STYLE invalide '{llm_style}' (attendu : auto | ollama | openai)")
 
     timeout_gpu = env.get("CYCLE_TIMEOUT_GPU", "")
-    if timeout_gpu and not TIMEOUT_RE.match(timeout_gpu):
+    if timeout_gpu and timeout_gpu.lower() != "auto" and not TIMEOUT_RE.match(timeout_gpu):
         errors.append(f"CYCLE_TIMEOUT_GPU invalide : '{timeout_gpu}'")
 
     int_bounds = [
         ("CYCLE_DURATION_MIN", 1, 1440),
+        ("CYCLE_GPU_MARGIN_MIN", 0, 120),
         ("MAX_CYCLES", 0, 10000),
         ("AUTONOMOUS_MAX_HOURS", 0, 8760),
         ("MAX_LOOP_ITER", 1, 100),
@@ -89,8 +102,14 @@ def validate_factory_env(env: dict[str, str]) -> list[str]:
         ("GPU_COMMAND_TIMEOUT_SEC", 5, 3600),
         ("GPU_BUILD_TIMEOUT_SEC", 10, 3600),
         ("GPU_CONTEXT_MAX_CHARS", 4000, 500000),
+        ("GPU_PREFIX_MAX_CHARS", 2000, 200000),
+        ("GPU_CONDENSER_KEEP_SPRINTS", 1, 50),
         ("GPU_WORKERS", 1, 8),
         ("GPU_MAX_MICRO_SPRINTS", 1, 50),
+        ("GPU_WORKER_MAX_ITER", 1, 30),
+        ("GPU_QA_FIX_ITER", 1, 20),
+        ("GPU_MIN_REMAINING_SEC", 0, 7200),
+        ("GPU_DEADLINE_MARGIN_SEC", 10, 1800),
         ("GPU_CHECKPOINT_INTERVAL_SEC", 0, 86400),
         ("GPU_MAX_FILE_LINES", 40, 2000),
         ("GPU_MAX_WARM_CYCLES", 1, 50),
@@ -105,6 +124,14 @@ def validate_factory_env(env: dict[str, str]) -> list[str]:
         ("HARVESTER_PORT", 1, 65535),
         ("DB_PORT", 1, 65535),
         ("REDIS_PORT", 1, 65535),
+        ("MOCK_API_PORT", 1, 65535),
+        ("VISUAL_QA_MAX_ASSETS", 1, 200),
+        ("SPATIAL_CACHE_TTL_HOURS", 1, 720),
+        ("CACHE_PURGE_INTERVAL_MIN", 1, 1440),
+        ("RATE_LIMIT_MAX", 1, 100000),
+        ("RATE_LIMIT_WINDOW_MS", 1000, 3600000),
+        ("HARVEST_DEDUPE_WINDOW_MS", 1000, 3600000),
+        ("OFFLINE_QUEUE_MAX_RETRIES", 1, 100),
     ]
     for key, low, high in int_bounds:
         raw = env.get(key)

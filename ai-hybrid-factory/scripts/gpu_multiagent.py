@@ -236,8 +236,12 @@ def run_multiagent_session(
         style=base_env.get("LOCAL_LLM_STYLE", "auto"),
         fallbacks_csv=base_env.get("OLLAMA_FALLBACK_MODELS", ""),
     )
-    max_sprints = int(base_env.get("GPU_MAX_MICRO_SPRINTS", "6"))
+    max_sprints = int(base_env.get("GPU_MAX_MICRO_SPRINTS", "12"))
     max_workers = max(1, int(base_env.get("GPU_WORKERS", "3")))
+    worker_max_iter = max(1, int(base_env.get("GPU_WORKER_MAX_ITER", "5")))
+    qa_fix_iter = max(1, int(base_env.get("GPU_QA_FIX_ITER", "2")))
+    iterative_expansion = base_env.get("GPU_ITERATIVE_EXPANSION", "true").lower() == "true"
+    min_remaining_sec = int(base_env.get("GPU_MIN_REMAINING_SEC", "180"))
     num_ctx = int(base_env.get("OLLAMA_NUM_CTX", "16384"))
     llm_timeout = int(base_env.get("GPU_LLM_TIMEOUT_SEC", "180"))
     cmd_timeout = int(base_env.get("GPU_COMMAND_TIMEOUT_SEC", "90"))
@@ -249,24 +253,61 @@ def run_multiagent_session(
 
     all_changed: list[str] = []
     last_note = ""
+    expansion_rounds = 0
     log_fn(f"Session multi-agent GPU demarree (style={style}, model={model}, workers={max_workers}, kv={prefix_hash})")
 
     for sprint_idx in range(1, max_sprints + 1):
+        remaining_sec = int(soft_deadline - time.monotonic()) if soft_deadline < 1e15 else 1800
         if time.monotonic() >= soft_deadline:
             return 1, sorted(set(all_changed)), "Marge temporelle atteinte avant nouveau micro-sprint"
 
-        sprint = plan_micro_sprint(workdir, api_url, model, style=style, num_ctx=num_ctx, timeout_sec=llm_timeout, sprint_index=sprint_idx)
+        sprint = plan_micro_sprint(
+            workdir,
+            api_url,
+            model,
+            style=style,
+            num_ctx=num_ctx,
+            timeout_sec=llm_timeout,
+            sprint_index=sprint_idx,
+            remaining_sec=remaining_sec,
+        )
         log_fn(f"[Sprint {sprint_idx}/{max_sprints}] {sprint['sprint_title']} (done={sprint['done']})")
         if sprint["done"] and not sprint["tasks"] and not sprint["contract_goal"]:
             ok_final, out_final = full_verify_fn()
             if ok_final:
-                return 0, sorted(set(all_changed)), "Tous les objectifs WHITE_PAPER / NEXT_SPRINT sont valides"
-            sprint = {
-                "sprint_title": "Correction erreurs pipeline",
-                "contract_goal": "",
-                "tasks": [{"worker": "backend", "scope": ["backend"], "goal": f"Corriger :\n{out_final[-1500:]}"}],
-                "done": False,
-            }
+                if iterative_expansion and remaining_sec >= min_remaining_sec and expansion_rounds < 3 and sprint_idx < max_sprints:
+                    expansion_rounds += 1
+                    try:
+                        import improvement_loop  # noqa: E402
+
+                        improvement_loop.main(["--workdir", str(workdir), "--sync", "--update-sprint"])
+                    except Exception:
+                        pass
+                    exp_sprint = plan_micro_sprint(
+                        workdir,
+                        api_url,
+                        model,
+                        style=style,
+                        num_ctx=num_ctx,
+                        timeout_sec=llm_timeout,
+                        sprint_index=sprint_idx,
+                        remaining_sec=remaining_sec,
+                        expansion_mode=True,
+                    )
+                    if not exp_sprint["done"] and (exp_sprint["tasks"] or exp_sprint["contract_goal"]):
+                        sprint = exp_sprint
+                        log_fn(f"[Sprint {sprint_idx}] Expansion iterative Akira #{expansion_rounds} : {sprint['sprint_title']}")
+                    else:
+                        return 0, sorted(set(all_changed)), "Tous les objectifs WHITE_PAPER / NEXT_SPRINT sont valides"
+                else:
+                    return 0, sorted(set(all_changed)), "Tous les objectifs WHITE_PAPER / NEXT_SPRINT sont valides"
+            else:
+                sprint = {
+                    "sprint_title": "Correction erreurs pipeline",
+                    "contract_goal": "",
+                    "tasks": [{"worker": "backend", "scope": ["backend"], "goal": f"Corriger :\n{out_final[-1500:]}"}],
+                    "done": False,
+                }
 
         pre_snap = snapshot_workspace(workdir)
         sprint_changed: list[str] = []
@@ -318,7 +359,7 @@ def run_multiagent_session(
                         style,
                         existing_tests,
                         apply_fn,
-                        max_iter=4,
+                        max_iter=worker_max_iter,
                         num_ctx=num_ctx,
                         timeout_sec=llm_timeout,
                         cmd_timeout=cmd_timeout,
@@ -389,7 +430,7 @@ def run_multiagent_session(
                                     style,
                                     existing_tests,
                                     apply_fn,
-                                    max_iter=2,
+                                    max_iter=qa_fix_iter,
                                     num_ctx=num_ctx,
                                     timeout_sec=llm_timeout,
                                     cmd_timeout=cmd_timeout,

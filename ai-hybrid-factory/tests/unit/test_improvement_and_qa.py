@@ -173,13 +173,22 @@ class ImprovementLoopTests(unittest.TestCase):
             (comp / "LICENSE").write_text("MIT License", encoding="utf-8")
             (comp / ".pre-commit-config.yaml").write_text("repos: []\n", encoding="utf-8")
             (comp / "Makefile").write_text("test:\n\techo ok\n", encoding="utf-8")
+            (comp / "src" / "components").mkdir(parents=True)
+            (comp / "playwright").mkdir()
+            (comp / "src" / "adapters").mkdir(parents=True)
+            (comp / "openapi.json").write_text("{}", encoding="utf-8")
             harvested = improvement_loop.harvest_competitors(
                 str(comp), known_titles={"[Harvest comp_mit] Adopter bonnes pratiques CI/Tests"}
             )
             h_titles = [h.title for h in harvested]
+            h_cats = {h.category for h in harvested}
             self.assertFalse(any("CI/Tests" in t for t in h_titles))
             self.assertTrue(any("pre-commit" in t for t in h_titles))
             self.assertTrue(any("Makefile/CLI" in t for t in h_titles))
+            self.assertIn("competitive-ui", h_cats)
+            self.assertIn("competitive-ux-workflows", h_cats)
+            self.assertIn("competitive-integrations", h_cats)
+            self.assertIn("competitive-concepts-features", h_cats)
 
 
 class VisualQaProbeTests(unittest.TestCase):

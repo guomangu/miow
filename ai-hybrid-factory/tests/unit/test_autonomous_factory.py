@@ -119,6 +119,38 @@ class EnvLoaderAndCommonTests(unittest.TestCase):
         self.assertEqual(len(errs), 6)
         self.assertEqual(env_loader.validate_factory_env(env_loader.load_factory_env(FACTORY_DIR)), [])
 
+        # Auto-derivation de CYCLE_TIMEOUT_GPU & alias TOTAL_DEV_HOURS / DEDICATED_GPU
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config").mkdir()
+            (root / "config" / "factory.conf").write_text(
+                'CYCLE_DURATION_MIN=45\nCYCLE_GPU_MARGIN_MIN=5\nCYCLE_TIMEOUT_GPU=""\n',
+                encoding="utf-8",
+            )
+            (root / ".env").write_text(
+                'TOTAL_DEV_HOURS=48\nDEDICATED_GPU="RTX_4090"\n',
+                encoding="utf-8",
+            )
+            merged = env_loader.load_factory_env(root)
+            self.assertEqual(merged["CYCLE_TIMEOUT_GPU"], "40m")
+            self.assertEqual(merged["AUTONOMOUS_MAX_HOURS"], "48")
+            self.assertEqual(merged["GPU_QUERY"], "RTX_4090")
+            bash_cmd = (
+                f'source "{SCRIPTS_DIR / "common.sh"}" && '
+                f'load_factory_config "{root}" && '
+                'printf "%s|%s|%s" "$CYCLE_TIMEOUT_GPU" "$AUTONOMOUS_MAX_HOURS" "$GPU_QUERY"'
+            )
+            proc = subprocess.run(["bash", "-c", bash_cmd], capture_output=True, text=True, check=True)
+            self.assertEqual(proc.stdout, "40m|48|RTX_4090")
+
+        # Verifier que .env.example se charge et passe la validation
+        example_env = env_loader.parse_kv_file(FACTORY_DIR / ".env.example")
+        self.assertIn("CYCLE_DURATION_MIN", example_env)
+        self.assertIn("AUTONOMOUS_MAX_HOURS", example_env)
+        self.assertIn("GPU_QUERY", example_env)
+        self.assertIn("VAST_API_KEY", example_env)
+        self.assertEqual(env_loader.validate_factory_env(example_env), [])
+
 
 class GpuDevLoopTests(unittest.TestCase):
     def test_gpu_loop_edits_shrink_guard_rollback_and_test_protection(self) -> None:
@@ -303,10 +335,13 @@ class NeoDocPlannerAndFixturesTests(unittest.TestCase):
                 (workdir / "backend" / "app.ts").write_text("export const x = 1\n", encoding="utf-8")
                 (workdir / "tests" / "unit" / "t.py").write_text("assert True\n", encoding="utf-8")
                 (workdir / "logs" / "qa_feedback.md").write_text("# QA\n- **Statut :** CORRECTIONS REQUISES\n1. **[HIGH]** `backend/app.ts` : Corriger erreur\n", encoding="utf-8")
-                (workdir / ".env").write_text("AUTO_MARK_DONE=true\nHOST_PLANNER_MODE=deterministic\n", encoding="utf-8")
+                (workdir / ".env").write_text("AUTO_MARK_DONE=true\nHOST_PLANNER_MODE=deterministic\nCYCLE_DURATION_MIN=45\nAUTONOMOUS_MAX_HOURS=48\nGPU_QUERY=RTX_3090\n", encoding="utf-8")
+                (workdir / "docs" / "CULTURE_COPIER_ET_FAIRE_MIEUX.md").write_text("# Protocole Copier\nS=(I*A)/E\n", encoding="utf-8")
                 self.assertEqual(neo_doc_planner.main(["--workdir", str(workdir)]), 0)
                 self.assertFalse((workdir / ".DONE").exists())
                 self.assertIn("logs/qa_feedback.md", (workdir / "docs" / "NEXT_SPRINT.md").read_text(encoding="utf-8"))
+                self.assertIn("45 min", (workdir / "docs" / "NEXT_SPRINT.md").read_text(encoding="utf-8"))
+                self.assertIn("CULTURE_COPIER_ET_FAIRE_MIEUX", (workdir / "logs" / "neo_planner_context.txt").read_text(encoding="utf-8"))
         finally:
             server.shutdown()
             server.server_close()

@@ -80,6 +80,23 @@ load_factory_config() {
   if [ -z "${VAST_MIN_INET_DOWN:-}" ] && [ -n "${MIN_INET_DOWN_MBPS:-}" ]; then
     export VAST_MIN_INET_DOWN="$MIN_INET_DOWN_MBPS"
   fi
+  if [ -z "${AUTONOMOUS_MAX_HOURS:-}" ] && [ -n "${TOTAL_DEV_HOURS:-}" ]; then
+    export AUTONOMOUS_MAX_HOURS="$TOTAL_DEV_HOURS"
+  fi
+  if [ -z "${GPU_QUERY:-}" ] && [ -n "${DEDICATED_GPU:-}" ]; then
+    export GPU_QUERY="$DEDICATED_GPU"
+  elif [ -z "${GPU_QUERY:-}" ] && [ -n "${GPU_CARD:-}" ]; then
+    export GPU_QUERY="$GPU_CARD"
+  fi
+  if [ -z "${CYCLE_TIMEOUT_GPU:-}" ] || [ "${CYCLE_TIMEOUT_GPU:-}" = "auto" ]; then
+    local cyc_min="${CYCLE_DURATION_MIN:-30}"
+    local margin_min="${CYCLE_GPU_MARGIN_MIN:-4}"
+    local gpu_min=$(( cyc_min - margin_min ))
+    if [ "$gpu_min" -lt 1 ]; then
+      gpu_min=1
+    fi
+    export CYCLE_TIMEOUT_GPU="${gpu_min}m"
+  fi
   return 0
 }
 

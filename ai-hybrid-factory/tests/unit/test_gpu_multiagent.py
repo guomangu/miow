@@ -136,14 +136,18 @@ class GpuMultiAgentTests(unittest.TestCase):
                 (wd / "docs").mkdir()
                 (wd / "backend" / "src").mkdir(parents=True)
                 (wd / "docs" / "WHITE_PAPER.md").write_text("# Vision\nLocal-First", encoding="utf-8")
+                (wd / "docs" / "CULTURE_COPIER_ET_FAIRE_MIEUX.md").write_text("# Protocole Copier et Faire Mieux\nS = I * A / E\n", encoding="utf-8")
                 (wd / "backend" / "src" / "target.py").write_text("x = 1\n", encoding="utf-8")
                 gpu_context.record_gpu_memory(wd, sprint_summary="Sprint 1 OK", failed_attempt="Eviter sleep")
 
                 ctx, _ = gpu_context.collect_scoped_context(wd, ("backend",), last_error="Erreur dans backend/src/target.py")
                 self.assertIn("API_CHEATSHEETS", ctx)
                 self.assertIn("WHITE_PAPER.md", ctx)
+                self.assertIn("CULTURE_COPIER_ET_FAIRE_MIEUX.md", ctx)
                 self.assertIn("Sprint 1 OK", ctx)
                 self.assertIn("backend/src/target.py", ctx)
+                self.assertEqual(gpu_dev_loop._parse_duration_sec("26m", 60), 1560)
+                self.assertEqual(gpu_dev_loop._parse_duration_sec("2h", 60), 7200)
         finally:
             if old_proxy is not None:
                 os.environ["http_proxy"] = old_proxy

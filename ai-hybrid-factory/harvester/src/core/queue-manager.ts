@@ -5,7 +5,7 @@ import { redisConnection } from '../config/redis.js'
 import { AdapterError, type BaseAdapter, type JobPayload } from './base-adapter.js'
 import { HttpError } from './http-client.js'
 
-const DEDUPE_WINDOW_MS = 60_000
+const DEDUPE_WINDOW_MS = Math.max(1_000, Number(process.env.HARVEST_DEDUPE_WINDOW_MS || 60_000))
 const queues = new Map<string, Queue<JobPayload | JobPayload[]>>()
 
 export function queueName(adapterName: string): string {

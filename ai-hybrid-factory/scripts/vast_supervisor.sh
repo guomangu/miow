@@ -174,13 +174,13 @@ mark_offer_bad() {
 
 pick_offer() {
   local raw parsed query
-  query="verified=true reliability>0.99 gpu_ram>=${VAST_MIN_VRAM_GB:-24} disk_space>=${VAST_MIN_DISK_GB:-60} inet_down>=${VAST_MIN_INET_DOWN:-800} dph<=${VAST_MAX_DPH:-0.20}"
+  query="verified=true reliability>${MIN_RELIABILITY:-0.99} gpu_ram>=${VAST_MIN_VRAM_GB:-24} disk_space>=${VAST_MIN_DISK_GB:-60} inet_down>=${VAST_MIN_INET_DOWN:-800} dph<=${VAST_MAX_DPH:-0.20}"
   raw="$(vastai search offers "$query" -o 'dph+' --raw 2>/dev/null || true)"
   if [ -z "$raw" ]; then
     return 1
   fi
   parsed="$(GPU_QUERY="${GPU_QUERY:-}" MAX_PRICE="${VAST_MAX_DPH:-0.20}" BAD_OFFERS_FILE="$BAD_OFFERS_FILE" python3 - "$raw" <<'PY'
-import json, os, sys
+import json, os, re, sys
 from pathlib import Path
 try:
     offers = json.loads(sys.argv[1])
@@ -192,14 +192,15 @@ bad_file = Path(os.environ.get("BAD_OFFERS_FILE", ""))
 bad_ids = set()
 if bad_file.exists():
     bad_ids = {ln.strip() for ln in bad_file.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()}
-allowed = set(os.environ.get("GPU_QUERY", "").split())
+norm = lambda s: re.sub(r"[\s-]+", "_", str(s).strip()).upper()
+allowed = {norm(g) for g in re.split(r"[\s,]+", os.environ.get("GPU_QUERY", "")) if g.strip()}
 maxp = float(os.environ.get("MAX_PRICE", "0.20"))
 cands = [
     o for o in offers
     if str(o.get("id", "")) not in bad_ids
     and float(o.get("dph_total", 1e9)) <= maxp
     and int(o.get("num_gpus", 1)) >= 1
-    and (not allowed or str(o.get("gpu_name", "")) in allowed)
+    and (not allowed or norm(o.get("gpu_name", "")) in allowed)
 ]
 if not cands:
     cands = [o for o in offers if str(o.get("id", "")) not in bad_ids and float(o.get("dph_total", 1e9)) <= maxp]
@@ -405,11 +406,17 @@ push_code() {
   done
 
   local doc
-  for doc in WHITE_PAPER.md NEXT_SPRINT.md ARCHITECTURE.md VISUAL_DEFECTS_REPORT.md IMPROVEMENT_AUDIT.md openapi.json; do
+  for doc in WHITE_PAPER.md NEXT_SPRINT.md ARCHITECTURE.md VISUAL_DEFECTS_REPORT.md IMPROVEMENT_AUDIT.md openapi.json CULTURE_COPIER_ET_FAIRE_MIEUX.md; do
     if [[ -f "$FACTORY_DIR/docs/$doc" ]]; then
       sync_file_push "$FACTORY_DIR/docs/${doc}" "${remote_dir}/docs/${doc}"
     fi
   done
+
+  if [[ -f "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" ]]; then
+    sync_file_push "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" "${remote_dir}/docs/CULTURE_COPIER_ET_FAIRE_MIEUX.md"
+  elif [[ -f "$FACTORY_DIR/culture_et_protocole_copier_et_faire_mieux.md" ]]; then
+    sync_file_push "$FACTORY_DIR/culture_et_protocole_copier_et_faire_mieux.md" "${remote_dir}/docs/CULTURE_COPIER_ET_FAIRE_MIEUX.md"
+  fi
 
   if [[ -f "$FACTORY_DIR/logs/gpu_memory.json" ]]; then
     ssh_cmd "mkdir -p '${remote_dir}/logs'" || true
@@ -475,6 +482,9 @@ pairs = {
     "TASK_MODE": os.environ.get("TASK_MODE", "code"),
     "CYCLE_TIMEOUT_GPU": timeout_gpu,
     "CYCLE_DURATION_MIN": os.environ.get("CYCLE_DURATION_MIN", "30"),
+    "CYCLE_GPU_MARGIN_MIN": os.environ.get("CYCLE_GPU_MARGIN_MIN", "4"),
+    "AUTONOMOUS_MAX_HOURS": os.environ.get("AUTONOMOUS_MAX_HOURS", "72"),
+    "GPU_QUERY": os.environ.get("GPU_QUERY", "RTX_3090"),
     "OLLAMA_MODEL": model,
     "MODEL_NAME": model,
     "OLLAMA_API_URL": os.environ.get("OLLAMA_API_URL", "http://127.0.0.1:11434"),
@@ -485,21 +495,34 @@ pairs = {
     "OLLAMA_KV_CACHE_TYPE": os.environ.get("OLLAMA_KV_CACHE_TYPE", "q8_0"),
     "OLLAMA_KEEP_ALIVE": os.environ.get("OLLAMA_KEEP_ALIVE", "60m"),
     "OLLAMA_NUM_PARALLEL": os.environ.get("OLLAMA_NUM_PARALLEL", "3"),
-    "MAX_LOOP_ITER": os.environ.get("MAX_LOOP_ITER", "10"),
+    "MAX_LOOP_ITER": os.environ.get("MAX_LOOP_ITER", "12"),
     "GPU_LLM_TIMEOUT_SEC": os.environ.get("GPU_LLM_TIMEOUT_SEC", "180"),
     "GPU_COMMAND_TIMEOUT_SEC": os.environ.get("GPU_COMMAND_TIMEOUT_SEC", "90"),
     "GPU_BUILD_TIMEOUT_SEC": os.environ.get("GPU_BUILD_TIMEOUT_SEC", "240"),
     "GPU_CONTEXT_MAX_CHARS": os.environ.get("GPU_CONTEXT_MAX_CHARS", "48000"),
+    "GPU_PREFIX_MAX_CHARS": os.environ.get("GPU_PREFIX_MAX_CHARS", "16000"),
+    "GPU_CONDENSER_KEEP_SPRINTS": os.environ.get("GPU_CONDENSER_KEEP_SPRINTS", "6"),
     "GPU_PROTECT_TESTS": os.environ.get("GPU_PROTECT_TESTS", "true"),
     "GPU_ALLOW_NEW_TESTS": os.environ.get("GPU_ALLOW_NEW_TESTS", "true"),
     "GPU_MULTIAGENT_ENABLED": os.environ.get("GPU_MULTIAGENT_ENABLED", "true"),
     "GPU_WORKERS": os.environ.get("GPU_WORKERS", "3"),
     "GPU_LOCAL_PLANNER": os.environ.get("GPU_LOCAL_PLANNER", "true"),
     "GPU_QA_AUDITOR": os.environ.get("GPU_QA_AUDITOR", "true"),
-    "GPU_MAX_MICRO_SPRINTS": os.environ.get("GPU_MAX_MICRO_SPRINTS", "6"),
+    "GPU_ITERATIVE_EXPANSION": os.environ.get("GPU_ITERATIVE_EXPANSION", "true"),
+    "GPU_MIN_REMAINING_SEC": os.environ.get("GPU_MIN_REMAINING_SEC", "180"),
+    "GPU_DEADLINE_MARGIN_SEC": os.environ.get("GPU_DEADLINE_MARGIN_SEC", "90"),
+    "GPU_MAX_MICRO_SPRINTS": os.environ.get("GPU_MAX_MICRO_SPRINTS", "12"),
+    "GPU_WORKER_MAX_ITER": os.environ.get("GPU_WORKER_MAX_ITER", "5"),
+    "GPU_QA_FIX_ITER": os.environ.get("GPU_QA_FIX_ITER", "2"),
     "GPU_MAX_FILE_LINES": os.environ.get("GPU_MAX_FILE_LINES", "100"),
     "VAST_AUTO_INSTALL_TOOLS": os.environ.get("VAST_AUTO_INSTALL_TOOLS", "true"),
     "VAST_MIN_FREE_DISK_GB": os.environ.get("VAST_MIN_FREE_DISK_GB", "20"),
+    "MOCK_API_PORT": os.environ.get("MOCK_API_PORT", "3999"),
+    "CONTINUOUS_IMPROVEMENT_ENABLED": os.environ.get("CONTINUOUS_IMPROVEMENT_ENABLED", "true"),
+    "IMPROVEMENT_MIN_DNA_ALIGN": os.environ.get("IMPROVEMENT_MIN_DNA_ALIGN", "5"),
+    "PROJECT_LICENSE": os.environ.get("PROJECT_LICENSE", "MIT"),
+    "PROJECT_SUBJECT": os.environ.get("PROJECT_SUBJECT", ""),
+    "COMPETITOR_REPOS": os.environ.get("COMPETITOR_REPOS", ""),
 }
 lines = [f"{k}={shlex.quote(str(v))}" for k, v in pairs.items()]
 p = Path(out_path)

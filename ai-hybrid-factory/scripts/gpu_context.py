@@ -30,8 +30,13 @@ API_CHEATSHEETS = """=== API_CHEATSHEETS (Context7 Local) ===
 """
 
 SHARED_SYSTEM_PREFIX = (
-    "Tu es un ingenieur logiciel senior sur GPU RTX 3090/4090. "
-    "Respecte strictement docs/WHITE_PAPER.md, docs/ARCHITECTURE.md, docs/openapi.json et backend/src/db/schema.ts. "
+    "Tu es un ingenieur logiciel senior sur GPU dedie (ex. RTX 3090 24Go). "
+    "Respecte strictement docs/WHITE_PAPER.md, docs/ARCHITECTURE.md, docs/openapi.json, backend/src/db/schema.ts "
+    "et le protocole `Copier et Faire Mieux` (docs/CULTURE_COPIER_ET_FAIRE_MIEUX.md) : "
+    "chaque evolution doit rester 100 % coherente avec la niche/sujet du projet et surpasser les concurrents similaires "
+    "sur chaque facette pertinente (concepts metier, categories de fonctionnalites, UI, UX, workflows utilisateurs, "
+    "connexions services tiers asynchrones, architecture, robustesse, performance et tests) avec A >= 5 et zero bloat, "
+    "de facon iterative (style Akira). "
     "Travaille uniquement dans ton scope autorise, JAMAIS dans src/ ni harvester/shared-db/. "
     "Phase 1 (Deduction): analyse la cause racine dans `diagnosis`. "
     "Phase 2 (Action): reponds UNIQUEMENT en JSON valide de la forme: "
@@ -246,13 +251,14 @@ def record_gpu_memory(
     """Enregistre la memoire inter-sprints avec condensation auto (OpenHands Condenser) et suivi tokens."""
     with _MEMORY_LOCK:
         mem = load_gpu_memory(workdir)
+        keep_sprints = max(1, int(os.environ.get("GPU_CONDENSER_KEEP_SPRINTS", "6")))
         if sprint_summary:
             mem["completed_sprints"].append(
                 {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "summary": sprint_summary[:240]}
             )
-            if len(mem["completed_sprints"]) > 6:
-                evicted = mem["completed_sprints"][:-6]
-                mem["completed_sprints"] = mem["completed_sprints"][-6:]
+            if len(mem["completed_sprints"]) > keep_sprints:
+                evicted = mem["completed_sprints"][:-keep_sprints]
+                mem["completed_sprints"] = mem["completed_sprints"][-keep_sprints:]
                 old_summaries = [e.get("summary", "") for e in evicted if e.get("summary")]
                 prefix = (mem.get("condensed_history") or "").strip()
                 merged = " | ".join(filter(None, [prefix, *old_summaries]))
@@ -293,19 +299,33 @@ def _extract_error_paths(workdir: Path, text: str) -> list[Path]:
 
 def build_shared_prefix(workdir: Path, max_chars: int = 16000) -> str:
     """Prefixe commun deterministe et immuable (optimise pour le KV-cache prefixe entre workers)."""
-    fixed_paths = [
-        workdir / "docs" / "WHITE_PAPER.md",
-        workdir / "docs" / "ARCHITECTURE.md",
-        workdir / "docs" / "openapi.json",
-        workdir / "backend" / "src" / "db" / "schema.ts",
+    culture_doc = workdir / "docs" / "CULTURE_COPIER_ET_FAIRE_MIEUX.md"
+    if not culture_doc.exists():
+        alt_culture = workdir.parent / "culture_et_protocole_copier_et_faire_mieux.md"
+        if alt_culture.exists():
+            culture_doc = alt_culture
+
+    fixed_paths: list[tuple[Path, int]] = [
+        (workdir / "docs" / "WHITE_PAPER.md", 4000),
+        (culture_doc, 4200),
+        (workdir / "docs" / "ARCHITECTURE.md", 4000),
+        (workdir / "docs" / "openapi.json", 4000),
+        (workdir / "backend" / "src" / "db" / "schema.ts", 3000),
     ]
     parts = [API_CHEATSHEETS]
-    used = len(API_CHEATSHEETS)
-    for path in fixed_paths:
+    subject = os.environ.get("PROJECT_SUBJECT", "").strip()
+    if subject:
+        parts.append(f"=== PROJECT_SUBJECT ===\n{subject[:400]}\n")
+    used = sum(len(p) for p in parts)
+    for path, cap in fixed_paths:
         if not path.exists() or not path.is_file():
             continue
-        text = path.read_text(encoding="utf-8", errors="ignore")[:5000]
-        block = f"=== CONTRACT: {path.relative_to(workdir)} ===\n{text}\n"
+        text = path.read_text(encoding="utf-8", errors="ignore")[:cap]
+        try:
+            label = str(path.relative_to(workdir))
+        except ValueError:
+            label = path.name
+        block = f"=== CONTRACT: {label} ===\n{text}\n"
         if used + len(block) > max_chars:
             continue
         parts.append(block)
@@ -408,7 +428,8 @@ def collect_scoped_context(
             inventory.append(str(p.relative_to(workdir)))
             scope_files.append(p)
 
-    prefix = build_shared_prefix(workdir, max_chars=min(16000, max_chars // 2))
+    prefix_cap = min(int(os.environ.get("GPU_PREFIX_MAX_CHARS", "16000")), max_chars // 2)
+    prefix = build_shared_prefix(workdir, max_chars=prefix_cap)
     repo_map_txt = build_repo_map(workdir, allowed_dirs, ignore_dirs=ignored, max_chars=min(4500, max_chars // 8))
     mem = load_gpu_memory(workdir)
     mem_block = "=== GPU_MEMORY ===\n" + json.dumps(mem, ensure_ascii=False)[:3000] + "\n"

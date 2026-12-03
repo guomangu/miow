@@ -3,7 +3,7 @@ import { getDb } from './client.js'
 import { externalApiCache } from './schema.js'
 
 export const SPATIAL_CACHE_SOURCE = 'spatial-geohash6'
-export const SPATIAL_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+export const SPATIAL_CACHE_TTL_MS = Math.max(1, Number(process.env.SPATIAL_CACHE_TTL_HOURS || 24)) * 60 * 60 * 1000
 
 export interface CachedSpatialPayload<T> {
   items: T[]

@@ -588,6 +588,7 @@ def main(argv: list[str] | None = None) -> int:
     target_url = args.url or env.get("LOCALHOST_URL") or f"http://localhost:{env.get('PORT', '8081')}"
     routes_raw = args.routes if args.routes is not None else env.get("LOCALHOST_ROUTES", "/")
     wait_sec = args.wait_sec if args.wait_sec is not None else int(env.get("LOCALHOST_WAIT_SEC", "30"))
+    max_assets = int(env.get("VISUAL_QA_MAX_ASSETS", "20"))
     viewports_raw = args.viewports if args.viewports is not None else env.get("BROWSEROS_VIEWPORTS", "1440x900 390x844")
     session_name = args.session_name or env.get("BROWSEROS_SESSION_NAME", "localhost visual qa")
 
@@ -603,7 +604,7 @@ def main(argv: list[str] | None = None) -> int:
     route_audits: list[RouteAudit] = []
     if ready:
         for route in routes:
-            route_audits.append(audit_route(target_url, route))
+            route_audits.append(audit_route(target_url, route, max_assets=max_assets))
 
     total_defects = sum(len(r.defects) for r in route_audits)
     summary = {

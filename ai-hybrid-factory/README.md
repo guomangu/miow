@@ -1,59 +1,70 @@
 # ai-hybrid-factory
 
-Architecture unifiee de boucle de developpement IA hybride (**Fedora 44 Podman 5+ rootless <-> GPU Vast.ai RTX 3090/4090 <-> Git**), integree nativement au monorepo **Expo / Hono / Harvester** et compatible avec la stack VPS **`iCMSVPS` / `cms-host-platform`**.
+Architecture unifiee de boucle de developpement IA hybride (**Hote Multi-OS Linux/macOS/Windows <-> GPU dedie Vast.ai configurable <-> Git**), integree nativement au monorepo **Expo / Hono / Harvester** et compatible avec la stack VPS **`iCMSVPS` / `cms-host-platform`**.
 
-> Voir le manifeste complet du stack optimal (Qualite / Prix / Temps) dans [../README.md](../README.md) et la reference technique vivante dans [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> Voir le manifeste complet du stack optimal (Qualite / Prix / Temps) dans [../README.md](../README.md), le modele d'environnement dans [.env.example](.env.example) et la reference technique dans [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Architecture des Roles IA & Services
 
-- **Hote Multi-OS (Fedora 44 / Debian / macOS / Windows -> Secrets, Integration & QA BrowserOS) :** detient exclusivement les vrais secrets dans `.env`, execute la stack conteneurisee Podman rootless ou Docker Compose (`compose.yaml`, `./start.sh` / `.\start.ps1`, `./stop.sh` / `.\stop.ps1`), realloue les ports libres (`scripts/select-ports.sh`), execute `tests/integration/`, anonymise `fixtures/`, pilote la QA **BrowserOS neo** sur `localhost` (`data-agent-*` + `CustomEvent`) et orchestre le cadrage/amelioration (`scripts/improvement_loop.py`, `scripts/neo_doc_planner.py`).
-- **Worker GPU Vast.ai (RTX 3090 / 4090 — Multi-Agent Autonome) :** recoit uniquement les dossiers non sensibles et `.env.mock` (renomme `.env`), demarre **PostgreSQL 16 + PostGIS** et **Redis 7** nativement sans `systemd` (`scripts/run_gpu_task.sh`), et garde **un modele 32B unique resident en VRAM** (`OLLAMA_NUM_PARALLEL=3` ou vLLM prefix caching) pour executer :
-  1. `GPU Sprint Planner` (`scripts/gpu_planner.py`) : enchaine plusieurs micro-sprints autonomes depuis `docs/WHITE_PAPER.md` + `logs/gpu_memory.json` (avec Memory Condenser + suivi tokens) sans appeler Gemini Neon.
-  2. `Contract Lead` + Workers paralleles (`scripts/gpu_multiagent.py`) : verrouille `backend/src/db/schema.ts` + `docs/openapi.json`, puis code `backend/`, `harvester/` et `frontend/` en sandboxes disjointes avec Repo Map (`scripts/repo_map.py`) et DB/Redis isoles par worker.
-  3. Boucle *Zero Erreur* + `QA & Security Auditor` (`scripts/gpu_runners.py`, `scripts/gpu_planner.py`) : timeouts stricts, capture des stack traces runtime (`logs/ephemeral_*.log`), editions flexibles sans ambiguite (`apply_flexible_edit`), `PolicyGuard` temps reel, `StuckDetector` anti-oscillation, et audit du diff avant cloture.
+- **Hote Multi-OS (Linux Fedora/Debian, macOS, Windows -> Secrets, Integration & QA BrowserOS) :** detient exclusivement les vrais secrets et parametres globaux dans `.env` (temps de cycle, duree totale, GPU cible, cles API), execute la stack conteneurisee Podman rootless ou Docker Desktop (`compose.yaml`, `./start.sh` / `.\start.ps1`, `./stop.sh` / `.\stop.ps1`), realloue les ports libres (`scripts/select-ports.sh`), execute `tests/integration/`, anonymise `fixtures/`, pilote la QA **BrowserOS neo** (`data-agent-*` + `CustomEvent`) et genere des cahiers des charges massifs alignes sur `culture_et_protocole_copier_et_faire_mieux.md` (`scripts/improvement_loop.py`, `scripts/neo_doc_planner.py`).
+- **Worker GPU Vast.ai (GPU dedie configurable `GPU_QUERY` — Multi-Agent Iteratif « Akira ») :** recoit uniquement les dossiers non sensibles, `CULTURE_COPIER_ET_FAIRE_MIEUX.md` et `.env.mock` (renomme `.env`), demarre **PostgreSQL 16 + PostGIS** et **Redis 7** nativement (`scripts/run_gpu_task.sh`), et garde **un modele resident en VRAM** (`OLLAMA_NUM_PARALLEL=3` ou vLLM prefix caching) pour executer :
+  1. `GPU Sprint Planner` (`scripts/gpu_planner.py`) : planifie des micro-sprints massifs et enchaine l'expansion iterative (`GPU_ITERATIVE_EXPANSION=true`) tant qu'il reste du budget temps cycle.
+  2. `Contract Gate` + Workers paralleles (`scripts/gpu_multiagent.py`, `scripts/gpu_transactions.py`) : verrouille `schema.ts` + `openapi.json`, puis code `backend/`, `harvester/` et `frontend/` en sandboxes disjointes avec KV-cache prefixe, inspection `read_files`/`grep`, Repo Map PageRank (`scripts/repo_map.py`) et DB/Redis TCP isoles.
+  3. Boucle *Zero Erreur* + `QA & Security Auditor` (`scripts/gpu_runners.py`, `scripts/gpu_planner.py`) : teardown `os.killpg`, capture runtime (`logs/ephemeral_*.log`), `apply_flexible_edit`, `PolicyGuard` etendu, `StuckDetector`, merge transactionnel avec rollback et re-audit QA.
 - **Compatibilite `iCMSVPS` :** synchronisation et audit etendus aux dossiers `containers/`, `bootstrap/`, `control-plane/`, `templates/`, `mcp-server/`, `fossbilling/`, `install.sh`, `uninstall.sh` et validation multi-langages (`py_compile`, `pytest`, `bash -n`, `php -l`).
+
+## Configuration Principale (`.env` / `.env.example`)
+
+Copiez [`.env.example`](.env.example) vers `.env` (ou lancez `./start.sh` / `.\start.ps1`) pour tout configurer sans modifier le code :
+
+- **Temps d'un cycle :** `CYCLE_DURATION_MIN=30`, `CYCLE_GPU_MARGIN_MIN=4`, `CYCLE_TIMEOUT_GPU=""` (calcule automatiquement si vide).
+- **Temps de developpement complet :** `AUTONOMOUS_MAX_HOURS=72` (alias `TOTAL_DEV_HOURS`), `MAX_CYCLES=0`, `MAX_BUDGET_USD=10.00`.
+- **Carte graphique dediee & LLM :** `GPU_QUERY="RTX_3090"` (alias `DEDICATED_GPU`), `VAST_MIN_VRAM_GB=24`, `VAST_MAX_DPH="0.20"`, `OLLAMA_MODEL="qwen2.5-coder:32b"`.
+- **Cles des services & sujet :** `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `NOTIFY_WEBHOOK_URL`, `PROJECT_SUBJECT`, `COMPETITOR_REPOS`.
 
 ## Structure du Monorepo
 
 ```text
 ai-hybrid-factory/
-├── .env                          # [LOCAL FEDORA UNIQUEMENT] Vrais secrets & ports dynamiques
-├── .env.mock                     # [SYNCHRONISE GPU] Variables simulees completes
+├── .env                          # [LOCAL UNIQUEMENT] Temps, GPU, cles services & ports dynamiques
+├── .env.example                  # Modele complet documente de toutes les variables configurables
+├── .env.mock                     # [SYNCHRONISE GPU] Variables simulees sans secrets
 ├── .vscode/                      # Configuration IDE reproductible (organizeImports, extensions)
-├── compose.yaml                  # Stack Podman 5+ rootless (docker.io/..., service_started, restart: always, :z)
-├── start.sh / stop.sh            # Bootstrap & arret autonomes ($# -eq 0 strict)
+├── compose.yaml                  # Stack Podman / Docker multi-OS (docker.io/..., :z)
+├── start.sh / stop.sh            # Bootstrap & arret Linux/macOS/Git Bash ($# -eq 0 strict)
+├── start.ps1 / stop.ps1          # Wrappers natifs Windows PowerShell
 ├── package.json                  # Workspaces Node (frontend, backend, harvester)
-├── config/factory.conf           # Parametres usine (Multi-Agent GPU, parallelisme, timeouts, budget, QA)
+├── config/factory.conf           # Valeurs par defaut surchargeables par .env
 ├── docs/                         # WHITE_PAPER.md, ARCHITECTURE.md, NEXT_SPRINT.md, openapi.json, rapports
 ├── fixtures/example/             # sample_response.json anonymise
-├── frontend/                     # Expo ~57, Theme, AtomicActionCard, agentProps/CustomEvent, offline-queue
-├── backend/                      # Hono ^4.13, Zod ^4.6, Drizzle ^0.45, GeoHash-6 TTL 24h, /openapi.json
-├── harvester/                    # BullMQ ^5.81, spatial-buffer, executeBatch, symlink shared-db
+├── frontend/                     # Expo ~57, Theme, AtomicActionCard, agentProps/CustomEvent, offline-queue DLQ
+├── backend/                      # Hono ^4.13, Zod ^4.6, Drizzle ^0.45, GeoHash-6, security/rate-limit, /openapi.json
+├── harvester/                    # BullMQ ^5.81, spatial-buffer, cache-invalidation, executeBatch, shared-db
 ├── infra/                        # Dockerfiles qualifies (docker.io/node:22-alpine)
-├── scripts/                      # Supervision, Multi-Agent GPU (context/runners/planner), QA BrowserOS, reset
+├── scripts/                      # Supervision, Multi-Agent GPU, transactions, QA BrowserOS, reset
 └── tests/
-    ├── mocks/external_api_server.mjs  # Serveur HTTP Node natif (:3999)
+    ├── mocks/external_api_server.mjs  # Serveur HTTP Node natif (MOCK_API_PORT)
     ├── unit/                          # Tests unitaires Python & TS/Node (proteges SHA-256)
-    └── integration/                   # Tests d'integration Fedora (.env reel, ports dynamiques)
+    └── integration/                   # Tests d'integration hote (.env reel, ports dynamiques)
 ```
 
 ## Demarrage & Utilisation
 
 ```bash
-# 1. Installation des dependances systeme (depuis la racine du depot parent)
+# 1. Installation des dependances systeme multi-OS (Windows PowerShell: .\install.ps1)
 ./install.sh
 
-# 2. Demarrage / arret de la stack locale Podman rootless sur Fedora 44
+# 2. Demarrage / arret de la stack locale (Windows PowerShell: .\start.ps1 / .\stop.ps1)
 cd ai-hybrid-factory
 ./start.sh
 ./stop.sh
 
-# 3. Generer le contrat OpenAPI & verifier les tests sans dependances externes
-node scripts/generate_openapi.mjs
+# 3. Generer/verifier le contrat OpenAPI & lancer les tests unitaires
+node scripts/generate_openapi.mjs --check
 python3 -m unittest discover -s tests/unit -p 'test_*.py' -v
 node --experimental-strip-types --test tests/unit/contracts.test.ts
 
-# 4. Boucle hybride Fedora <-> Vast.ai (single ou multi-heures autonome)
+# 4. Boucle hybride Multi-OS <-> Vast.ai (1 cycle ou mode autonome multi-heures)
 scripts/vast_supervisor.sh
 scripts/vast_supervisor.sh --autonomous
 scripts/antigravity_hook.sh --qa          # QA localhost + BrowserOS + audit Copier et Faire Mieux

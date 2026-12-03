@@ -25,7 +25,7 @@ $$S = \frac{I \times A}{E}$$
 | 9 | Cache GeoHash-6 jamais invalide/purge, `AUTH_SECRET` dormant, queue FIFO bloquee | Hono (`MIT`), TanStack Query (`MIT`) | **30.00** | Invalidation cellulaire harvester + purge paresseuse, `X-Request-Id`/Bearer/rate-limit, DLQ 4xx |
 
 <!-- AUTO-IMPROVEMENT-SYNC-START -->
-## Synthese d'Iteration Continue (Mise a jour : 2026-12-03T17:48:03Z)
+## Synthese d'Iteration Continue (Mise a jour : 2026-12-03T19:06:24Z)
 
 - **Etat QA Localhost / BrowserOS :** Non execute
 - **Ameliorations retenues :** 27 | **Rejetees (A < 5) :** 0
@@ -48,19 +48,19 @@ $$S = \frac{I \times A}{E}$$
 | 12 | [Audit Interne] Ajouter tests unitaires pour harvester/src/core/queue-manager.ts | Audit Interne (Phase 1) (`INTERNAL`) | Couvrir harvester/src/core/queue-manager.ts dans tests/unit/ | **36.00** (I=8, A=9, E=2) | Licence compatible (INTERNAL -> MIT) |
 | 13 | [Audit Interne] Ajouter tests unitaires pour harvester/src/db/cache-invalidation.ts | Audit Interne (Phase 1) (`INTERNAL`) | Couvrir harvester/src/db/cache-invalidation.ts dans tests/unit/ | **36.00** (I=8, A=9, E=2) | Licence compatible (INTERNAL -> MIT) |
 | 14 | [Audit Interne] Ajouter tests unitaires pour harvester/src/db/client.ts | Audit Interne (Phase 1) (`INTERNAL`) | Couvrir harvester/src/db/client.ts dans tests/unit/ | **36.00** (I=8, A=9, E=2) | Licence compatible (INTERNAL -> MIT) |
-| 15 | [Audit Scripts] Modulariser scripts/common.sh (288 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 15 | [Audit Scripts] Modulariser scripts/common.sh (305 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
 | 16 | [Audit Scripts] Modulariser scripts/ensure-dependencies.sh (235 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 17 | [Audit Scripts] Modulariser scripts/gpu_context.py (463 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 18 | [Audit Scripts] Modulariser scripts/gpu_dev_loop.py (528 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 19 | [Audit Scripts] Modulariser scripts/gpu_multiagent.py (437 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 20 | [Audit Scripts] Modulariser scripts/gpu_planner.py (291 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 17 | [Audit Scripts] Modulariser scripts/gpu_context.py (484 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 18 | [Audit Scripts] Modulariser scripts/gpu_dev_loop.py (541 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 19 | [Audit Scripts] Modulariser scripts/gpu_multiagent.py (478 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 20 | [Audit Scripts] Modulariser scripts/gpu_planner.py (308 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
 | 21 | [Audit Scripts] Modulariser scripts/gpu_runners.py (507 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 22 | [Audit Scripts] Modulariser scripts/improvement_loop.py (592 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 23 | [Audit Scripts] Modulariser scripts/neo_doc_planner.py (404 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 22 | [Audit Scripts] Modulariser scripts/improvement_loop.py (673 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 23 | [Audit Scripts] Modulariser scripts/neo_doc_planner.py (460 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
 | 24 | [Audit Scripts] Modulariser scripts/repo_map.py (229 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 25 | [Audit Scripts] Modulariser scripts/run_gpu_task.sh (385 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 26 | [Audit Scripts] Modulariser scripts/vast_supervisor.sh (1019 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 27 | [Audit Scripts] Modulariser scripts/visual_qa_probe.py (659 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 25 | [Audit Scripts] Modulariser scripts/run_gpu_task.sh (412 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 26 | [Audit Scripts] Modulariser scripts/vast_supervisor.sh (1042 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 27 | [Audit Scripts] Modulariser scripts/visual_qa_probe.py (660 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des modules specialises pour reduire le contexte LLM | **10.00** (I=5, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
 
 ### Prochaine Action Immediate
 

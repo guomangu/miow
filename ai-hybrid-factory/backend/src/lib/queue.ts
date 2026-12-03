@@ -7,7 +7,7 @@ export interface HarvestJobPayload {
   parentId?: string
 }
 
-const DEDUPE_WINDOW_MS = 60_000
+const DEDUPE_WINDOW_MS = Math.max(1_000, Number(process.env.HARVEST_DEDUPE_WINDOW_MS || 60_000))
 const queues = new Map<string, Queue<HarvestJobPayload>>()
 
 export function queueName(adapterName: string): string {

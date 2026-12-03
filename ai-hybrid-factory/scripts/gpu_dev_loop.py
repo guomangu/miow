@@ -96,16 +96,25 @@ def log(message: str) -> None:
 
 
 def _parse_env_file() -> dict[str, str]:
-    env = os.environ.copy()
-    env_path = WORKDIR / ".env"
-    if env_path.exists():
-        for raw in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            env.setdefault(k.strip(), v.strip().strip('"').strip("'"))
-    return env
+    from env_loader import load_factory_env  # noqa: E402
+
+    return load_factory_env(WORKDIR)
+
+
+def _parse_duration_sec(raw: str, fallback_sec: int) -> int:
+    val = (raw or "").strip().lower()
+    if not val or val == "auto":
+        return fallback_sec
+    try:
+        if val.endswith("h"):
+            return int(val[:-1]) * 3600
+        if val.endswith("m"):
+            return int(val[:-1]) * 60
+        if val.endswith("s"):
+            return int(val[:-1])
+        return int(val)
+    except ValueError:
+        return fallback_sec
 
 
 def _step_typecheck(env: dict[str, str]) -> tuple[bool, list[str]]:
@@ -424,7 +433,11 @@ def _write_summary(status: str, iterations: int, changed: list[str], note: str) 
 
 def main() -> int:
     start_ts = time.monotonic()
-    soft_deadline = start_ts + max(CYCLE_DURATION_MIN * 60 - 60, 60)
+    env_cfg = _parse_env_file()
+    margin_sec = int(env_cfg.get("GPU_DEADLINE_MARGIN_SEC", "90"))
+    cycle_min = int(env_cfg.get("CYCLE_DURATION_MIN", str(CYCLE_DURATION_MIN)))
+    gpu_budget_sec = _parse_duration_sec(env_cfg.get("CYCLE_TIMEOUT_GPU", ""), max(cycle_min * 60 - 240, 120))
+    soft_deadline = start_ts + max(gpu_budget_sec - margin_sec, 60)
 
     unit_dir = WORKDIR / "tests" / "unit"
     existing_tests = (
@@ -439,7 +452,7 @@ def main() -> int:
 
         rc, changed, note = run_multiagent_session(
             workdir=WORKDIR,
-            base_env=_parse_env_file(),
+            base_env=env_cfg,
             api_url=OLLAMA_API_URL,
             configured_model=OLLAMA_MODEL,
             existing_tests=existing_tests,

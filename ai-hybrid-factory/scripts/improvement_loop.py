@@ -277,47 +277,126 @@ def _detect_local_license(repo_dir: Path) -> str:
     return "UNKNOWN"
 
 
-def _analyze_local_competitor_axes(local_path: Path) -> list[tuple[str, str, str, int, int, int]]:
-    """Disseque un depot concurrent local selon les 6 axes du protocole Copier et Faire Mieux."""
+def _extract_topic_keywords(workdir: Path, env: dict[str, str]) -> set[str]:
+    """Extrait les mots-cles metier depuis PROJECT_SUBJECT et docs/WHITE_PAPER.md."""
+    raw = env.get("PROJECT_SUBJECT", "")
+    wp = workdir / "docs" / "WHITE_PAPER.md"
+    if wp.exists():
+        raw += "\n" + wp.read_text(encoding="utf-8", errors="ignore")[:2500]
+    stop = {"pour", "dans", "avec", "sans", "plus", "tout", "tous", "cette", "plateforme", "build", "using"}
+    tokens = {t.lower() for t in re.findall(r"[A-Za-z0-9_-]{4,}", raw) if t.lower() not in stop}
+    return tokens
+
+
+def _topic_alignment_bonus(text: str, topic_keywords: set[str] | None, base_align: int) -> int:
+    if not topic_keywords:
+        return base_align
+    lower = text.lower()
+    hits = sum(1 for kw in topic_keywords if kw in lower)
+    return min(10, base_align + (1 if hits >= 2 else 0))
+
+
+def _analyze_local_competitor_axes(
+    local_path: Path,
+    topic_keywords: set[str] | None = None,
+) -> list[tuple[str, str, str, int, int, int]]:
+    """Disseque un depot concurrent local selon les 10 facettes du protocole Copier et Faire Mieux."""
     findings: list[tuple[str, str, str, int, int, int]] = []
-    if (local_path / ".github" / "workflows").exists() or (local_path / "tests").exists():
+    readme_txt = ""
+    for name in ("README.md", "readme.md"):
+        if (local_path / name).exists():
+            readme_txt = (local_path / name).read_text(encoding="utf-8", errors="ignore")[:3000]
+            break
+
+    def _has_any(paths: tuple[str, ...]) -> bool:
+        return any((local_path / rel).exists() for rel in paths)
+
+    if _has_any((".github/workflows", "tests")):
         findings.append(
             (
                 "quality",
                 f"[Harvest {local_path.name}] Adopter bonnes pratiques CI/Tests",
                 "Reecrire de zero des checks CI/tests unitaires sans dependance superflue",
                 7,
-                8,
+                _topic_alignment_bonus(readme_txt, topic_keywords, 8),
                 3,
             )
         )
-    if (local_path / ".pre-commit-config.yaml").exists() or (local_path / "ruff.toml").exists() or (local_path / "eslint.config.js").exists():
+    if _has_any((".pre-commit-config.yaml", "ruff.toml", "eslint.config.js")):
         findings.append(
             (
                 "robustness",
                 f"[Harvest {local_path.name}] Renforcer lint/policy statique pre-commit",
                 "Integrer les regles critiques dans PolicyGuard sans alourdir la stack",
                 7,
-                9,
+                _topic_alignment_bonus(readme_txt, topic_keywords, 9),
                 2,
             )
         )
-    if any((local_path / f).exists() for f in ("docs/ARCHITECTURE.md", "CONTRIBUTING.md", "Makefile")):
+    if _has_any(("docs/ARCHITECTURE.md", "CONTRIBUTING.md", "Makefile")):
         findings.append(
             (
                 "dx",
                 f"[Harvest {local_path.name}] Ameliorer DX et ergonomie Makefile/CLI",
                 "Exposer des cibles deterministes et des exemples d'usage clairs",
                 6,
-                8,
+                _topic_alignment_bonus(readme_txt, topic_keywords, 8),
                 2,
+            )
+        )
+    if _has_any(("src/theme", "src/components", "frontend/src/components", "design-system", "tailwind.config.js", "tailwind.config.ts")):
+        findings.append(
+            (
+                "ui",
+                f"[Harvest {local_path.name}] Transmuter patterns UI & Design System de la niche",
+                "Adapter hierarchie visuelle, contrastes, tokens et etats vides/erreur en composants atomiques <= 100 lignes",
+                8,
+                _topic_alignment_bonus(readme_txt, topic_keywords, 8),
+                3,
+            )
+        )
+    if _has_any(("e2e", "playwright", "cypress", "src/flows", "src/workflows", "src/onboarding")):
+        findings.append(
+            (
+                "ux-workflows",
+                f"[Harvest {local_path.name}] Ameliorer UX & workflows utilisateurs bout-en-bout",
+                "Simplifier les parcours critiques, la reprise hors-ligne/erreur et la verification BrowserOS interactive",
+                8,
+                _topic_alignment_bonus(readme_txt, topic_keywords, 9),
+                3,
+            )
+        )
+    if _has_any(("src/adapters", "src/integrations", "src/connectors", "src/providers", "adapters", "integrations", "webhooks")):
+        findings.append(
+            (
+                "integrations",
+                f"[Harvest {local_path.name}] Enrichir connexions services tiers & adaptateurs",
+                "Encapsuler de nouvelles integrations de la niche derriere des adaptateurs asynchrones (202 Accepted, retries, Zero-Secret)",
+                8,
+                _topic_alignment_bonus(readme_txt, topic_keywords, 8),
+                3,
+            )
+        )
+    if _has_any(("openapi.json", "openapi.yaml", "schema.prisma", "src/domain", "src/models", "docs/WHITE_PAPER.md")):
+        findings.append(
+            (
+                "concepts-features",
+                f"[Harvest {local_path.name}] Enrichir concepts metier & categories fonctionnelles",
+                "Integrer les entites et categories fonctionnelles manquantes en restant strictement aligne sur WHITE_PAPER.md",
+                8,
+                _topic_alignment_bonus(readme_txt, topic_keywords, 8),
+                3,
             )
         )
     return findings
 
 
-def harvest_competitors(repos_raw: str, known_titles: set[str] | None = None) -> list[CandidateImprovement]:
-    """Phase 2 : Extraction concurrentielle multi-axes depuis COMPETITOR_REPOS avec deduplication."""
+def harvest_competitors(
+    repos_raw: str,
+    known_titles: set[str] | None = None,
+    topic_keywords: set[str] | None = None,
+) -> list[CandidateImprovement]:
+    """Phase 2 : Extraction concurrentielle multi-axes depuis COMPETITOR_REPOS avec deduplication et sujet."""
     items: list[CandidateImprovement] = []
     seen = {t.strip().lower() for t in (known_titles or set()) if t.strip()}
     entries = [r.strip() for r in repos_raw.replace(",", " ").split() if r.strip()]
@@ -325,7 +404,7 @@ def harvest_competitors(repos_raw: str, known_titles: set[str] | None = None) ->
         local_path = Path(entry)
         if local_path.exists() and local_path.is_dir():
             lic = _detect_local_license(local_path)
-            for cat, title, how_better, imp, align, eff in _analyze_local_competitor_axes(local_path):
+            for cat, title, how_better, imp, align, eff in _analyze_local_competitor_axes(local_path, topic_keywords):
                 if title.lower() in seen:
                     continue
                 seen.add(title.lower())
@@ -352,6 +431,7 @@ def harvest_competitors(repos_raw: str, known_titles: set[str] | None = None) ->
                         meta = json.loads(resp.read().decode("utf-8"))
                     lic = (meta.get("license") or {}).get("spdx_id") or "UNKNOWN"
                     desc = meta.get("description") or "patterns architecture et DX"
+                    align = _topic_alignment_bonus(desc, topic_keywords, 7)
                     title = f"[Harvest {parts[1]}] Evaluer patterns DX/Robustesse"
                     if title.lower() not in seen:
                         seen.add(title.lower())
@@ -361,7 +441,7 @@ def harvest_competitors(repos_raw: str, known_titles: set[str] | None = None) ->
                                 source=entry,
                                 how_better=f"Transmuter de zero les bonnes idees ({desc[:80]}) dans notre stack",
                                 impact=6,
-                                dna_alignment=7,
+                                dna_alignment=align,
                                 effort=4,
                                 source_license=lic,
                                 category="competitive-harvest",
@@ -494,8 +574,8 @@ def sync_audit_markdown(
         "* **Identite & Forces a preserver :** Monorepo Expo / Hono / Harvester (et compatibilite iCMSVPS), securite Zero-Secret on GPU, execution rootless Podman sur Fedora 44.\n"
         "* **Defauts & Manques critiques identifies :**\n"
         "  * Consulter `docs/CYCLE_REPORT.md` (integration reelle) et `docs/VISUAL_DEFECTS_REPORT.md` (defauts visuels BrowserOS sur localhost).\n\n"
-        "### 2. Synthese des Meilleures Qualites Concurrentes (Harvesting)\n"
-        "* *(Completer lors de chaque analyse concurrentielle sur les 6 axes : Architecture, Fonctionnalites, DX, Robustesse, Performance, Qualite — en verifiant la licence open source.)*\n\n"
+        "### 2. Synthese des Meilleures Qualites Concurrentes de la Niche (Harvesting Multi-Facettes)\n"
+        "* *(Completer lors de chaque analyse de concurrents de la meme niche sur les 10 facettes : Concepts & Modele Mental, Categories de Fonctionnalites, UI & Design System, UX & Micro-Interactions, Workflows Utilisateurs E2E, Connexions Services Tiers, Architecture & Modularite, Robustesse & Securite, Performance, Qualite/DX/Tests — en verifiant la licence open source.)*\n\n"
         f"{block}\n"
     )
     audit_path.write_text(template, encoding="utf-8")
@@ -565,10 +645,11 @@ def main(argv: list[str] | None = None) -> int:
             localhost_status = "Rapport QA illisible"
 
     known_titles = load_implemented_titles(candidates_json)
+    topic_keywords = _extract_topic_keywords(workdir, env)
     candidates = (
         load_visual_defect_candidates(qa_json)
         + audit_internal_codebase(workdir, max_file_lines=int(env.get("GPU_MAX_FILE_LINES", "100")))
-        + harvest_competitors(env.get("COMPETITOR_REPOS", ""), known_titles=known_titles)
+        + harvest_competitors(env.get("COMPETITOR_REPOS", ""), known_titles=known_titles, topic_keywords=topic_keywords)
         + load_json_candidates(candidates_json)
     )
     accepted, rejected = prioritize_candidates(

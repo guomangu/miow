@@ -19,13 +19,7 @@ const memoryStore = new Map<string, string>()
 function resolveStorage(custom?: StorageLike): StorageLike {
   if (custom) return custom
   const ls = (globalThis as { localStorage?: StorageLike }).localStorage
-  if (ls) return ls
-  return {
-    getItem: (k) => memoryStore.get(k) ?? null,
-    setItem: (k, v) => {
-      memoryStore.set(k, v)
-    },
-  }
+  return ls ?? { getItem: (k) => memoryStore.get(k) ?? null, setItem: (k, v) => { memoryStore.set(k, v) } }
 }
 
 function readList(key: string, storage?: StorageLike): QueuedMutation[] {
@@ -39,13 +33,8 @@ function readList(key: string, storage?: StorageLike): QueuedMutation[] {
   }
 }
 
-export function readOfflineQueue(storage?: StorageLike): QueuedMutation[] {
-  return readList(QUEUE_KEY, storage)
-}
-
-export function readDeadLetterQueue(storage?: StorageLike): QueuedMutation[] {
-  return readList(DEAD_LETTER_KEY, storage)
-}
+export const readOfflineQueue = (storage?: StorageLike): QueuedMutation[] => readList(QUEUE_KEY, storage)
+export const readDeadLetterQueue = (storage?: StorageLike): QueuedMutation[] => readList(DEAD_LETTER_KEY, storage)
 
 function pushDeadLetter(item: QueuedMutation, storage?: StorageLike): void {
   const store = resolveStorage(storage)
@@ -69,11 +58,13 @@ export function enqueueOfflineAction(
 
 const isPermanentClientError = (status: number): boolean => status >= 400 && status < 500 && status !== 408 && status !== 429
 
+const DEFAULT_MAX_RETRIES = Math.max(1, Number((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.OFFLINE_QUEUE_MAX_RETRIES || 5))
+
 /** Rejoue la file FIFO en isolant les erreurs 4xx permanentes / retries epuises (anti poison-pill). */
 export async function flushOfflineQueue(
   fetchImpl: typeof fetch = fetch,
   storage?: StorageLike,
-  maxRetries = 5
+  maxRetries = DEFAULT_MAX_RETRIES
 ): Promise<{ flushed: number; remaining: number }> {
   const store = resolveStorage(storage)
   const queue = readOfflineQueue(store)

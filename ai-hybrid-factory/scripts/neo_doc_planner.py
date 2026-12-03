@@ -24,12 +24,30 @@ from gpu_context import urlopen_no_proxy  # noqa: E402
 GEMINI_DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
 SYSTEM_PROMPT = (
-    "Tu es l'architecte Antigravity utilisant le modele Gemini Neon en raisonnement High. "
-    "Concois des plans de developpement et de corrections clairs, atomiques et testables dans NEXT_SPRINT.md "
-    "pour qu'un agent rapide sur RTX 3090/4090 les implemente dans frontend/, backend/, harvester/ (ou dossiers iCMSVPS) et tests/unit/. "
+    "Tu es l'architecte principal Antigravity utilisant le modele Gemini Neon en raisonnement High. "
+    "Ton role est de concevoir dans NEXT_SPRINT.md un cahier des charges MASSIF, multi-couches et directement executable, "
+    "calibre pour occuper pleinement les workers paralleles de la carte GPU dediee pendant toute la duree du cycle "
+    "(frontend/, backend/, harvester/, infra/, tests/unit/ ou dossiers iCMSVPS). "
+    "COEUR STRATEGIQUE : applique strictement `culture_et_protocole_copier_et_faire_mieux.md` : "
+    "analyse les concurrents de la MEME NICHE sur chaque facette — concepts et modele metier, categories de fonctionnalites, "
+    "UI/Design System, UX/micro-interactions, workflows utilisateurs bout-en-bout, connexions aux services tiers, architecture, "
+    "robustesse, performance et qualite — en restant 100 % coherent avec WHITE_PAPER.md / PROJECT_SUBJECT "
+    "(sans bloat, A >= 5, S = I*A/E, licences compatibles) et en faisant evoluer le produit de facon iterative (style Akira). "
+    "Decoupe le plan par domaine (Contract Lead, Backend, Harvester/Integrations, Frontend UI/UX/Workflows, Tests/QA) avec au moins 5 chantiers riches. "
     "Reponds UNIQUEMENT en JSON valide : "
     '{"next_sprint_md": "...", "architecture_note": "...", "done": false, "done_reason": "..."}.'
 )
+
+
+def _find_culture_doc(workdir: Path) -> Path | None:
+    for cand in (
+        workdir / "docs" / "CULTURE_COPIER_ET_FAIRE_MIEUX.md",
+        workdir / "culture_et_protocole_copier_et_faire_mieux.md",
+        workdir.parent / "culture_et_protocole_copier_et_faire_mieux.md",
+    ):
+        if cand.exists() and cand.is_file():
+            return cand
+    return None
 
 
 def _read_bounded(path: Path, limit: int = 8000) -> str:
@@ -239,23 +257,35 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
             pass
 
     integration_failed = "Resultat global : ECHEC" in cycle_report
-    top_action = ""
+    top_actions: list[str] = []
     if audit_path.exists():
         for line in audit_path.read_text(encoding="utf-8").splitlines():
             if line.startswith("**Priorite #1"):
-                top_action = line
+                top_actions.append(line)
+            elif line.startswith("| ") and "**" in line and not line.startswith("| Priorite"):
+                cols = [c.strip() for c in line.strip("|").split("|")]
+                if len(cols) >= 5 and cols[0].isdigit():
+                    top_actions.append(f"Priorite #{cols[0]} ({cols[4]}): {cols[1]} — {cols[3]}")
+            if len(top_actions) >= 6:
                 break
+    top_action = top_actions[0] if top_actions else ""
+
+    cycle_min = env.get("CYCLE_DURATION_MIN", "30")
+    total_hours = env.get("AUTONOMOUS_MAX_HOURS", "72")
+    dedicated_gpu = env.get("GPU_QUERY", "RTX_3090")
+    subject = env.get("PROJECT_SUBJECT", "").strip() or "coherence WHITE_PAPER.md"
+    competitors = env.get("COMPETITOR_REPOS", "").strip() or "(benchmarking open source du meme sujet)"
 
     objectives: list[str] = []
     if not has_code:
-        objectives.append("Initialiser les services dans `backend/`, `harvester/`, `frontend/` (ou le stack cible) selon `docs/ARCHITECTURE.md`.")
+        objectives.append("Initialiser les services complets dans `backend/`, `harvester/`, `frontend/` (ou le stack cible) selon `docs/ARCHITECTURE.md` et `docs/WHITE_PAPER.md`.")
     if not has_tests:
-        objectives.append("Creer les premiers tests unitaires dans `tests/unit/`.")
+        objectives.append("Creer une couverture de tests unitaires complete dans `tests/unit/` (contrats, cas limites, securite).")
     if integration_failed:
         objectives.append("Corriger en priorite les erreurs d'integration signalees dans `docs/CYCLE_REPORT.md`.")
     if qa_auditor_failed:
         objectives.append(
-            "Corriger les remarques QA & Securite de `logs/qa_feedback.md` : " + (" ; ".join(qa_auditor_items[:3]) or "voir logs/qa_feedback.md")
+            "Corriger les remarques QA & Securite de `logs/qa_feedback.md` : " + (" ; ".join(qa_auditor_items[:4]) or "voir logs/qa_feedback.md")
         )
     if gpu_failed:
         objectives.append("Resoudre l'echec ou stagnation du dernier cycle GPU (`logs/gpu_cycle_summary.json`).")
@@ -263,22 +293,32 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
         objectives.append(
             "Corriger les defauts visuels/HTML detectes sur localhost : " + " ; ".join(defects[:5])
         )
-    if top_action:
-        objectives.append(f"Appliquer l'amelioration prioritaire issue du protocole Copier et Faire Mieux : {top_action}")
-    if not objectives:
-        objectives.append("Maintenir et etendre les services dans `backend/`, `harvester/`, `frontend/` et les tests dans `tests/unit/`.")
+    for act in top_actions[:5]:
+        objectives.append(f"[Copier et Faire Mieux] {act}")
+    objectives.extend(
+        [
+            f"[Concepts & Categories Fonctionnelles] Enrichir le modele metier, les entites Drizzle/OpenAPI et les familles fonctionnelles manquantes par rapport aux leaders de la niche ({subject}).",
+            f"[Connexions Services Tiers & Harvester] Ajouter ou durcir des adaptateurs tiers asynchrones (202 Accepted, retries, rate-limit, fixtures anonymisees, 0 secret GPU, EPSG:4326 & invalidation GeoHash-6) inspires de : {competitors}.",
+            "[UI & Design System] Elever la hierarchie visuelle, les tokens, les etats vides/chargement/erreur et le responsive desktop (1440x900) / mobile (390x844) en composants <= 100 lignes.",
+            "[UX & Workflows Utilisateurs E2E] Fluidifier les parcours bout-en-bout (onboarding, recherche/action, reprise hors-ligne DLQ, accessibilite a11y, sémantique `data-agent-*` & `CustomEvent` verifiee par BrowserOS).",
+            f"[Expansion Iterative Akira] Enchainer toutes les facettes a plus fort score S=(I*A)/E (sources : {competitors}) sans bloat tant qu'il reste du budget temps dans ce cycle ({cycle_min}m / enveloppe {total_hours}h sur `{dedicated_gpu}`).",
+        ]
+    )
 
     neo_model = env.get("NEO_MODEL", "gemini-neon")
     effort = env.get("NEO_REASONING_EFFORT", "high")
     gpu_model = env.get("OLLAMA_MODEL") or env.get("MODEL_NAME", "qwen2.5-coder:32b")
     sprint_lines = [
-        "# Prochain sprint (concu par Antigravity / Gemini Neon)",
+        "# Prochain sprint massif (concu par Antigravity / Gemini Neon)",
         "",
         f"- **Modele concepteur :** `{neo_model}` (raisonnement `{effort}`, synthese deterministe)",
-        f"- **Modele executeur GPU :** `{gpu_model}`",
+        f"- **GPU dediee & executeur :** `{dedicated_gpu}` -> `{gpu_model}`",
+        f"- **Budget temps :** cycle `{cycle_min} min` | developpement complet `{total_hours} h`",
+        f"- **Sujet & coherence :** {subject}",
+        f"- **Protocole :** `culture_et_protocole_copier_et_faire_mieux.md` (expansion iterative Akira)",
         f"- **Genere le :** {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}",
         "",
-        "## Objectifs pour le cycle GPU",
+        "## Objectifs massifs multi-domaines pour le cycle GPU",
         "",
     ]
     for idx, obj in enumerate(objectives, start=1):
@@ -286,14 +326,17 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
     sprint_lines.extend(
         [
             "",
-            "## Criteres de validation",
-            "- Verification TypeScript (`tsc --noEmit`), build Expo Web et tests unitaires `tests/unit/` OK.",
-            "- La stack Podman rootless (`./start.sh`) et la QA BrowserOS (`docs/VISUAL_DEFECTS_REPORT.md`) sont conformes.",
+            "## Criteres de validation & coherence",
+            "- Verification TypeScript (`tsc --noEmit`), parite `generate_openapi.mjs --check`, build Expo Web et tests unitaires `tests/unit/` OK.",
+            "- Chaque module applicatif reste `<= 100` lignes (SRP), aligne sur `WHITE_PAPER.md` (`A >= 5`), sans dependance superflue ni regression.",
+            "- La stack conteneurisee (`./start.sh`) et la QA BrowserOS (`docs/VISUAL_DEFECTS_REPORT.md`) sont conformes.",
         ]
     )
 
+    iterative_on = env.get("GPU_ITERATIVE_EXPANSION", "true").lower() == "true"
     ready_to_finish = (
-        has_code
+        (not iterative_on)
+        and has_code
         and has_tests
         and (not integration_failed)
         and (not qa_auditor_failed)
@@ -321,8 +364,21 @@ def main(argv: list[str] | None = None) -> int:
     neo_model = env.get("NEO_MODEL", "gemini-neon")
     effort = env.get("NEO_REASONING_EFFORT", "high")
 
+    culture_path = _find_culture_doc(workdir)
+    culture_text = _read_bounded(culture_path, 7500) if culture_path else "(protocole Copier et Faire Mieux absent)"
+    runtime_cfg = (
+        f"CYCLE_DURATION_MIN={env.get('CYCLE_DURATION_MIN', '30')}\n"
+        f"AUTONOMOUS_MAX_HOURS={env.get('AUTONOMOUS_MAX_HOURS', '72')}\n"
+        f"GPU_QUERY={env.get('GPU_QUERY', 'RTX_3090')}\n"
+        f"GPU_WORKERS={env.get('GPU_WORKERS', '3')}\n"
+        f"PROJECT_SUBJECT={env.get('PROJECT_SUBJECT', '')}\n"
+        f"COMPETITOR_REPOS={env.get('COMPETITOR_REPOS', '')}"
+    )
+
     context_blob = "\n\n".join(
         [
+            "=== ENV_TIMING_AND_SUBJECT ===\n" + runtime_cfg,
+            "=== CULTURE_COPIER_ET_FAIRE_MIEUX ===\n" + culture_text,
             "=== WHITE_PAPER ===\n" + _read_bounded(workdir / "docs" / "WHITE_PAPER.md", 3500),
             "=== OPENAPI_CONTRACT ===\n" + _read_bounded(workdir / "docs" / "openapi.json", 3000),
             "=== GPU_MEMORY ===\n" + _read_bounded(workdir / "logs" / "gpu_memory.json", 2500),

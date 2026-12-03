@@ -14,7 +14,7 @@ export interface LocationsFilter {
   offset: number
 }
 
-const PURGE_INTERVAL_MS = 15 * 60 * 1000
+const PURGE_INTERVAL_MS = Math.max(1, Number(process.env.CACHE_PURGE_INTERVAL_MIN || 15)) * 60 * 1000
 let lastLazyPurgeAt = 0
 
 const locationColumns = {
