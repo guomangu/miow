@@ -1,12 +1,30 @@
+# Secrets & etats locaux
 .env
-outputs_ia/
-logs/
+frontend/.env
 .CYCLE_COUNT
 .DONE
 .BUDGET_SPENT_USD
 .STAGNATION_COUNT
 .LAST_ERROR_HASH
 .ACTIVE_INSTANCE_ID
+
+# Dependances & builds
+**/node_modules/
+node_modules
+dist
+frontend/dist
+.expo
+*.tsbuildinfo
+
+# Persistance locale Podman rootless & journaux
+data
+.logs
+logs
+outputs_ia
+*.dump
+
+# Python & caches
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/

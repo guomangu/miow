@@ -1,0 +1,24 @@
+{
+  "source": "example",
+  "external_id": "example-place-001",
+  "id": "example-place-001",
+  "label": "Place de la Republique (Fixture)",
+  "description": "Donnee de demonstration anonymisee pour le developpement hors-ligne sur GPU.",
+  "latitude": 48.8675,
+  "longitude": 2.3638,
+  "photos": [],
+  "items": [
+    {
+      "source": "example",
+      "external_id": "example-place-001",
+      "id": "example-place-001",
+      "label": "Place de la Republique (Fixture)",
+      "latitude": 48.8675,
+      "longitude": 2.3638
+    }
+  ],
+  "meta": {
+    "timestamp": "2026-01-01T00:00:00Z",
+    "anonymized": true
+  }
+}

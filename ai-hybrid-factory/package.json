@@ -1,0 +1,16 @@
+{
+  "name": "ai-hybrid-factory-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "frontend",
+    "backend",
+    "harvester"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test:unit": "npx tsx --test tests/unit/*.test.ts",
+    "test:integration": "npx tsx --test tests/integration/*.test.ts",
+    "build:frontend": "npm run build -w frontend"
+  }
+}

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "[ERR] ${BASH_SOURCE[0]}:${LINENO} : ${BASH_COMMAND}" >&2' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FACTORY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -11,7 +12,7 @@ source "$SCRIPT_DIR/common.sh"
 load_factory_config "$FACTORY_DIR"
 
 BROWSEROS_ENABLED="${BROWSEROS_ENABLED:-auto}"
-LOCALHOST_URL="${LOCALHOST_URL:-http://localhost:8080}"
+LOCALHOST_URL="${LOCALHOST_URL:-http://localhost:${PORT:-8081}}"
 LOCALHOST_WAIT_SEC="${LOCALHOST_WAIT_SEC:-30}"
 LOCALHOST_ROUTES="${LOCALHOST_ROUTES:-/}"
 BROWSEROS_VIEWPORTS="${BROWSEROS_VIEWPORTS:-1440x900 390x844}"
@@ -31,11 +32,16 @@ cleanup_localhost() {
     kill "$STARTED_BG_PID" 2>/dev/null || true
     rm -f "$PID_FILE"
   fi
-  if [ "$STOP_LOCALHOST_AFTER_QA" = "true" ] && [ "$STARTED_COMPOSE" -eq 1 ] && command -v podman-compose >/dev/null 2>&1; then
-    local env_flag=()
-    [ -f "$FACTORY_DIR/.env" ] && env_flag=(--env-file "$FACTORY_DIR/.env")
-    podman-compose "${env_flag[@]}" down >/dev/null 2>&1 || true
+  if [ "$STOP_LOCALHOST_AFTER_QA" = "true" ] && [ "$STARTED_COMPOSE" -eq 1 ]; then
+    if [ -x "$FACTORY_DIR/stop.sh" ]; then
+      "$FACTORY_DIR/stop.sh" >/dev/null 2>&1 || true
+    elif [ -f "$SCRIPT_DIR/compose-lib.sh" ]; then
+      # shellcheck source=compose-lib.sh
+      source "$SCRIPT_DIR/compose-lib.sh"
+      compose_down >/dev/null 2>&1 || true
+    fi
   fi
+  return 0
 }
 trap cleanup_localhost EXIT
 
@@ -54,11 +60,15 @@ PY
 }
 
 has_web_target() {
-  [ -n "$LOCALHOST_START_CMD" ] && return 0
-  [ -f "$FACTORY_DIR/src/Dockerfile" ] && return 0
-  [ -f "$FACTORY_DIR/src/package.json" ] && return 0
-  [ -f "$FACTORY_DIR/src/index.html" ] && return 0
-  is_localhost_up && return 0
+  if [ -n "$LOCALHOST_START_CMD" ]; then
+    return 0
+  fi
+  if [ -f "$FACTORY_DIR/compose.yaml" ] || [ -f "$FACTORY_DIR/frontend/package.json" ] || [ -f "$FACTORY_DIR/frontend/dist/index.html" ] || [ -f "$SCRIPT_DIR/serve-static.mjs" ]; then
+    return 0
+  fi
+  if is_localhost_up; then
+    return 0
+  fi
   return 1
 }
 
@@ -72,7 +82,9 @@ start_localhost_stack() {
   if [ -f "$PID_FILE" ]; then
     local old_pid
     old_pid="$(tr -d '[:space:]' < "$PID_FILE" || true)"
-    [ -n "$old_pid" ] && kill "$old_pid" 2>/dev/null || true
+    if [ -n "$old_pid" ]; then
+      kill "$old_pid" 2>/dev/null || true
+    fi
     rm -f "$PID_FILE"
   fi
 
@@ -84,31 +96,26 @@ start_localhost_stack() {
     return 0
   fi
 
-  if [ -f "$FACTORY_DIR/src/Dockerfile" ] && command -v podman-compose >/dev/null 2>&1; then
-    local env_flag=()
-    if [ -f "$FACTORY_DIR/.env" ]; then
-      env_flag=(--env-file "$FACTORY_DIR/.env")
-    elif [ -f "$FACTORY_DIR/.env.mock" ]; then
-      env_flag=(--env-file "$FACTORY_DIR/.env.mock")
-    fi
-    log "Demarrage de la stack locale pour QA BrowserOS"
-    if podman-compose "${env_flag[@]}" up -d --build; then
+  if [ -x "$FACTORY_DIR/start.sh" ] && [ -f "$FACTORY_DIR/compose.yaml" ]; then
+    log "Demarrage de la stack via ./start.sh pour QA BrowserOS"
+    if "$FACTORY_DIR/start.sh"; then
       STARTED_COMPOSE=1
-    else
-      warn "podman-compose up a retourne une erreur"
+      if [ -f "$FACTORY_DIR/.env" ]; then
+        set -a
+        # shellcheck disable=SC1091
+        source "$FACTORY_DIR/.env"
+        set +a
+        LOCALHOST_URL="http://localhost:${PORT:-8081}"
+      fi
+      return 0
     fi
-    return 0
   fi
 
-  if [ -f "$FACTORY_DIR/src/package.json" ] && [ -z "$LOCALHOST_START_CMD" ]; then
-    warn "src/package.json detecte sans Dockerfile ni LOCALHOST_START_CMD : renseigner LOCALHOST_START_CMD dans .env"
-  fi
-
-  if [ -f "$FACTORY_DIR/src/index.html" ]; then
+  if [ -f "$SCRIPT_DIR/serve-static.mjs" ] && command -v node >/dev/null 2>&1; then
     local port
-    port="$(python3 -c 'import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.port or 8080)' "$LOCALHOST_URL")"
-    log "Serveur statique Python sur $LOCALHOST_URL (dossier src/)"
-    python3 -m http.server "$port" --directory "$FACTORY_DIR/src" >/dev/null 2>&1 &
+    port="$(python3 -c 'import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.port or 8081)' "$LOCALHOST_URL")"
+    log "Serveur statique Node sur $LOCALHOST_URL (scripts/serve-static.mjs)"
+    PORT="$port" RS_API_BASE_URL="${RS_API_BASE_URL:-http://localhost:${API_PORT:-3000}}" node "$SCRIPT_DIR/serve-static.mjs" >/dev/null 2>&1 &
     STARTED_BG_PID=$!
     printf '%s\n' "$STARTED_BG_PID" > "$PID_FILE"
     return 0
@@ -125,7 +132,7 @@ main() {
 
   if ! has_web_target; then
     if [ "$BROWSEROS_ENABLED" = "auto" ]; then
-      log "Aucune cible web detectee dans src/ : QA localhost/BrowserOS ignoree (mode auto)"
+      log "Aucune cible web detectee : QA localhost/BrowserOS ignoree (mode auto)"
       return 0
     fi
     die "BROWSEROS_ENABLED=true mais aucune cible web ni URL active detectee"
@@ -151,7 +158,10 @@ main() {
     return 0
   else
     log "Serveur localhost indisponible sur $LOCALHOST_URL"
-    [ "$BROWSEROS_ENABLED" = "auto" ] && return 0 || return 1
+    if [ "$BROWSEROS_ENABLED" = "auto" ]; then
+      return 0
+    fi
+    return 1
   fi
 }
 

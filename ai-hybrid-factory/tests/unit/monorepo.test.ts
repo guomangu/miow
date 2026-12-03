@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { createApp } from '../../backend/src/app.js'
+import { parseCorsOrigins, parsePort, redisConnection } from '../../backend/src/lib/env.js'
+import { jobId, queueName } from '../../backend/src/lib/queue.js'
+import { RawPlaceSchema } from '../../harvester/src/adapters/example.adapter.js'
+import { AdapterError, requireBaseUrl } from '../../harvester/src/core/base-adapter.js'
+import { fetchJson, HttpError } from '../../harvester/src/core/http-client.js'
+
+describe('backend Hono local-first & async 202', () => {
+  it('validates env helpers and deterministic SHA1 jobId', () => {
+    assert.equal(parsePort(undefined, 3000), 3000)
+    assert.equal(parsePort('3010', 3000), 3010)
+    assert.throws(() => parsePort('0', 3000))
+    assert.deepEqual(parseCorsOrigins('http://localhost:8081/'), ['http://localhost:8081'])
+    assert.deepEqual(redisConnection('redis://127.0.0.1:6379/1'), { host: '127.0.0.1', port: 6379, db: 1 })
+    assert.equal(queueName('example'), 'harvest-example')
+    assert.equal(jobId('example', { externalId: '1' }, 60_000), jobId('example', { externalId: '1' }, 119_999))
+    assert.notEqual(jobId('example', { externalId: '1' }, 60_000), jobId('example', { externalId: '1' }, 120_000))
+  })
+
+  it('returns 202 Accepted without external HTTP call on POST /api/harvest/:adapter', async () => {
+    const app = createApp({
+      harvest: {
+        enqueue: async (adapter, payload) => ({ queue: `harvest-${adapter}`, jobId: `sha1-${payload.externalId}` }),
+      },
+    })
+    const res = await app.request('/api/harvest/example', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ externalId: 'example-place-001' }),
+    })
+    assert.equal(res.status, 202)
+    const body = (await res.json()) as { status: string; queue: string; jobId: string }
+    assert.equal(body.status, 'accepted')
+    assert.equal(body.queue, 'harvest-example')
+    assert.equal(body.jobId, 'sha1-example-place-001')
+  })
+})
+
+describe('harvester ACL Zod, WGS 84 bounds & graceful degradation', () => {
+  it('enforces WGS 84 coordinate bounds and fails cleanly when upstream is unreachable', async () => {
+    assert.throws(() => RawPlaceSchema.parse({ id: '1', label: 'Bad', latitude: 95, longitude: 2 }))
+    const valid = RawPlaceSchema.parse({ id: '1', label: 'Paris', latitude: 48.85, longitude: 2.35 })
+    assert.equal(valid.label, 'Paris')
+
+    delete process.env.TEST_MISSING_URL
+    assert.throws(() => requireBaseUrl('TEST_MISSING_URL'), AdapterError)
+
+    await assert.rejects(
+      () => fetchJson('http://127.0.0.1:3998/v1/example', { attempts: 1, timeoutMs: 300 }),
+      (err: unknown) => err instanceof Error || err instanceof HttpError
+    )
+  })
+})

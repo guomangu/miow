@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "[ERR] ${BASH_SOURCE[0]}:${LINENO} : ${BASH_COMMAND}" >&2' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FACTORY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -14,12 +15,26 @@ CYCLE_FILE="$FACTORY_DIR/.CYCLE_COUNT"
 DONE_FILE="$FACTORY_DIR/.DONE"
 
 should_run() {
-  if [ -f "$DONE_FILE" ]; then return 1; fi
-  local max_c="${MAX_CYCLES:-0}"
-  if [ "$max_c" -eq 0 ] || [ "$(current_cycle "$CYCLE_FILE")" -lt "$max_c" ]; then
-    return 0
+  if [ -f "$DONE_FILE" ]; then
+    log "Marqueur .DONE present : arret."
+    return 1
   fi
-  return 1
+  local max_c="${MAX_CYCLES:-6}"
+  local cur_c
+  cur_c="$(current_cycle "$CYCLE_FILE")"
+  if [ "$max_c" -gt 0 ] && [ "$cur_c" -ge "$max_c" ]; then
+    warn "MAX_CYCLES ($cur_c >= $max_c) atteint : cycle non declenche."
+    return 1
+  fi
+  if command -v git >/dev/null 2>&1 && git -C "$FACTORY_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    local last_msg
+    last_msg="$(git -C "$FACTORY_DIR" log -1 --pretty=%B 2>/dev/null || true)"
+    if [[ "$last_msg" == *"[skip-factory]"* ]]; then
+      log "Commit marque [skip-factory] : cycle ignore."
+      return 1
+    fi
+  fi
+  return 0
 }
 
 case "${1:-hook}" in

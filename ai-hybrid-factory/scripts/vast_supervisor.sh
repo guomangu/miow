@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "[ERR] ${BASH_SOURCE[0]}:${LINENO} : ${BASH_COMMAND}" >&2' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ "${SUPERVISOR_LIBRARY_ONLY:-0}" != "1" ] || [ -z "${FACTORY_DIR:-}" ]; then
@@ -20,37 +21,48 @@ LAST_ERR_FILE="$FACTORY_DIR/.LAST_ERROR_HASH"
 ACTIVE_INST_FILE="$FACTORY_DIR/.ACTIVE_INSTANCE_ID"
 REPORT_FILE="$FACTORY_DIR/docs/CYCLE_REPORT.md"
 HISTORY_DIR="$FACTORY_DIR/logs/history"
-LOCK_FILE="$FACTORY_DIR/logs/.supervisor.lock"
+LOCK_FILE="/tmp/ai-hybrid-factory.lock"
 
 INSTANCE_ID=""
-INSTANCE_DPH="${MAX_PRICE_PER_HOUR:-0.16}"
+INSTANCE_DPH="${VAST_MAX_DPH:-0.20}"
 CYCLE_START_EPOCH=0
+GPU_HOST=""
+GPU_PORT=""
 SSH_HOST=""
 SSH_PORT=""
-PULL_PID=""
+MEDIA_SYNC_PID=""
 
-mkdir -p "$FACTORY_DIR/logs" "$HISTORY_DIR"
+mkdir -p "$FACTORY_DIR/logs" "$HISTORY_DIR" "$FACTORY_DIR/outputs_ia"
 
 cleanup() {
-  if [ -n "$PULL_PID" ]; then
-    kill "$PULL_PID" 2>/dev/null || true
+  local exit_code=$?
+  trap - EXIT INT TERM
+  if [[ -n "${MEDIA_SYNC_PID:-}" ]]; then
+    kill "${MEDIA_SYNC_PID}" 2>/dev/null || true
+    MEDIA_SYNC_PID=""
   fi
-  if [ -n "$INSTANCE_ID" ]; then
-    log "Destruction de l'instance Vast.ai $INSTANCE_ID"
-    vastai destroy instance "$INSTANCE_ID" --force >/dev/null 2>&1 || true
+  if [[ -n "${INSTANCE_ID:-}" ]]; then
+    echo "[INFO] Destruction garantie de l'instance Vast.ai ${INSTANCE_ID}..."
+    vastai destroy instance "${INSTANCE_ID}" --force >/dev/null 2>&1 || vastai destroy instance "${INSTANCE_ID}" >/dev/null 2>&1 || true
     INSTANCE_ID=""
     rm -f "$ACTIVE_INST_FILE"
   fi
+  exit "${exit_code}"
 }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+
+if [ "${SUPERVISOR_LIBRARY_ONLY:-0}" != "1" ]; then
+  trap cleanup EXIT INT TERM
+fi
 
 acquire_lock() {
   if command -v flock >/dev/null 2>&1; then
     exec 9>"$LOCK_FILE"
-    flock -n 9 || die "Une autre instance de vast_supervisor.sh est deja active ($LOCK_FILE)"
+    if ! flock -n 9; then
+      log "Un cycle est deja actif ($LOCK_FILE) : arret propre."
+      exit 0
+    fi
   fi
+  return 0
 }
 
 cleanup_orphan_instances() {
@@ -59,14 +71,19 @@ cleanup_orphan_instances() {
     orphan="$(tr -d '[:space:]' < "$ACTIVE_INST_FILE" || true)"
     if [ -n "$orphan" ]; then
       warn "Instance Vast.ai orpheline detectee ($orphan) : destruction de securite"
-      vastai destroy instance "$orphan" --force >/dev/null 2>&1 || true
+      vastai destroy instance "$orphan" --force >/dev/null 2>&1 || vastai destroy instance "$orphan" >/dev/null 2>&1 || true
     fi
     rm -f "$ACTIVE_INST_FILE"
   fi
+  return 0
 }
 
 budget_spent() {
-  if [ -f "$BUDGET_FILE" ]; then tr -d '[:space:]' < "$BUDGET_FILE"; else echo "0.00"; fi
+  if [ -f "$BUDGET_FILE" ]; then
+    tr -d '[:space:]' < "$BUDGET_FILE"
+  else
+    echo "0.00"
+  fi
 }
 
 record_cycle_cost() {
@@ -87,7 +104,7 @@ check_budget_guard() {
   local max_b="${MAX_BUDGET_USD:-0}"
   local spent
   spent="$(budget_spent)"
-  python3 - "$spent" "$max_b" "${MAX_PRICE_PER_HOUR:-0.16}" "${CYCLE_DURATION_MIN:-30}" <<'PY' || die "Plafond budgetaire MAX_BUDGET_USD=$max_b atteint (depense=$spent USD)"
+  python3 - "$spent" "$max_b" "${VAST_MAX_DPH:-0.20}" "${CYCLE_DURATION_MIN:-30}" <<'PY' || die "Plafond budgetaire MAX_BUDGET_USD=$max_b atteint (depense=$spent USD)"
 import sys
 spent, max_b, dph, mins = map(float, sys.argv[1:5])
 if max_b > 0:
@@ -101,16 +118,20 @@ check_guards() {
   validate_factory_config "$FACTORY_DIR"
   if [ -f "$DONE_FILE" ]; then
     notify_webhook "ai-hybrid-factory TERMINE" "Marqueur .DONE present"
-    die "Fichier .DONE present : orchestration arretee"
+    log "Marqueur .DONE present : arret immediat (code 0)."
+    exit 0
   fi
   local c
   c="$(current_cycle "$CYCLE_FILE")"
   if [ "${MAX_CYCLES:-0}" -gt 0 ] && [ "$c" -ge "$MAX_CYCLES" ]; then
     notify_webhook "ai-hybrid-factory ARRET" "MAX_CYCLES=$MAX_CYCLES atteint"
-    die "MAX_CYCLES=$MAX_CYCLES atteint"
+    log "MAX_CYCLES=${MAX_CYCLES} atteint (${c}) : arret immediat (code 0)."
+    exit 0
   fi
   local stag=0
-  [ -f "$STAGNATION_FILE" ] && stag="$(tr -d '[:space:]' < "$STAGNATION_FILE" || echo 0)"
+  if [ -f "$STAGNATION_FILE" ]; then
+    stag="$(tr -d '[:space:]' < "$STAGNATION_FILE" || echo 0)"
+  fi
   if [ "${STAGNATION_LIMIT:-3}" -gt 0 ] && [ "$stag" -ge "${STAGNATION_LIMIT:-3}" ]; then
     notify_webhook "ai-hybrid-factory STAGNATION" "Meme echec repete $stag cycles"
     die "STAGNATION_LIMIT=${STAGNATION_LIMIT:-3} atteint : intervention requise"
@@ -119,53 +140,72 @@ check_guards() {
   if [ -n "${VAST_API_KEY:-}" ] && [[ "${VAST_API_KEY}" != mock-* ]]; then
     vastai set api-key "$VAST_API_KEY" >/dev/null 2>&1 || true
   elif [ ! -f "$HOME/.vast_api_key" ] && [ ! -f "$HOME/.config/vastai/vast_api_key" ]; then
-    die "Cle Vast.ai manquante : renseigner VAST_API_KEY dans .env ou configurer vastai set api-key"
+    die "Cle Vast.ai manquante : renseigner VAST_API_KEY dans .env ou executer vastai set api-key"
   fi
   command -v vastai >/dev/null 2>&1 || die "vastai CLI introuvable (pip install vastai)"
   command -v rsync >/dev/null 2>&1 || die "rsync introuvable"
   command -v ssh >/dev/null 2>&1 || die "ssh introuvable"
   command -v python3 >/dev/null 2>&1 || die "python3 introuvable"
-  [ -f "$FACTORY_DIR/.env.mock" ] || die ".env.mock manquant"
-  [ -f "$FACTORY_DIR/.env" ] || die ".env manquant (copier .env.mock puis renseigner les vraies cles)"
+  if [ ! -f "$FACTORY_DIR/.env.mock" ]; then
+    die ".env.mock manquant"
+  fi
+  if [ ! -f "$FACTORY_DIR/.env" ]; then
+    die ".env manquant (copier .env.mock ou lancer ./start.sh)"
+  fi
+  return 0
 }
 
 pick_offer() {
-  local raw parsed
-  raw="$(vastai search offers --raw "verified=true reliability > $MIN_RELIABILITY inet_down > $MIN_INET_DOWN_MBPS dph < $MAX_PRICE_PER_HOUR num_gpus >= 1" 2>/dev/null || true)"
-  [ -n "$raw" ] || return 1
-  parsed="$(GPU_QUERY="$GPU_QUERY" MAX_PRICE="$MAX_PRICE_PER_HOUR" python3 - "$raw" <<'PY'
+  local raw parsed query
+  query="verified=true reliability>0.99 gpu_ram>=${VAST_MIN_VRAM_GB:-24} disk_space>=${VAST_MIN_DISK_GB:-60} inet_down>=${VAST_MIN_INET_DOWN:-800} dph<=${VAST_MAX_DPH:-0.20}"
+  raw="$(vastai search offers "$query" -o 'dph+' --raw 2>/dev/null || true)"
+  if [ -z "$raw" ]; then
+    return 1
+  fi
+  parsed="$(GPU_QUERY="${GPU_QUERY:-}" MAX_PRICE="${VAST_MAX_DPH:-0.20}" python3 - "$raw" <<'PY'
 import json, os, sys
 try:
     offers = json.loads(sys.argv[1])
 except Exception:
     sys.exit(1)
-allowed = set(os.environ.get("GPU_QUERY", "RTX_3090 RTX_4090").split())
-maxp = float(os.environ.get("MAX_PRICE", "0.16"))
-cands = [o for o in offers
-         if str(o.get("gpu_name", "")) in allowed
-         and float(o.get("dph_total", 1e9)) < maxp
-         and int(o.get("num_gpus", 0)) >= 1]
-cands.sort(key=lambda o: o["dph_total"])
+if not isinstance(offers, list) or not offers:
+    sys.exit(1)
+allowed = set(os.environ.get("GPU_QUERY", "").split())
+maxp = float(os.environ.get("MAX_PRICE", "0.20"))
+cands = [
+    o for o in offers
+    if float(o.get("dph_total", 1e9)) <= maxp
+    and int(o.get("num_gpus", 1)) >= 1
+    and (not allowed or str(o.get("gpu_name", "")) in allowed)
+]
+if not cands:
+    cands = [o for o in offers if float(o.get("dph_total", 1e9)) <= maxp]
+cands.sort(key=lambda o: float(o.get("dph_total", 1e9)))
 if cands:
-    print(f"{cands[0]['id']} {cands[0]['dph_total']}")
+    print(f"{cands[0]['id']} {cands[0].get('dph_total', maxp)}")
 PY
 )"
   OFFER_ID="$(printf '%s' "$parsed" | awk '{print $1}')"
   INSTANCE_DPH="$(printf '%s' "$parsed" | awk '{print $2}')"
-  [ -n "${OFFER_ID:-}" ] || return 1
-  INSTANCE_DPH="${INSTANCE_DPH:-$MAX_PRICE_PER_HOUR}"
-  log "Offre retenue : $OFFER_ID ($INSTANCE_DPH $/h)"
+  if [ -z "${OFFER_ID:-}" ]; then
+    return 1
+  fi
+  INSTANCE_DPH="${INSTANCE_DPH:-${VAST_MAX_DPH:-0.20}}"
+  log "Offre Vast.ai retenue : $OFFER_ID ($INSTANCE_DPH \$/h)"
+  return 0
 }
 
 create_instance() {
-  log "Creation de l'instance (image $VAST_IMAGE)"
+  local image="${VAST_IMAGE:-docker.io/pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime}"
+  local disk_gb="${VAST_MIN_DISK_GB:-60}"
+  log "Creation de l'instance Vast.ai (image $image, disque ${disk_gb} Go)"
   local create_raw
   create_raw="$(vastai create instance "$OFFER_ID" \
-    --image "$VAST_IMAGE" \
-    --disk "$VAST_DISK_GB" \
+    --image "$image" \
+    --disk "$disk_gb" \
     --ssh \
-    --raw \
-    --env "TASK_MODE=$TASK_MODE" 2>/dev/null || true)"
+    --direct \
+    --raw 2>/dev/null || true)"
   INSTANCE_ID="$(python3 - "$create_raw" <<'PY'
 import json, sys
 try:
@@ -187,34 +227,72 @@ except Exception:
     print("")
 ')"
   fi
-  [ -n "$INSTANCE_ID" ] || die "Impossible de determiner l'ID d'instance"
+  if [ -z "$INSTANCE_ID" ]; then
+    die "Impossible de determiner l'ID d'instance Vast.ai"
+  fi
   printf '%s\n' "$INSTANCE_ID" > "$ACTIVE_INST_FILE"
   CYCLE_START_EPOCH="$(date +%s)"
-  log "Instance : $INSTANCE_ID"
+  log "Instance Vast.ai creee : $INSTANCE_ID"
+  return 0
+}
+
+ssh_rsh_str() {
+  printf 'ssh -p %s -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15' "$GPU_PORT"
+}
+
+ssh_cmd() {
+  ssh -p "$GPU_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 "$SSH_HOST" "$@"
 }
 
 wait_for_ssh() {
   local waited=0
-  while [ "$waited" -lt "$SSH_TIMEOUT_SEC" ]; do
-    local url parsed
-    url="$(vastai ssh-url "$INSTANCE_ID" 2>/dev/null || true)"
-    if [ -n "$url" ]; then
-      parsed="$(python3 - "$url" <<'PY'
+  local timeout_sec="${SSH_TIMEOUT_SEC:-300}"
+  while [ "$waited" -lt "$timeout_sec" ]; do
+    local inst_raw parsed=""
+    inst_raw="$(vastai show instance "$INSTANCE_ID" --raw 2>/dev/null || true)"
+    if [ -n "$inst_raw" ]; then
+      parsed="$(python3 - "$inst_raw" <<'PY'
+import json, sys
+try:
+    d = json.loads(sys.argv[1])
+    if isinstance(d, list) and d:
+        d = d[0]
+    if d.get("actual_status") == "running" and d.get("ssh_host") and d.get("ssh_port"):
+        print(f"{d['ssh_host']} {d['ssh_port']}")
+except Exception:
+    pass
+PY
+)"
+    fi
+    if [ -z "$parsed" ]; then
+      local url
+      url="$(vastai ssh-url "$INSTANCE_ID" 2>/dev/null || true)"
+      if [ -n "$url" ]; then
+        parsed="$(python3 - "$url" <<'PY'
 import re, sys
 raw = sys.argv[1].strip()
-m_uri = re.search(r"ssh://([^@\s]+@[^:\s]+):(\d+)", raw)
+m_uri = re.search(r"ssh://(?:([^@\s]+)@)?([^:\s]+):(\d+)", raw)
 if m_uri:
-    print(f"{m_uri.group(1)} {m_uri.group(2)}")
+    user = m_uri.group(1) or "root"
+    print(f"{m_uri.group(2)} {m_uri.group(3)} {user}@{m_uri.group(2)}")
     sys.exit(0)
 m_host = re.search(r"([A-Za-z0-9._-]+@[A-Za-z0-9._-]+)", raw)
 m_port = re.search(r"(?:-p\s*|:)(\d+)", raw)
 if m_host and m_port:
-    print(f"{m_host.group(1)} {m_port.group(1)}")
+    uh = m_host.group(1)
+    host = uh.split("@", 1)[1]
+    print(f"{host} {m_port.group(1)} {uh}")
 PY
 )"
-      SSH_HOST="$(printf '%s' "$parsed" | awk '{print $1}')"
-      SSH_PORT="$(printf '%s' "$parsed" | awk '{print $2}')"
-      if [ -n "$SSH_HOST" ] && [ -n "$SSH_PORT" ] && ssh_cmd "true" >/dev/null 2>&1; then
+      fi
+    fi
+
+    if [ -n "$parsed" ]; then
+      GPU_HOST="$(printf '%s' "$parsed" | awk '{print $1}')"
+      GPU_PORT="$(printf '%s' "$parsed" | awk '{print $2}')"
+      SSH_HOST="$(printf '%s' "$parsed" | awk '{print ($3 != "" ? $3 : "root@" $1)}')"
+      SSH_PORT="$GPU_PORT"
+      if [ -n "$GPU_HOST" ] && [ -n "$GPU_PORT" ] && ssh_cmd "true" >/dev/null 2>&1; then
         return 0
       fi
     fi
@@ -224,46 +302,79 @@ PY
   return 1
 }
 
-ssh_rsh_str() {
-  printf 'ssh -p %s -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15' "$SSH_PORT"
-}
-
-ssh_cmd() {
-  ssh -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 "$SSH_HOST" "$@"
-}
-
 push_code() {
-  log "Push du code non sensible (arborescence relative preservee)"
-  local items=(src tests fixtures config scripts/run_gpu_task.sh scripts/gpu_dev_loop.py)
-  [ -f "$FACTORY_DIR/docs/NEXT_SPRINT.md" ] && items+=(docs/NEXT_SPRINT.md)
-  [ -f "$FACTORY_DIR/docs/VISUAL_DEFECTS_REPORT.md" ] && items+=(docs/VISUAL_DEFECTS_REPORT.md)
-  ssh_cmd "mkdir -p '$REMOTE_WORKDIR'"
-  rsync -az --delete --relative -e "$(ssh_rsh_str)" \
-    --exclude '.git' --exclude '.env' --exclude 'outputs_ia' --exclude 'logs' \
-    --exclude '.CYCLE_COUNT' --exclude '.DONE' \
-    "${items[@]}" "$SSH_HOST:$REMOTE_WORKDIR/"
-  rsync -az -e "$(ssh_rsh_str)" "$FACTORY_DIR/.env.mock" "$SSH_HOST:$REMOTE_WORKDIR/.env"
+  log "Synchronisation aller Fedora -> Vast.ai (par repertoire cible, symlinks preserves)"
+  local remote_dir="${REMOTE_WORKDIR:-/workspace}"
+  local rsh
+  rsh="$(ssh_rsh_str)"
+  ssh_cmd "mkdir -p '$remote_dir' '$remote_dir/docs'"
+
+  local dir
+  for dir in frontend backend harvester infra containers bootstrap control-plane templates mcp-server fossbilling database deploy scripts tests fixtures config; do
+    if [[ -d "$FACTORY_DIR/$dir" ]]; then
+      rsync -az --delete -e "$rsh" \
+        --exclude='node_modules/' \
+        --exclude='dist/' \
+        --exclude='.env' \
+        --exclude='data/' \
+        --exclude='.logs/' \
+        --exclude='logs/' \
+        --exclude='.expo/' \
+        --exclude='.venv/' \
+        --exclude='__pycache__/' \
+        --exclude='.pytest_cache/' \
+        "$FACTORY_DIR/${dir}/" "${SSH_HOST}:${remote_dir}/${dir}/"
+    fi
+  done
+
+  local file
+  for file in compose.yaml compose.prod.yaml package.json package-lock.json tsconfig.json pyproject.toml .env.example; do
+    if [[ -f "$FACTORY_DIR/$file" ]]; then
+      rsync -az -e "$rsh" "$FACTORY_DIR/$file" "${SSH_HOST}:${remote_dir}/${file}"
+    fi
+  done
+
+  local doc
+  for doc in NEXT_SPRINT.md ARCHITECTURE.md VISUAL_DEFECTS_REPORT.md; do
+    if [[ -f "$FACTORY_DIR/docs/$doc" ]]; then
+      rsync -az -e "$rsh" "$FACTORY_DIR/docs/${doc}" "${SSH_HOST}:${remote_dir}/docs/${doc}"
+    fi
+  done
+
+  rsync -az -e "$rsh" "$FACTORY_DIR/.env.mock" "${SSH_HOST}:${remote_dir}/.env"
+  return 0
 }
 
 media_pull_loop() {
-  log "Aspiration periodique des artefacts media vers outputs_ia/"
+  log "Synchronisation media en direct vers outputs_ia/"
+  local remote_dir="${REMOTE_WORKDIR:-/workspace}"
+  local rsh
+  rsh="$(ssh_rsh_str)"
   while true; do
-    rsync -az --remove-source-files -e "$(ssh_rsh_str)" "$SSH_HOST:$REMOTE_WORKDIR/output/" "$FACTORY_DIR/outputs_ia/" || true
-    sleep "$PULL_INTERVAL_SEC"
+    rsync -az --remove-source-files -e "$rsh" "${SSH_HOST}:${remote_dir}/output/" "$FACTORY_DIR/outputs_ia/" || true
+    sleep "${PULL_INTERVAL_SEC:-15}"
   done
 }
 
 run_remote() {
-  log "Lancement GPU (mode=$TASK_MODE, duree=${CYCLE_DURATION_MIN}m, modele=${MODEL_NAME})"
+  local model="${OLLAMA_MODEL:-qwen2.5-coder:32b}"
+  local timeout_gpu="${CYCLE_TIMEOUT_GPU:-26m}"
+  local remote_dir="${REMOTE_WORKDIR:-/workspace}"
+  log "Execution GPU (mode=$TASK_MODE, timeout=${timeout_gpu}, modele=${model})"
+
   if [ "$TASK_MODE" = "media" ]; then
     media_pull_loop &
-    PULL_PID=$!
+    MEDIA_SYNC_PID=$!
   fi
+
   local remote_env
   remote_env=$(cat <<EOF
-TASK_MODE='$TASK_MODE'
-CYCLE_DURATION_MIN='$CYCLE_DURATION_MIN'
-MODEL_NAME='$MODEL_NAME'
+WORKDIR='${remote_dir}'
+TASK_MODE='${TASK_MODE}'
+CYCLE_TIMEOUT_GPU='${timeout_gpu}'
+CYCLE_DURATION_MIN='${CYCLE_DURATION_MIN:-30}'
+OLLAMA_MODEL='${model}'
+MODEL_NAME='${model}'
 OLLAMA_API_URL='${OLLAMA_API_URL:-http://127.0.0.1:11434}'
 OLLAMA_NUM_CTX='${OLLAMA_NUM_CTX:-16384}'
 OLLAMA_TEMPERATURE='${OLLAMA_TEMPERATURE:-0.1}'
@@ -277,17 +388,20 @@ GPU_ALLOW_NEW_TESTS='${GPU_ALLOW_NEW_TESTS:-true}'
 VAST_AUTO_INSTALL_TOOLS='${VAST_AUTO_INSTALL_TOOLS:-true}'
 EOF
 )
-  if ssh_cmd "cd '$REMOTE_WORKDIR' && env $(echo "$remote_env" | tr '\n' ' ') bash scripts/run_gpu_task.sh"; then
+
+  if ssh_cmd "cd '${remote_dir}' && env $(echo "$remote_env" | tr '\n' ' ') bash '${remote_dir}/scripts/run_gpu_task.sh'"; then
     log "Tache GPU terminee normalement"
   else
-    log "Tache GPU terminee en erreur (code non nul) : rapatriement du code quand meme"
+    warn "Tache GPU terminee en erreur : rapatriement du code avant destruction"
   fi
-  if [ -n "$PULL_PID" ]; then
-    kill "$PULL_PID" 2>/dev/null || true
-    wait "$PULL_PID" 2>/dev/null || true
-    PULL_PID=""
-    rsync -az --remove-source-files -e "$(ssh_rsh_str)" "$SSH_HOST:$REMOTE_WORKDIR/output/" "$FACTORY_DIR/outputs_ia/" || true
+
+  if [ -n "${MEDIA_SYNC_PID:-}" ]; then
+    kill "$MEDIA_SYNC_PID" 2>/dev/null || true
+    wait "$MEDIA_SYNC_PID" 2>/dev/null || true
+    MEDIA_SYNC_PID=""
+    rsync -az --remove-source-files -e "$(ssh_rsh_str)" "${SSH_HOST}:${remote_dir}/output/" "$FACTORY_DIR/outputs_ia/" || true
   fi
+  return 0
 }
 
 snapshot_pre_pull_tests() {
@@ -309,16 +423,23 @@ for p in sorted(snap.rglob("*")):
 out.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 PY
   fi
+  return 0
 }
 
 verify_no_test_tamper() {
-  [ "${AUTO_ROLLBACK_ON_TAMPER:-true}" = "true" ] || return 0
+  if [ "${AUTO_ROLLBACK_ON_TAMPER:-true}" != "true" ]; then
+    return 0
+  fi
   local snap_dir="$FACTORY_DIR/logs/.pre_pull_tests"
   local manifest="$FACTORY_DIR/logs/.pre_pull_tests.sha256"
-  [ -f "$manifest" ] || return 0
+  if [ ! -f "$manifest" ]; then
+    return 0
+  fi
   local restored=0 expected_hash rel cur_file cur_hash
   while IFS=' ' read -r expected_hash rel; do
-    [ -n "$rel" ] || continue
+    if [ -z "$rel" ]; then
+      continue
+    fi
     cur_file="$FACTORY_DIR/tests/unit/$rel"
     if [ ! -e "$cur_file" ]; then
       warn "Suppression de test preexistant detectee ($rel) : restauration"
@@ -334,22 +455,54 @@ verify_no_test_tamper() {
       restored=1
     fi
   done < "$manifest"
-  [ "$restored" -eq 0 ] || log "Garde-fou tests unitaires : integrite restauree"
+  if [ "$restored" -ne 0 ]; then
+    log "Garde-fou tests unitaires : integrite restauree"
+  fi
+  return 0
 }
 
 pull_back() {
-  log "Rapatriement securise du code et des logs"
+  log "Rapatriement cible Vast.ai -> Fedora et verification des symlinks"
+  local remote_dir="${REMOTE_WORKDIR:-/workspace}"
+  local rsh
+  rsh="$(ssh_rsh_str)"
   snapshot_pre_pull_tests
-  rsync -az -e "$(ssh_rsh_str)" "$SSH_HOST:$REMOTE_WORKDIR/src/" "$FACTORY_DIR/src/" || true
-  rsync -az -e "$(ssh_rsh_str)" "$SSH_HOST:$REMOTE_WORKDIR/tests/" "$FACTORY_DIR/tests/" || true
-  rsync -az -e "$(ssh_rsh_str)" "$SSH_HOST:$REMOTE_WORKDIR/logs/" "$FACTORY_DIR/logs/" || true
+
+  local dir
+  for dir in frontend backend harvester infra containers bootstrap control-plane templates mcp-server fossbilling database deploy scripts tests; do
+    if [[ -d "$FACTORY_DIR/$dir" ]]; then
+      rsync -az --delete -e "$rsh" \
+        --exclude='node_modules/' \
+        --exclude='dist/' \
+        --exclude='.env' \
+        --exclude='data/' \
+        --exclude='.logs/' \
+        --exclude='logs/' \
+        --exclude='.expo/' \
+        --exclude='.venv/' \
+        --exclude='__pycache__/' \
+        --exclude='.pytest_cache/' \
+        "${SSH_HOST}:${remote_dir}/${dir}/" "$FACTORY_DIR/${dir}/" || true
+    fi
+  done
+
+  rsync -az -e "$rsh" "${SSH_HOST}:${remote_dir}/logs/" "$FACTORY_DIR/logs/" || true
+
+  if [[ -d "$FACTORY_DIR/harvester" ]] && [[ -d "$FACTORY_DIR/backend/src/db" ]]; then
+    if [[ ! -L "$FACTORY_DIR/harvester/shared-db" ]]; then
+      rm -rf "$FACTORY_DIR/harvester/shared-db"
+      ln -sfn ../backend/src/db "$FACTORY_DIR/harvester/shared-db"
+    fi
+  fi
+
   verify_no_test_tamper
+  return 0
 }
 
 destroy_instance() {
-  if [ -n "$INSTANCE_ID" ]; then
-    log "Destruction de l'instance $INSTANCE_ID"
-    vastai destroy instance "$INSTANCE_ID" --force >/dev/null 2>&1 || true
+  if [ -n "${INSTANCE_ID:-}" ]; then
+    log "Destruction immediate de l'instance Vast.ai $INSTANCE_ID"
+    vastai destroy instance "$INSTANCE_ID" --force >/dev/null 2>&1 || vastai destroy instance "$INSTANCE_ID" >/dev/null 2>&1 || true
     if [ "$CYCLE_START_EPOCH" -gt 0 ]; then
       local elapsed=$(( $(date +%s) - CYCLE_START_EPOCH ))
       record_cycle_cost "$elapsed" "$INSTANCE_DPH"
@@ -357,15 +510,24 @@ destroy_instance() {
     INSTANCE_ID=""
     rm -f "$ACTIVE_INST_FILE"
   fi
+  return 0
 }
 
 rotate_history() {
   local max_hist="${LOG_MAX_HISTORY:-50}"
   local count
-  count="$(ls -1 "$HISTORY_DIR"/cycle_*.md 2>/dev/null | wc -l || echo 0)"
+  count="$(find "$HISTORY_DIR" -maxdepth 1 -name 'cycle_*.md' 2>/dev/null | wc -l || echo 0)"
   if [ "$count" -gt "$max_hist" ]; then
-    ls -1t "$HISTORY_DIR"/cycle_*.md | tail -n +"$((max_hist + 1))" | xargs -r rm -f
+    python3 - "$HISTORY_DIR" "$max_hist" <<'PY'
+import sys
+from pathlib import Path
+hist_dir, keep = Path(sys.argv[1]), int(sys.argv[2])
+files = sorted(hist_dir.glob("cycle_*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+for old in files[keep:]:
+    old.unlink(missing_ok=True)
+PY
   fi
+  return 0
 }
 
 update_stagnation() {
@@ -392,7 +554,9 @@ print(hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16])
 PY
 )"
   local prev_hash=""
-  [ -f "$LAST_ERR_FILE" ] && prev_hash="$(cat "$LAST_ERR_FILE" || true)"
+  if [ -f "$LAST_ERR_FILE" ]; then
+    prev_hash="$(cat "$LAST_ERR_FILE" || true)"
+  fi
   local stag=1
   if [ "$err_hash" = "$prev_hash" ] && [ -f "$STAGNATION_FILE" ]; then
     stag=$(( $(tr -d '[:space:]' < "$STAGNATION_FILE" || echo 0) + 1 ))
@@ -400,11 +564,12 @@ PY
   printf '%s\n' "$err_hash" > "$LAST_ERR_FILE"
   printf '%s\n' "$stag" > "$STAGNATION_FILE"
   log "Detecteur de stagnation : $stag/${STAGNATION_LIMIT:-3} (signature $err_hash)"
+  return 0
 }
 
 run_integration() {
   local status="OK"
-  local compose_started=0
+  local stack_started=0
   local cycle_num
   cycle_num="$(current_cycle "$CYCLE_FILE")"
   local report_tmp
@@ -413,58 +578,113 @@ run_integration() {
   {
     echo "# Rapport de cycle $(date -u +%Y-%m-%dT%H:%M:%SZ) (cycle $cycle_num)"
     echo
-    echo "- Mode : \`$TASK_MODE\` | Modele GPU : \`$MODEL_NAME\` | Budget cumule : \`$(budget_spent) USD\`"
+    echo "- Mode : \`$TASK_MODE\` | Modele GPU : \`${OLLAMA_MODEL:-qwen2.5-coder:32b}\` | Budget cumule : \`$(budget_spent) USD\`"
     echo
-    if [ -f "$FACTORY_DIR/src/Dockerfile" ] && command -v podman-compose >/dev/null 2>&1; then
-      if podman-compose --env-file .env up -d --build; then
-        compose_started=1
-        echo "- Stack locale (vrai .env) : demarree"
+
+    if [ -x "$FACTORY_DIR/stop.sh" ]; then
+      "$FACTORY_DIR/stop.sh" || true
+    elif [ -f "$FACTORY_DIR/compose.yaml" ] && [ -f "$SCRIPT_DIR/compose-lib.sh" ]; then
+      # shellcheck source=compose-lib.sh
+      source "$SCRIPT_DIR/compose-lib.sh"
+      compose_down || true
+    fi
+
+    if [ -x "$FACTORY_DIR/start.sh" ]; then
+      if "$FACTORY_DIR/start.sh"; then
+        stack_started=1
+        echo "- Stack locale Podman rootless (./start.sh) : demarree"
       else
         status="ECHEC"
-        echo "- Stack locale (vrai .env) : ECHEC du demarrage"
+        echo "- Stack locale Podman rootless (./start.sh) : ECHEC du demarrage"
+      fi
+    elif [ -f "$FACTORY_DIR/compose.yaml" ] && [ -f "$SCRIPT_DIR/compose-lib.sh" ]; then
+      # shellcheck source=compose-lib.sh
+      source "$SCRIPT_DIR/compose-lib.sh"
+      if compose_up; then
+        stack_started=1
+        echo "- Stack locale Compose : demarree"
+      else
+        status="ECHEC"
+        echo "- Stack locale Compose : ECHEC du demarrage"
       fi
     else
-      echo "- Stack locale podman-compose : non requise (pas de src/Dockerfile)"
+      echo "- Stack locale : aucune configuration compose.yaml/start.sh detectee"
+    fi
+
+    if [ -f "$FACTORY_DIR/.env" ]; then
+      set -a
+      # shellcheck disable=SC1091
+      source "$FACTORY_DIR/.env"
+      set +a
+      echo "- Ports actifs recharges : API=${API_PORT:-3000}, HARVESTER=${HARVESTER_PORT:-3001}, DB=${DB_PORT:-5432}, REDIS=${REDIS_PORT:-6379}, WEB=${PORT:-8081}"
     fi
     echo
-    if [ -d tests/integration ]; then
-      if python3 -c 'import pytest' >/dev/null 2>&1; then
-        if python3 -m pytest tests/integration -q; then
-          echo "- Tests d'integration : OK"
-        else
-          status="ECHEC"
-          echo "- Tests d'integration : ECHEC"
+
+    if [ -d "$FACTORY_DIR/tests/integration" ]; then
+      local ts_tests=()
+      while IFS= read -r tf; do
+        if [ -n "$tf" ]; then
+          ts_tests+=("$tf")
         fi
-      else
-        local py_int
-        py_int="$(find tests/integration -maxdepth 1 -name 'test_*.py' | head -n 1 || true)"
-        if [ -n "$py_int" ]; then
-          if python3 -m unittest discover -s tests/integration -p 'test_*.py' -q; then
-            echo "- Tests d'integration (unittest) : OK"
+      done < <(find "$FACTORY_DIR/tests/integration" -type f \( -name '*.test.ts' -o -name '*.test.mts' -o -name '*.test.mjs' \) | sort)
+
+      if [ "${#ts_tests[@]}" -gt 0 ]; then
+        if [ -f "$FACTORY_DIR/package.json" ] && grep -q '"test:integration"' "$FACTORY_DIR/package.json"; then
+          if npm run test:integration; then
+            echo "- Tests d'integration Node/TS (npm run test:integration) : OK"
           else
             status="ECHEC"
-            echo "- Tests d'integration (unittest) : ECHEC"
+            echo "- Tests d'integration Node/TS (npm run test:integration) : ECHEC"
+          fi
+        elif command -v npx >/dev/null 2>&1; then
+          if npx tsx --test "${ts_tests[@]}"; then
+            echo "- Tests d'integration Node/TS (tsx --test) : OK"
+          else
+            status="ECHEC"
+            echo "- Tests d'integration Node/TS (tsx --test) : ECHEC"
           fi
         fi
-        for t in tests/integration/*; do
-          [ -e "$t" ] || continue
-          if [ -x "$t" ] && [[ "$t" != *.py ]]; then
-            if "$t"; then :; else status="ECHEC"; echo "- $t : ECHEC"; fi
+      fi
+
+      local py_tests=()
+      while IFS= read -r pf; do
+        if [ -n "$pf" ]; then
+          py_tests+=("$pf")
+        fi
+      done < <(find "$FACTORY_DIR/tests/integration" -maxdepth 2 -name 'test_*.py' | sort)
+
+      if [ "${#py_tests[@]}" -gt 0 ]; then
+        if python3 -c 'import pytest' >/dev/null 2>&1; then
+          if python3 -m pytest tests/integration -q; then
+            echo "- Tests d'integration Python (pytest) : OK"
+          else
+            status="ECHEC"
+            echo "- Tests d'integration Python (pytest) : ECHEC"
           fi
-        done
+        else
+          if python3 -m unittest discover -s tests/integration -p 'test_*.py' -q; then
+            echo "- Tests d'integration Python (unittest) : OK"
+          else
+            status="ECHEC"
+            echo "- Tests d'integration Python (unittest) : ECHEC"
+          fi
+        fi
       fi
     fi
+
     if [ -f "$SCRIPT_DIR/anonymize_fixtures.py" ]; then
       FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/anonymize_fixtures.py" --workdir "$FACTORY_DIR"
     fi
+
     if [ "$TASK_MODE" = "code" ] && [ "${BROWSEROS_ENABLED:-auto}" != "false" ] && [ -f "$SCRIPT_DIR/localhost_browseros_qa.sh" ]; then
-      if bash "$SCRIPT_DIR/localhost_browseros_qa.sh"; then
+      if LOCALHOST_URL="http://localhost:${PORT:-8081}" bash "$SCRIPT_DIR/localhost_browseros_qa.sh"; then
         echo "- QA Localhost & BrowserOS : OK (voir docs/VISUAL_DEFECTS_REPORT.md)"
       else
         status="ECHEC"
         echo "- QA Localhost & BrowserOS : ECHEC (voir docs/VISUAL_DEFECTS_REPORT.md)"
       fi
     fi
+
     if [ "${CONTINUOUS_IMPROVEMENT_ENABLED:-true}" = "true" ] && [ -f "$SCRIPT_DIR/improvement_loop.py" ]; then
       if FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/improvement_loop.py" --workdir "$FACTORY_DIR" --sync; then
         echo "- Boucle d'amelioration constante : synchronisee (docs/IMPROVEMENT_AUDIT.md)"
@@ -472,14 +692,23 @@ run_integration() {
         echo "- Boucle d'amelioration constante : avertissement"
       fi
     fi
+
     if [ "${HOST_PLANNER_MODE:-auto}" != "off" ] && [ -f "$SCRIPT_DIR/neo_doc_planner.py" ]; then
       FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/neo_doc_planner.py" --workdir "$FACTORY_DIR" || true
       echo "- Concepteur documentaire Gemini Neon (${NEO_REASONING_EFFORT:-high}) : NEXT_SPRINT.md mis a jour"
     fi
-    if [ "$compose_started" -eq 1 ] && [ "${STOP_LOCALHOST_AFTER_QA:-true}" = "true" ]; then
-      podman-compose --env-file .env down >/dev/null 2>&1 || true
-      echo "- Stack locale podman-compose : arretee proprement"
+
+    if [ "$stack_started" -eq 1 ] && [ "${STOP_LOCALHOST_AFTER_QA:-true}" = "true" ]; then
+      if [ -x "$FACTORY_DIR/stop.sh" ]; then
+        "$FACTORY_DIR/stop.sh" >/dev/null 2>&1 || true
+      elif [ -f "$SCRIPT_DIR/compose-lib.sh" ]; then
+        # shellcheck source=compose-lib.sh
+        source "$SCRIPT_DIR/compose-lib.sh"
+        compose_down >/dev/null 2>&1 || true
+      fi
+      echo "- Stack locale : arretee proprement"
     fi
+
     echo
     echo "Resultat global : $status"
   } > "$report_tmp" 2>&1
@@ -493,8 +722,13 @@ run_integration() {
 }
 
 auto_git_checkpoint() {
-  [ "${AUTO_GIT_COMMIT:-true}" = "true" ] || return 0
-  [ -d "$FACTORY_DIR/.git" ] || { warn "Aucun depot git dedie dans $FACTORY_DIR : checkpoint ignore"; return 0; }
+  if [ "${AUTO_GIT_COMMIT:-true}" != "true" ]; then
+    return 0
+  fi
+  if ! git -C "$FACTORY_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    warn "Aucun depot git dans $FACTORY_DIR : checkpoint ignore"
+    return 0
+  fi
   local branch="${GIT_WORK_BRANCH:-ai-auto-improve}"
   if [ -n "$branch" ]; then
     git -C "$FACTORY_DIR" checkout -B "$branch" -q || warn "Impossible de basculer sur la branche $branch"
@@ -514,6 +748,7 @@ auto_git_checkpoint() {
       fi
     fi
   fi
+  return 0
 }
 
 bump_cycle() {
@@ -523,15 +758,16 @@ bump_cycle() {
   printf '%s\n' "$next" > "$tmp"
   mv "$tmp" "$CYCLE_FILE"
   log "Compteur de cycles : $next/${MAX_CYCLES:-0}"
+  return 0
 }
 
 run_single_cycle() {
-  trap cleanup EXIT
+  trap cleanup EXIT INT TERM
   check_guards
   cleanup_orphan_instances
-  pick_offer || die "Aucune offre Vast.ai ne correspond aux criteres (prix < $MAX_PRICE_PER_HOUR \$/h, GPU : $GPU_QUERY)"
+  pick_offer || die "Aucune offre Vast.ai conforme (VRAM>=${VAST_MIN_VRAM_GB:-24}G, disque>=${VAST_MIN_DISK_GB:-60}G, dph<=${VAST_MAX_DPH:-0.20})"
   create_instance
-  wait_for_ssh || die "SSH de l'instance $INSTANCE_ID indisponible apres ${SSH_TIMEOUT_SEC}s"
+  wait_for_ssh || die "SSH de l'instance $INSTANCE_ID indisponible apres ${SSH_TIMEOUT_SEC:-300}s"
   log "SSH pret : $SSH_HOST:$SSH_PORT"
   push_code
   run_remote
@@ -542,6 +778,7 @@ run_single_cycle() {
   bump_cycle
   auto_git_checkpoint
   log "Cycle termine (resultat : $result). Rapport : docs/CYCLE_REPORT.md"
+  return 0
 }
 
 run_autonomous_loop() {
@@ -550,6 +787,16 @@ run_autonomous_loop() {
   max_sec=$(( ${AUTONOMOUS_MAX_HOURS:-72} * 3600 ))
   log "Demarrage en mode autonome continu (plafond=${AUTONOMOUS_MAX_HOURS:-72}h, budget=${MAX_BUDGET_USD:-10} USD)"
   while true; do
+    if [ -f "$DONE_FILE" ]; then
+      log "Marqueur .DONE present : arret autonome propre"
+      break
+    fi
+    local cur
+    cur="$(current_cycle "$CYCLE_FILE")"
+    if [ "${MAX_CYCLES:-0}" -gt 0 ] && [ "$cur" -ge "$MAX_CYCLES" ]; then
+      log "MAX_CYCLES=$MAX_CYCLES atteint : arret autonome propre"
+      break
+    fi
     local now elapsed
     now="$(date +%s)"
     elapsed=$(( now - start_ts ))
@@ -563,20 +810,15 @@ run_autonomous_loop() {
       infra_failures=0
     else
       infra_failures=$((infra_failures + 1))
-      cleanup
       warn "Echec transitoire du cycle ($infra_failures/$max_infra) : nouvelle tentative apres pause"
       if [ "$infra_failures" -ge "$max_infra" ]; then
         notify_webhook "ai-hybrid-factory ERREUR" "$max_infra echecs d'infrastructure consecutifs"
         die "Arret autonome apres $max_infra echecs d'infrastructure consecutifs"
       fi
     fi
-    if [ -f "$DONE_FILE" ]; then
-      log "Objectif atteint (.DONE cree) : arret autonome propre"
-      notify_webhook "ai-hybrid-factory SUCCES" "Cycle termine avec .DONE"
-      break
-    fi
     sleep "${CYCLE_COOLDOWN_SEC:-15}"
   done
+  return 0
 }
 
 main() {
@@ -585,6 +827,7 @@ main() {
     --autonomous) run_autonomous_loop ;;
     *) run_single_cycle ;;
   esac
+  return 0
 }
 
 if [ "${SUPERVISOR_LIBRARY_ONLY:-0}" != "1" ]; then

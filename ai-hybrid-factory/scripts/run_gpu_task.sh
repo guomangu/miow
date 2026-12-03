@@ -1,69 +1,209 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "[ERR] ${BASH_SOURCE[0]}:${LINENO} : ${BASH_COMMAND}" >&2' ERR
 
 WORKDIR="${WORKDIR:-/workspace}"
 cd "$WORKDIR"
 mkdir -p logs output
 
+if [ -f "$WORKDIR/.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$WORKDIR/.env"
+  set +a
+fi
+
 TASK_MODE="${TASK_MODE:-code}"
-CYCLE_DURATION_MIN="${CYCLE_DURATION_MIN:-30}"
-MODEL_NAME="${MODEL_NAME:-qwen2.5-coder:14b}"
+CYCLE_TIMEOUT_GPU="${CYCLE_TIMEOUT_GPU:-26m}"
+OLLAMA_MODEL="${OLLAMA_MODEL:-${MODEL_NAME:-qwen2.5-coder:32b}}"
 OLLAMA_API_URL="${OLLAMA_API_URL:-http://127.0.0.1:11434}"
 OLLAMA_NUM_CTX="${OLLAMA_NUM_CTX:-16384}"
 OLLAMA_TEMPERATURE="${OLLAMA_TEMPERATURE:-0.1}"
 OLLAMA_KV_CACHE_TYPE="${OLLAMA_KV_CACHE_TYPE:-q8_0}"
 OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-30m}"
+MAX_LOOP_ITER="${MAX_LOOP_ITER:-10}"
 GPU_LLM_TIMEOUT_SEC="${GPU_LLM_TIMEOUT_SEC:-180}"
 GPU_CONTEXT_MAX_CHARS="${GPU_CONTEXT_MAX_CHARS:-48000}"
 GPU_PROTECT_TESTS="${GPU_PROTECT_TESTS:-true}"
 GPU_ALLOW_NEW_TESTS="${GPU_ALLOW_NEW_TESTS:-true}"
-MAX_LOOP_ITER="${MAX_LOOP_ITER:-10}"
 VAST_AUTO_INSTALL_TOOLS="${VAST_AUTO_INSTALL_TOOLS:-true}"
 
 log() { printf '[gpu-task] %s\n' "$*"; }
 
-if [ "${UNDER_TIMEOUT:-0}" != "1" ]; then
-  log "Application du verrou temporel strict : ${CYCLE_DURATION_MIN} min"
-  exec env UNDER_TIMEOUT=1 timeout "${CYCLE_DURATION_MIN}m" bash "$0" "$@"
-fi
-
-ensure_gpu_tools() {
-  [ "$VAST_AUTO_INSTALL_TOOLS" = "true" ] || return 0
-  if ! command -v curl >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
-    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl zstd >/dev/null 2>&1 || true
+ensure_native_tools() {
+  if [ "$VAST_AUTO_INSTALL_TOOLS" != "true" ]; then
+    return 0
   fi
+
+  if command -v apt-get >/dev/null 2>&1; then
+    local pkgs=()
+    if ! command -v psql >/dev/null 2>&1; then
+      pkgs+=(postgresql postgis)
+    fi
+    if ! command -v redis-server >/dev/null 2>&1; then
+      pkgs+=(redis-server)
+    fi
+    if ! command -v curl >/dev/null 2>&1; then
+      pkgs+=(curl)
+    fi
+    if ! command -v zstd >/dev/null 2>&1; then
+      pkgs+=(zstd)
+    fi
+    if ! command -v sqlite3 >/dev/null 2>&1; then
+      pkgs+=(sqlite3)
+    fi
+    if ! command -v shellcheck >/dev/null 2>&1; then
+      pkgs+=(shellcheck)
+    fi
+    if [ "${#pkgs[@]}" -gt 0 ]; then
+      log "Installation des outils natifs (${pkgs[*]})..."
+      apt-get update -qq
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${pkgs[@]}" || true
+      if command -v pg_lsclusters >/dev/null 2>&1; then
+        local pg_ver
+        pg_ver="$(pg_lsclusters -h | awk '{print $1; exit}' || true)"
+        if [ -n "$pg_ver" ]; then
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "postgresql-${pg_ver}-postgis-3" || true
+        fi
+      fi
+    fi
+
+    if [ -d "$WORKDIR/fossbilling" ] && ! command -v php >/dev/null 2>&1; then
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq php-cli || true
+    fi
+  fi
+
+  local need_node=0
+  if ! command -v node >/dev/null 2>&1; then
+    need_node=1
+  else
+    local node_major
+    node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+    if [ "${node_major:-0}" -lt 20 ] 2>/dev/null; then
+      need_node=1
+    fi
+  fi
+
+  if [ "$need_node" -eq 1 ] && command -v curl >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+    log "Installation de Node.js 22..."
+    curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs || true
+  fi
+
   if ! command -v ollama >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
-    log "Installation automatique d'Ollama sur l'instance GPU"
+    log "Installation d'Ollama..."
     curl -fsSL https://ollama.com/install.sh | sh >/dev/null 2>&1 || log "Installation Ollama echouee"
   fi
-  if command -v python3 >/dev/null 2>&1 && ! python3 -c 'import pytest' >/dev/null 2>&1; then
-    python3 -m pip install -q pytest >/dev/null 2>&1 || true
+
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 -c 'import pytest' >/dev/null 2>&1; then
+      python3 -m pip install -q pytest >/dev/null 2>&1 || true
+    fi
+    if { [ -d "$WORKDIR/control-plane" ] || [ -d "$WORKDIR/mcp-server" ]; } && ! command -v ruff >/dev/null 2>&1; then
+      python3 -m pip install -q ruff >/dev/null 2>&1 || true
+    fi
   fi
-  if [ -f docker-compose.yml ] && [ -f src/Dockerfile ] && ! command -v podman-compose >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-    python3 -m pip install -q podman-compose >/dev/null 2>&1 || true
-  fi
+  return 0
 }
 
-setup_podman_rootless() {
-  if command -v podman >/dev/null 2>&1; then
-    mkdir -p "$HOME/.config/containers"
-    if [ ! -f "$HOME/.config/containers/storage.conf" ]; then
-      printf '[storage]\ndriver = "vfs"\n' > "$HOME/.config/containers/storage.conf"
-      log "Podman rootless configure (storage driver vfs)"
-    fi
-  else
-    log "podman absent : execution directe sans conteneur"
+start_native_postgres() {
+  if ! command -v psql >/dev/null 2>&1; then
+    log "PostgreSQL absent : saut de l'initialisation SQL"
+    return 0
   fi
+
+  local pg_ver
+  pg_ver="$(pg_lsclusters -h 2>/dev/null | awk '{print $1; exit}' || true)"
+  if [ -z "$pg_ver" ] && [ -d /usr/lib/postgresql ]; then
+    pg_ver="$(ls -1 /usr/lib/postgresql | sort -Vr | awk 'NR==1 {print $1; exit}' || true)"
+    if [ -n "$pg_ver" ] && command -v pg_createcluster >/dev/null 2>&1; then
+      pg_createcluster "$pg_ver" main --start || true
+    fi
+  fi
+
+  if ! pg_isready -h 127.0.0.1 -p "${DB_PORT:-5432}" >/dev/null 2>&1; then
+    if [ -n "$pg_ver" ] && command -v pg_ctlcluster >/dev/null 2>&1; then
+      pg_ctlcluster "$pg_ver" main start || true
+    fi
+    if ! pg_isready -h 127.0.0.1 -p "${DB_PORT:-5432}" >/dev/null 2>&1 && [ -n "$pg_ver" ]; then
+      su - postgres -c "/usr/lib/postgresql/${pg_ver}/bin/pg_ctl -D /var/lib/postgresql/${pg_ver}/main -l /tmp/pg.log start" || true
+    fi
+  fi
+
+  local tries=0
+  while [ "$tries" -lt 30 ]; do
+    if pg_isready -h 127.0.0.1 -p "${DB_PORT:-5432}" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+    tries=$((tries + 1))
+  done
+
+  local pg_user="${POSTGRES_USER:-postgres}"
+  local pg_pass="${POSTGRES_PASSWORD:-postgres_password}"
+  local pg_db="${POSTGRES_DB:-universal_db}"
+
+  su - postgres -c "psql -c \"ALTER USER ${pg_user} WITH PASSWORD '${pg_pass}';\"" >/dev/null 2>&1 || true
+  su - postgres -c "psql -tc \"SELECT 1 FROM pg_database WHERE datname = '${pg_db}'\" | grep -q 1 || psql -c \"CREATE DATABASE ${pg_db};\"" >/dev/null 2>&1 || true
+  su - postgres -c "psql -d ${pg_db} -c \"CREATE EXTENSION IF NOT EXISTS postgis;\"" >/dev/null 2>&1 || true
+  log "PostgreSQL + PostGIS natif pret sur 127.0.0.1:${DB_PORT:-5432}/${pg_db}"
+  return 0
+}
+
+start_native_redis() {
+  if ! command -v redis-server >/dev/null 2>&1; then
+    log "redis-server absent : saut de Redis"
+    return 0
+  fi
+
+  if ! redis-cli -h 127.0.0.1 -p "${REDIS_PORT:-6379}" ping >/dev/null 2>&1; then
+    redis-server --daemonize yes --appendonly yes --bind 127.0.0.1 --port "${REDIS_PORT:-6379}"
+  fi
+
+  local tries=0
+  while [ "$tries" -lt 20 ]; do
+    if redis-cli -h 127.0.0.1 -p "${REDIS_PORT:-6379}" ping >/dev/null 2>&1; then
+      log "Redis natif pret sur 127.0.0.1:${REDIS_PORT:-6379}"
+      return 0
+    fi
+    sleep 1
+    tries=$((tries + 1))
+  done
+  log "Redis indisponible apres attente"
+  return 0
+}
+
+setup_monorepo_deps_and_schema() {
+  if [ -d "$WORKDIR/harvester" ] && [ -d "$WORKDIR/backend/src/db" ]; then
+    if [ ! -L "$WORKDIR/harvester/shared-db" ]; then
+      rm -rf "$WORKDIR/harvester/shared-db"
+      ln -sfn ../backend/src/db "$WORKDIR/harvester/shared-db"
+    fi
+  fi
+
+  if [ -f "$WORKDIR/package.json" ] && command -v npm >/dev/null 2>&1; then
+    log "Installation des dependances Node du monorepo..."
+    if [ -f "$WORKDIR/package-lock.json" ]; then
+      npm ci --no-audit --no-fund || npm install --no-audit --no-fund || true
+    else
+      npm install --no-audit --no-fund || true
+    fi
+  fi
+
+  if [ -d "$WORKDIR/backend" ] && command -v npx >/dev/null 2>&1; then
+    if [ -x "$WORKDIR/node_modules/.bin/drizzle-kit" ] || [ -x "$WORKDIR/backend/node_modules/.bin/drizzle-kit" ]; then
+      npx --workspace=backend drizzle-kit push --force >/dev/null 2>&1 || true
+    elif [ -f "$WORKDIR/backend/src/db/migrate.ts" ]; then
+      npm run db:migrate -w backend >/dev/null 2>&1 || true
+    fi
+  fi
+  return 0
 }
 
 wait_ollama_ready() {
   local tries=0
   while [ "$tries" -lt 30 ]; do
-    if python3 - "$OLLAMA_API_URL/api/tags" <<'PY' >/dev/null 2>&1
-import sys, urllib.request
-urllib.request.urlopen(sys.argv[1], timeout=2).close()
-PY
-    then
+    if curl -sf "${OLLAMA_API_URL}/api/tags" >/dev/null 2>&1; then
       return 0
     fi
     sleep 1
@@ -72,74 +212,81 @@ PY
   return 1
 }
 
-start_llm() {
-  if command -v ollama >/dev/null 2>&1; then
-    export OLLAMA_FLASH_ATTENTION=1
-    export OLLAMA_KV_CACHE_TYPE
-    export OLLAMA_KEEP_ALIVE
-    if ! wait_ollama_ready >/dev/null 2>&1; then
-      ollama serve >/workspace/logs/ollama.log 2>&1 &
-    fi
-    if wait_ollama_ready; then
-      local expected_tag="$MODEL_NAME"
-      case "$expected_tag" in
-        *:*) ;;
-        *) expected_tag="${expected_tag}:latest" ;;
-      esac
-      log "Espace disque disponible : $(df -h "$WORKDIR" | awk 'NR==2 {print $4 " libres sur " $2}')"
-      if ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -Fxq "$expected_tag"; then
-        log "Modele $MODEL_NAME deja en cache"
-      elif ollama pull "$MODEL_NAME" >>/workspace/logs/ollama.log 2>&1; then
-        log "Modele $MODEL_NAME pret (RTX 3090)"
-      else
-        log "Modele $MODEL_NAME indisponible : boucle de tests seule"
-      fi
+start_ollama() {
+  if ! command -v ollama >/dev/null 2>&1; then
+    log "Ollama absent : execution des verifications seules"
+    return 0
+  fi
+
+  export OLLAMA_FLASH_ATTENTION=1
+  export OLLAMA_KV_CACHE_TYPE
+  export OLLAMA_KEEP_ALIVE
+
+  if ! wait_ollama_ready >/dev/null 2>&1; then
+    ollama serve >/tmp/ollama.log 2>&1 &
+  fi
+
+  if wait_ollama_ready; then
+    local expected_tag="$OLLAMA_MODEL"
+    case "$expected_tag" in
+      *:*) ;;
+      *) expected_tag="${expected_tag}:latest" ;;
+    esac
+    if ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -Fxq "$expected_tag"; then
+      log "Modele $OLLAMA_MODEL deja en cache"
     else
-      log "Serveur Ollama injoignable : boucle de tests seule"
+      log "Tirage du modele $OLLAMA_MODEL..."
+      ollama pull "$OLLAMA_MODEL" >>/tmp/ollama.log 2>&1 || log "Pull $OLLAMA_MODEL echoue"
     fi
   else
-    log "Ollama absent : boucle de tests seule"
+    log "Ollama injoignable"
   fi
+  return 0
 }
 
 run_code_mode() {
-  ensure_gpu_tools
-  setup_podman_rootless
-  start_llm
-  if command -v podman-compose >/dev/null 2>&1 && [ -f docker-compose.yml ] && [ -f src/Dockerfile ]; then
-    podman-compose --env-file .env up -d --build || log "podman-compose up en echec (poursuite)"
-  fi
+  ensure_native_tools
+  start_native_postgres
+  start_native_redis
+  setup_monorepo_deps_and_schema
+  start_ollama
+
   WORKDIR="$WORKDIR" \
-  CYCLE_DURATION_MIN="$CYCLE_DURATION_MIN" \
-  MAX_LOOP_ITER="$MAX_LOOP_ITER" \
-  MODEL_NAME="$MODEL_NAME" \
+  OLLAMA_MODEL="$OLLAMA_MODEL" \
+  MODEL_NAME="$OLLAMA_MODEL" \
   OLLAMA_API_URL="$OLLAMA_API_URL" \
   OLLAMA_NUM_CTX="$OLLAMA_NUM_CTX" \
   OLLAMA_TEMPERATURE="$OLLAMA_TEMPERATURE" \
+  MAX_LOOP_ITER="$MAX_LOOP_ITER" \
   GPU_LLM_TIMEOUT_SEC="$GPU_LLM_TIMEOUT_SEC" \
   GPU_CONTEXT_MAX_CHARS="$GPU_CONTEXT_MAX_CHARS" \
   GPU_PROTECT_TESTS="$GPU_PROTECT_TESTS" \
   GPU_ALLOW_NEW_TESTS="$GPU_ALLOW_NEW_TESTS" \
-    python3 scripts/gpu_dev_loop.py
+    timeout "${CYCLE_TIMEOUT_GPU}" python3 "$WORKDIR/scripts/gpu_dev_loop.py"
+  return 0
 }
 
 run_media_mode() {
-  ensure_gpu_tools
-  start_llm
-  log "Mode media : artefacts dans $WORKDIR/output (aspires par l'hote)"
+  ensure_native_tools
+  start_ollama
+  mkdir -p "$WORKDIR/output"
   if command -v ollama >/dev/null 2>&1; then
-    ollama run "$MODEL_NAME" "Genere un manifeste JSON des taches media decrites dans docs/NEXT_SPRINT.md" > output/media_manifest.json 2>/dev/null || true
+    timeout "${CYCLE_TIMEOUT_GPU}" ollama run "$OLLAMA_MODEL" \
+      "Genere un manifeste JSON des taches media decrites dans docs/NEXT_SPRINT.md" \
+      > "$WORKDIR/output/media_manifest.json" 2>/dev/null || true
   fi
-  printf 'media task done\n' > output/.ready
+  printf 'media task done\n' > "$WORKDIR/output/.ready"
+  return 0
 }
 
 main() {
-  log "Demarrage (mode $TASK_MODE) dans $WORKDIR"
+  log "Demarrage natif sur Vast.ai (mode=$TASK_MODE, timeout=${CYCLE_TIMEOUT_GPU})"
   case "$TASK_MODE" in
     code) run_code_mode ;;
     media) run_media_mode ;;
     *) log "TASK_MODE inconnu : $TASK_MODE"; return 1 ;;
   esac
+  return 0
 }
 
 main "$@"

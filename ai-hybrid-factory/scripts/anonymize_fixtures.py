@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Anonymise les captures API reelles vers fixtures/sample_api_response.json."""
+"""Anonymise les captures API reelles vers fixtures/<source>/sample_response.json."""
 
 from __future__ import annotations
 
@@ -65,6 +65,7 @@ def anonymize_file(input_path: Path, output_path: Path) -> bool:
         if isinstance(meta, dict):
             meta["anonymized"] = True
             meta["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = output_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(cleaned, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(output_path)
@@ -72,15 +73,17 @@ def anonymize_file(input_path: Path, output_path: Path) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Anonymisation des captures API reelles vers fixtures/")
+    parser = argparse.ArgumentParser(description="Anonymisation des captures API reelles vers fixtures/<source>/")
     parser.add_argument("--workdir", default=os.environ.get("FACTORY_DIR", "."))
+    parser.add_argument("--source", default="example")
     parser.add_argument("--input", default="")
     parser.add_argument("--output", default="")
     args = parser.parse_args(argv)
 
     workdir = Path(args.workdir).resolve()
+    safe_source = re.sub(r"[^a-zA-Z0-9_-]", "", args.source) or "example"
     inp = Path(args.input) if args.input else workdir / "logs" / "raw_api_capture.json"
-    out = Path(args.output) if args.output else workdir / "fixtures" / "sample_api_response.json"
+    out = Path(args.output) if args.output else workdir / "fixtures" / safe_source / "sample_response.json"
     if anonymize_file(inp, out):
         print(f"[fixtures] Fixture anonymisee mise a jour : {out}")
     else:

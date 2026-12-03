@@ -11,6 +11,7 @@ import urllib.parse
 from pathlib import Path
 
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+TIMEOUT_RE = re.compile(r"^\d+[smh]?$")
 
 
 def parse_kv_file(path: Path) -> dict[str, str]:
@@ -49,6 +50,12 @@ def load_factory_env(factory_dir: Path, apply_to_environ: bool = False) -> dict[
     for key in list(merged):
         if key in os.environ:
             merged[key] = os.environ[key]
+    if "OLLAMA_MODEL" not in merged and "MODEL_NAME" in merged:
+        merged["OLLAMA_MODEL"] = merged["MODEL_NAME"]
+    if "MODEL_NAME" not in merged and "OLLAMA_MODEL" in merged:
+        merged["MODEL_NAME"] = merged["OLLAMA_MODEL"]
+    if "VAST_MAX_DPH" not in merged and "MAX_PRICE_PER_HOUR" in merged:
+        merged["VAST_MAX_DPH"] = merged["MAX_PRICE_PER_HOUR"]
     if apply_to_environ:
         for key, val in merged.items():
             os.environ.setdefault(key, val)
@@ -63,6 +70,10 @@ def validate_factory_env(env: dict[str, str]) -> list[str]:
     if task_mode not in {"code", "media"}:
         errors.append(f"TASK_MODE invalide '{task_mode}' (attendu : code | media)")
 
+    timeout_gpu = env.get("CYCLE_TIMEOUT_GPU", "")
+    if timeout_gpu and not TIMEOUT_RE.match(timeout_gpu):
+        errors.append(f"CYCLE_TIMEOUT_GPU invalide : '{timeout_gpu}'")
+
     int_bounds = [
         ("CYCLE_DURATION_MIN", 1, 1440),
         ("MAX_CYCLES", 0, 10000),
@@ -71,7 +82,14 @@ def validate_factory_env(env: dict[str, str]) -> list[str]:
         ("OLLAMA_NUM_CTX", 512, 262144),
         ("STAGNATION_LIMIT", 0, 100),
         ("IMPROVEMENT_MIN_DNA_ALIGN", 1, 10),
-        ("APP_PORT", 1, 65535),
+        ("VAST_MIN_VRAM_GB", 1, 1024),
+        ("VAST_MIN_DISK_GB", 10, 10000),
+        ("VAST_MIN_INET_DOWN", 1, 100000),
+        ("PORT", 1, 65535),
+        ("API_PORT", 1, 65535),
+        ("HARVESTER_PORT", 1, 65535),
+        ("DB_PORT", 1, 65535),
+        ("REDIS_PORT", 1, 65535),
     ]
     for key, low, high in int_bounds:
         raw = env.get(key)
@@ -84,7 +102,7 @@ def validate_factory_env(env: dict[str, str]) -> list[str]:
         except ValueError:
             errors.append(f"{key}='{raw}' doit etre un entier")
 
-    for key in ("MAX_PRICE_PER_HOUR", "MAX_BUDGET_USD"):
+    for key in ("MAX_PRICE_PER_HOUR", "VAST_MAX_DPH", "MAX_BUDGET_USD"):
         raw = env.get(key)
         if raw is None or raw == "":
             continue

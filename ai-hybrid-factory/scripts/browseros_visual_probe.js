@@ -2,7 +2,7 @@
 // verifier ses elements interactifs et detecter les defauts visuels manques en desktop et mobile.
 // Note : `visual_qa_probe.py` genere aussi `logs/browseros_run_ready.js` avec les valeurs de `.env`.
 
-const BASE_URL = "http://localhost:8080";
+const BASE_URL = "http://localhost:8081";
 const ROUTES = ["/"];
 const VIEWPORTS = [
   { label: "desktop", width: 1440, height: 900, mobile: false },

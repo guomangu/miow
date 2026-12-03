@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests unitaires complets pour env_loader, gpu_dev_loop, neo_doc_planner, improvement_loop et vast_supervisor."""
+"""Tests unitaires pour env_loader, gpu_dev_loop, neo_doc_planner, improvement_loop, vast_supervisor et outils monorepo."""
 
 from __future__ import annotations
 
@@ -10,15 +10,20 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import urllib.error
+import urllib.request
 import unittest
 from pathlib import Path
 
-SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
+FACTORY_DIR = Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = FACTORY_DIR / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import anonymize_fixtures  # noqa: E402
 import env_loader  # noqa: E402
+import gpu_dev_loop  # noqa: E402
 import improvement_loop  # noqa: E402
 import neo_doc_planner  # noqa: E402
 import visual_qa_probe  # noqa: E402
@@ -56,7 +61,7 @@ class _MockGeminiNeonServer(http.server.BaseHTTPRequestHandler):
         type(self).last_key = self.headers.get("x-goog-api-key", "")
         type(self).last_path = self.path
         reply = {
-            "next_sprint_md": "# Sprint Gemini Neon High\n\n1. Developper module X.\n",
+            "next_sprint_md": "# Sprint Gemini Neon High\n\n1. Developper route Hono.\n",
             "architecture_note": "Architecture validee par Gemini Neon (High).",
             "done": True,
             "done_reason": "Validation Gemini Neon complete",
@@ -79,26 +84,26 @@ class EnvLoaderAndCommonTests(unittest.TestCase):
             root = Path(tmp)
             (root / "config").mkdir()
             (root / "config" / "factory.conf").write_text(
-                'CYCLE_DURATION_MIN=30\nMODEL_NAME="qwen2.5-coder:14b"\nGPU_QUERY="RTX_3090"\n',
+                'CYCLE_TIMEOUT_GPU="26m"\nOLLAMA_MODEL="qwen2.5-coder:32b"\nVAST_MAX_DPH="0.20"\n',
                 encoding="utf-8",
             )
             (root / ".env").write_text(
-                '# commentaire\nCYCLE_DURATION_MIN=90\nexport MODEL_NAME=qwen2.5-coder:32b\nGPU_QUERY="RTX_3090 RTX_4090" # inline\n',
+                '# commentaire\nCYCLE_TIMEOUT_GPU=20m\nexport OLLAMA_MODEL=qwen2.5-coder:14b\nVAST_MAX_DPH="0.18" # inline\n',
                 encoding="utf-8",
             )
 
             merged = env_loader.load_factory_env(root)
-            self.assertEqual(merged["CYCLE_DURATION_MIN"], "90")
-            self.assertEqual(merged["MODEL_NAME"], "qwen2.5-coder:32b")
-            self.assertEqual(merged["GPU_QUERY"], "RTX_3090 RTX_4090")
+            self.assertEqual(merged["CYCLE_TIMEOUT_GPU"], "20m")
+            self.assertEqual(merged["OLLAMA_MODEL"], "qwen2.5-coder:14b")
+            self.assertEqual(merged["VAST_MAX_DPH"], "0.18")
 
             bash_cmd = (
                 f'source "{SCRIPTS_DIR / "common.sh"}" && '
                 f'load_factory_config "{root}" && '
-                'printf "%s|%s|%s" "$CYCLE_DURATION_MIN" "$MODEL_NAME" "$GPU_QUERY"'
+                'printf "%s|%s|%s" "$CYCLE_TIMEOUT_GPU" "$OLLAMA_MODEL" "$VAST_MAX_DPH"'
             )
             proc = subprocess.run(["bash", "-c", bash_cmd], capture_output=True, text=True, check=True)
-            self.assertEqual(proc.stdout, "90|qwen2.5-coder:32b|RTX_3090 RTX_4090")
+            self.assertEqual(proc.stdout, "20m|qwen2.5-coder:14b|0.18")
 
     def test_validate_factory_env_catches_bad_overrides(self) -> None:
         errs = env_loader.validate_factory_env(
@@ -108,10 +113,11 @@ class EnvLoaderAndCommonTests(unittest.TestCase):
                 "MAX_BUDGET_USD": "-1",
                 "IMPROVEMENT_MIN_DNA_ALIGN": "12",
                 "LOCALHOST_URL": "ftp://bad",
+                "CYCLE_TIMEOUT_GPU": "abc",
             }
         )
-        self.assertEqual(len(errs), 5)
-        self.assertEqual(env_loader.validate_factory_env(env_loader.load_factory_env(SCRIPTS_DIR.parent)), [])
+        self.assertEqual(len(errs), 6)
+        self.assertEqual(env_loader.validate_factory_env(env_loader.load_factory_env(FACTORY_DIR)), [])
 
 
 class GpuDevLoopTests(unittest.TestCase):
@@ -122,25 +128,27 @@ class GpuDevLoopTests(unittest.TestCase):
             {
                 "summary": "Essai syntaxe invalide",
                 "done": False,
-                "files": [{"path": "src/calc.py", "content": "def add(a, b)\n    return a + b\n"}],
+                "files": [{"path": "backend/calc.py", "content": "def add(a, b)\n    return a + b\n"}],
             },
             {
                 "summary": "Tentative de troncature d'un long fichier",
                 "done": False,
-                "files": [{"path": "src/calc.py", "content": "def add(a, b): return a + b\n"}],
+                "files": [{"path": "backend/calc.py", "content": "def add(a, b): return a + b\n"}],
             },
             {
-                "summary": "Patch cible via edits + tentative interdite sur test existant",
+                "summary": "Patch cible via edits + tentative interdite sur src/ et test existant",
                 "done": True,
                 "edits": [
                     {
-                        "path": "src/calc.py",
+                        "path": "backend/calc.py",
                         "search": "    return 0",
                         "replace": "    return a + b",
                     }
                 ],
                 "files": [
                     {"path": "tests/unit/test_calc.py", "content": "assert True\n"},
+                    {"path": "src/forbidden.py", "content": "nope"},
+                    {"path": "harvester/shared-db/schema.ts", "content": "evil"},
                     {"path": "../outside.py", "content": "evil"},
                 ],
             },
@@ -152,16 +160,16 @@ class GpuDevLoopTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 workdir = Path(tmp)
-                (workdir / "src").mkdir()
+                (workdir / "backend").mkdir()
                 (workdir / "tests" / "unit").mkdir(parents=True)
                 (workdir / "docs").mkdir()
                 (workdir / "docs" / "NEXT_SPRINT.md").write_text("Implementer add(a, b)\n", encoding="utf-8")
-                (workdir / "src" / "calc.py").write_text(
+                (workdir / "backend" / "calc.py").write_text(
                     long_header + "\ndef add(a, b):\n    return 0\n", encoding="utf-8"
                 )
                 orig_test = (
                     "import sys, unittest\nfrom pathlib import Path\n"
-                    "sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))\n"
+                    "sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))\n"
                     "import calc\n"
                     "class T(unittest.TestCase):\n"
                     "    def test_add(self): self.assertEqual(calc.add(2, 3), 5)\n"
@@ -174,7 +182,7 @@ class GpuDevLoopTests(unittest.TestCase):
                     {
                         "WORKDIR": str(workdir),
                         "OLLAMA_API_URL": f"http://127.0.0.1:{port}",
-                        "MODEL_NAME": "qwen2.5-coder:14b",
+                        "OLLAMA_MODEL": "qwen2.5-coder:32b",
                         "MAX_LOOP_ITER": "5",
                         "GPU_PROTECT_TESTS": "true",
                     }
@@ -186,13 +194,23 @@ class GpuDevLoopTests(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                calc_src = (workdir / "src" / "calc.py").read_text(encoding="utf-8")
+                calc_src = (workdir / "backend" / "calc.py").read_text(encoding="utf-8")
                 self.assertIn("return a + b", calc_src)
                 self.assertIn("# doc line 24", calc_src)
+                self.assertFalse((workdir / "src" / "forbidden.py").exists())
                 self.assertEqual((workdir / "tests" / "unit" / "test_calc.py").read_text(encoding="utf-8"), orig_test)
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_safe_target_allows_monorepo_and_icmsvps_blocks_src(self) -> None:
+        self.assertFalse(gpu_dev_loop._is_safe_target("src/app.py", set())[0])
+        self.assertFalse(gpu_dev_loop._is_safe_target("harvester/shared-db/schema.ts", set())[0])
+        self.assertTrue(gpu_dev_loop._is_safe_target("backend/src/app.ts", set())[0])
+        self.assertTrue(gpu_dev_loop._is_safe_target("harvester/src/index.ts", set())[0])
+        self.assertTrue(gpu_dev_loop._is_safe_target("frontend/src/app/index.tsx", set())[0])
+        self.assertTrue(gpu_dev_loop._is_safe_target("control-plane/app/main.py", set())[0])
+        self.assertTrue(gpu_dev_loop._is_safe_target("bootstrap/steps/01.sh", set())[0])
 
     def test_gpu_loop_stops_early_on_noop_stagnation(self) -> None:
         _MockOllamaServer.calls = 0
@@ -205,7 +223,7 @@ class GpuDevLoopTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 workdir = Path(tmp)
-                (workdir / "src").mkdir()
+                (workdir / "backend").mkdir()
                 (workdir / "tests" / "unit").mkdir(parents=True)
                 (workdir / "docs").mkdir()
                 (workdir / "docs" / "NEXT_SPRINT.md").write_text("Fix\n", encoding="utf-8")
@@ -247,21 +265,19 @@ class NeoDocPlannerAndFixturesTests(unittest.TestCase):
                 (workdir / "config").mkdir()
                 (workdir / "docs").mkdir()
                 (workdir / "logs").mkdir()
-                (workdir / "src").mkdir()
+                (workdir / "backend").mkdir()
                 (workdir / "tests" / "unit").mkdir(parents=True)
-                (workdir / "src" / ".gitkeep").write_text("", encoding="utf-8")
+                (workdir / "backend" / ".gitkeep").write_text("", encoding="utf-8")
                 (workdir / "docs" / "CYCLE_REPORT.md").write_text("Resultat global : OK\n", encoding="utf-8")
                 (workdir / "docs" / "ARCHITECTURE.md").write_text("# Arch\n", encoding="utf-8")
                 (workdir / "config" / "factory.conf").write_text(
                     "NEO_MODEL=gemini-neon\nNEO_REASONING_EFFORT=high\n", encoding="utf-8"
                 )
 
-                # 1. Mode deterministe sur depot vide : ne doit PAS creer .DONE
                 (workdir / ".env").write_text("AUTO_MARK_DONE=true\nHOST_PLANNER_MODE=deterministic\n", encoding="utf-8")
                 self.assertEqual(neo_doc_planner.main(["--workdir", str(workdir)]), 0)
                 self.assertFalse((workdir / ".DONE").exists())
 
-                # 2. Mode Gemini Neon (High) via API native
                 (workdir / ".env").write_text(
                     f"NEO_API_URL=http://127.0.0.1:{port}/v1beta\n"
                     "NEO_API_STYLE=gemini\n"
@@ -289,7 +305,7 @@ class NeoDocPlannerAndFixturesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             inp = root / "raw.json"
-            out = root / "sample.json"
+            out = root / "example" / "sample_response.json"
             inp.write_text(
                 json.dumps(
                     {
@@ -311,20 +327,24 @@ class NeoDocPlannerAndFixturesTests(unittest.TestCase):
 
 
 class HarvestAndTamperTests(unittest.TestCase):
-    def test_internal_audit_and_local_competitor_harvest(self) -> None:
+    def test_internal_audit_monorepo_and_icmsvps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             workdir = root / "factory"
-            (workdir / "src").mkdir(parents=True)
+            (workdir / "backend" / "src").mkdir(parents=True)
+            (workdir / "control-plane" / "app").mkdir(parents=True)
             (workdir / "tests" / "unit").mkdir(parents=True)
-            (workdir / "src" / "billing.py").write_text("def bill(): return 1\n", encoding="utf-8")
+            (workdir / "backend" / "src" / "billing.ts").write_text("export const bill = () => 1\n", encoding="utf-8")
+            (workdir / "control-plane" / "app" / "tenants.py").write_text("def list_t(): return []\n", encoding="utf-8")
 
             comp = root / "comp_gpl"
             (comp / "tests").mkdir(parents=True)
             (comp / "LICENSE").write_text("GNU GENERAL PUBLIC LICENSE Version 3", encoding="utf-8")
 
             internal = improvement_loop.audit_internal_codebase(workdir)
-            self.assertTrue(any("billing.py" in c.title for c in internal))
+            titles = [c.title for c in internal]
+            self.assertTrue(any("backend/src/billing.ts" in t for t in titles))
+            self.assertTrue(any("control-plane/app/tenants.py" in t for t in titles))
 
             harvested = improvement_loop.harvest_competitors(str(comp))
             self.assertEqual(len(harvested), 1)
@@ -386,7 +406,7 @@ cat "$STAGNATION_FILE"
             (bin_dir / "ssh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
             (bin_dir / "ssh").chmod(0o755)
             for fmt in ("ssh://root@10.0.0.5:22022", "ssh -p 33033 root@ssh4.vast.ai"):
-                (bin_dir / "vastai").write_text(f"#!/usr/bin/env bash\necho '{fmt}'\n", encoding="utf-8")
+                (bin_dir / "vastai").write_text(f"#!/usr/bin/env bash\nif [ \"$1\" = \"ssh-url\" ]; then echo '{fmt}'; fi\n", encoding="utf-8")
                 (bin_dir / "vastai").chmod(0o755)
                 cmd = f"""
 export PATH="{bin_dir}:$PATH"
@@ -402,6 +422,142 @@ printf '%s|%s' "$SSH_HOST" "$SSH_PORT"
                 proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
                 expected = "root@10.0.0.5|22022" if fmt.startswith("ssh://") else "root@ssh4.vast.ai|33033"
                 self.assertEqual(proc.stdout, expected)
+
+    def test_external_mock_api_server_and_serve_static(self) -> None:
+        mock_script = FACTORY_DIR / "tests" / "mocks" / "external_api_server.mjs"
+        env = os.environ.copy()
+        env["MOCK_API_PORT"] = "13999"
+        proc = subprocess.Popen(
+            ["node", str(mock_script)],
+            cwd=FACTORY_DIR,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            for _ in range(25):
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:13999/health", timeout=1) as r:
+                        self.assertEqual(r.status, 200)
+                        self.assertEqual(json.loads(r.read().decode("utf-8"))["status"], "ok")
+                    break
+                except Exception:
+                    time.sleep(0.1)
+            else:
+                self.fail("external_api_server.mjs n'a pas demarre")
+
+            with urllib.request.urlopen("http://127.0.0.1:13999/v1/example", timeout=2) as r2:
+                self.assertEqual(r2.status, 200)
+                data = json.loads(r2.read().decode("utf-8"))
+                self.assertEqual(data["source"], "example")
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen("http://127.0.0.1:13999/v1/missing_source", timeout=2)
+            self.assertEqual(ctx.exception.code, 404)
+            ctx.exception.close()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+    def test_serve_static_injects_rs_api_base_url(self) -> None:
+        serve_script = FACTORY_DIR / "scripts" / "serve-static.mjs"
+        env = os.environ.copy()
+        env["PORT"] = "18081"
+        env["RS_API_BASE_URL"] = "http://localhost:3456"
+        proc = subprocess.Popen(
+            ["node", str(serve_script)],
+            cwd=FACTORY_DIR,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            for _ in range(25):
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:18081/health", timeout=1) as r:
+                        self.assertEqual(r.status, 200)
+                        body = json.loads(r.read().decode("utf-8"))
+                        self.assertEqual(body["apiBaseUrl"], "http://localhost:3456")
+                    break
+                except Exception:
+                    time.sleep(0.1)
+            else:
+                self.fail("serve-static.mjs n'a pas demarre")
+
+            with urllib.request.urlopen("http://127.0.0.1:18081/", timeout=2) as r2:
+                self.assertEqual(r2.status, 200)
+                html = r2.read().decode("utf-8")
+                self.assertIn('window.__RS_API_BASE_URL__="http://localhost:3456"', html)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+    def test_antigravity_hook_skip_factory_and_done(self) -> None:
+        hook_script = SCRIPTS_DIR / "antigravity_hook.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for d in ("config", "scripts", "logs"):
+                (root / d).mkdir()
+            for f in ("common.sh", "env_loader.py", "antigravity_hook.sh"):
+                (root / "scripts" / f).write_text((SCRIPTS_DIR / f).read_text(encoding="utf-8"), encoding="utf-8")
+                (root / "scripts" / f).chmod(0o755)
+            (root / "config" / "factory.conf").write_text("MAX_CYCLES=6\n", encoding="utf-8")
+            (root / "scripts" / "vast_supervisor.sh").write_text("#!/usr/bin/env bash\necho SHOULD_NOT_RUN\nexit 1\n", encoding="utf-8")
+            (root / "scripts" / "vast_supervisor.sh").chmod(0o755)
+
+            (root / ".DONE").write_text("done\n", encoding="utf-8")
+            p1 = subprocess.run(["bash", str(root / "scripts" / "antigravity_hook.sh")], capture_output=True, text=True)
+            self.assertEqual(p1.returncode, 0)
+            self.assertNotIn("SHOULD_NOT_RUN", p1.stdout)
+            (root / ".DONE").unlink()
+
+            subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "test"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "test@local"], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "chore: sync [skip-factory]"], check=True)
+            p2 = subprocess.run(["bash", str(root / "scripts" / "antigravity_hook.sh")], capture_output=True, text=True)
+            self.assertEqual(p2.returncode, 0)
+            self.assertNotIn("SHOULD_NOT_RUN", p2.stdout)
+
+    def test_select_ports_sync_urls_and_git_update_dirty_repo(self) -> None:
+        import socket as sock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            (root / "frontend").mkdir()
+            for f in ("select-ports.sh", "sync-urls.sh", "git-update.sh"):
+                (root / "scripts" / f).write_text((SCRIPTS_DIR / f).read_text(encoding="utf-8"), encoding="utf-8")
+                (root / "scripts" / f).chmod(0o755)
+
+            # Bind an ephemeral socket so select-ports detects it is occupied
+            s = sock.socket(sock.AF_INET, sock.SOCK_STREAM)
+            s.bind(("127.0.0.1", 0))
+            s.listen(1)
+            busy_port = s.getsockname()[1]
+            try:
+                (root / ".env").write_text(
+                    f"API_PORT={busy_port}\nHARVESTER_PORT={busy_port + 10}\nDB_PORT={busy_port + 20}\n"
+                    f"REDIS_PORT={busy_port + 30}\nPORT={busy_port + 40}\nAUTH_SECRET=abc\n",
+                    encoding="utf-8",
+                )
+                subprocess.run(["bash", str(root / "scripts" / "select-ports.sh")], cwd=root, check=True)
+                subprocess.run(["bash", str(root / "scripts" / "sync-urls.sh")], cwd=root, check=True)
+                env_txt = (root / ".env").read_text(encoding="utf-8")
+                self.assertNotIn(f"API_PORT={busy_port}\n", env_txt)
+                self.assertIn("RS_API_BASE_URL=http://localhost:", env_txt)
+                fe_env = (root / "frontend" / ".env").read_text(encoding="utf-8")
+                self.assertNotIn("AUTH_SECRET", fe_env)
+                self.assertIn("EXPO_PUBLIC_API_URL=", fe_env)
+            finally:
+                s.close()
+
+            subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "https://example.invalid/repo.git"], check=True)
+            p_git = subprocess.run(["bash", str(root / "scripts" / "git-update.sh")], cwd=root, capture_output=True, text=True)
+            self.assertEqual(p_git.returncode, 0)
+            self.assertIn("Modifications locales non commitees", p_git.stderr)
 
 
 if __name__ == "__main__":

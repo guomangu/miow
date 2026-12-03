@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Boucle de developpement autonome rapide et fiable sur GPU (RTX 3090 / Ollama)."""
+"""Boucle de developpement autonome sur GPU RTX 3090/4090 (Monorepo Expo/Hono/Harvester & iCMSVPS)."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -16,7 +17,7 @@ from pathlib import Path
 WORKDIR = Path(os.environ.get("WORKDIR", "/workspace")).resolve()
 MAX_LOOP_ITER = int(os.environ.get("MAX_LOOP_ITER", "10"))
 CYCLE_DURATION_MIN = int(os.environ.get("CYCLE_DURATION_MIN", "30"))
-MODEL_NAME = os.environ.get("MODEL_NAME", "qwen2.5-coder:14b")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL") or os.environ.get("MODEL_NAME", "qwen2.5-coder:32b")
 OLLAMA_API_URL = os.environ.get("OLLAMA_API_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "16384"))
 OLLAMA_TEMPERATURE = float(os.environ.get("OLLAMA_TEMPERATURE", "0.1"))
@@ -29,7 +30,33 @@ LOG_DIR = WORKDIR / "logs"
 LOG_FILE = LOG_DIR / "gpu_dev_loop.log"
 SUMMARY_FILE = LOG_DIR / "gpu_cycle_summary.json"
 
-IGNORE_DIRS = {".git", "__pycache__", ".pytest_cache", "node_modules", ".venv", "logs", "outputs_ia"}
+ALLOWED_TOP_DIRS = (
+    "frontend",
+    "backend",
+    "harvester",
+    "infra",
+    "containers",
+    "bootstrap",
+    "control-plane",
+    "templates",
+    "mcp-server",
+    "fossbilling",
+    "config",
+)
+IGNORE_DIRS = {
+    ".git",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    "node_modules",
+    ".venv",
+    ".expo",
+    "dist",
+    "data",
+    "logs",
+    ".logs",
+    "outputs_ia",
+}
 
 
 def log(message: str) -> None:
@@ -40,59 +67,211 @@ def log(message: str) -> None:
         handle.write(line + "\n")
 
 
-def run_unit_tests() -> tuple[bool, str]:
-    """Execute les tests unitaires (pytest, unittest discover, ou scripts executables)."""
+def _parse_env_file() -> dict[str, str]:
+    env = os.environ.copy()
+    env_path = WORKDIR / ".env"
+    if env_path.exists():
+        for raw in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    return env
+
+
+def _has_node_deps(pkg_dir: Path) -> bool:
+    return (pkg_dir / "node_modules").exists() or (WORKDIR / "node_modules").exists()
+
+
+def _wait_http_ok(url: str, timeout_sec: float = 12.0) -> bool:
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as resp:
+                if resp.status < 500:
+                    return True
+        except Exception:
+            time.sleep(0.3)
+    return False
+
+
+def _step_typecheck() -> tuple[bool, list[str]]:
+    outputs: list[str] = []
+    ok = True
+    for ws in ("backend", "harvester", "frontend"):
+        ws_dir = WORKDIR / ws
+        if (ws_dir / "tsconfig.json").exists() and _has_node_deps(ws_dir):
+            proc = subprocess.run(["npx", "tsc", "--noEmit"], cwd=ws_dir, capture_output=True, text=True)
+            if proc.returncode != 0:
+                ok = False
+                outputs.append(f"[tsc:{ws}]\n{proc.stdout}\n{proc.stderr}".strip())
+    return ok, outputs
+
+
+def _step_sync_sql(env: dict[str, str]) -> tuple[bool, list[str]]:
+    backend_dir = WORKDIR / "backend"
+    if not (backend_dir / "src" / "db").exists() or not _has_node_deps(backend_dir):
+        return True, []
+    if shutil.which("pg_isready"):
+        pg = subprocess.run(["pg_isready", "-h", "127.0.0.1", "-p", env.get("DB_PORT", "5432")], capture_output=True)
+        if pg.returncode != 0:
+            return True, ["[sql] PostgreSQL non actif (synchronisation SQL ignoree)"]
+    else:
+        return True, []
+
+    if (WORKDIR / "node_modules" / ".bin" / "drizzle-kit").exists() or (backend_dir / "node_modules" / ".bin" / "drizzle-kit").exists():
+        cmd = ["npx", "--workspace=backend", "drizzle-kit", "push", "--force"]
+        cwd = WORKDIR
+    elif (backend_dir / "src" / "db" / "migrate.ts").exists():
+        cmd = ["npx", "tsx", "src/db/migrate.ts"]
+        cwd = backend_dir
+    else:
+        return True, []
+
+    proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    if proc.returncode != 0:
+        return False, [f"[sql]\n{proc.stdout}\n{proc.stderr}".strip()]
+    return True, []
+
+
+def _spawn_ephemeral_services(env: dict[str, str]) -> list[subprocess.Popen[str]]:
+    procs: list[subprocess.Popen[str]] = []
+    mock_server = WORKDIR / "tests" / "mocks" / "external_api_server.mjs"
+    if mock_server.exists() and shutil.which("node"):
+        p_mock = subprocess.Popen(["node", str(mock_server)], cwd=WORKDIR, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+        procs.append(p_mock)
+        _wait_http_ok("http://127.0.0.1:3999/health", 5.0)
+
+    backend_dir = WORKDIR / "backend"
+    if (backend_dir / "src" / "index.ts").exists() and _has_node_deps(backend_dir) and shutil.which("pg_isready"):
+        if subprocess.run(["pg_isready", "-h", "127.0.0.1", "-p", env.get("DB_PORT", "5432")], capture_output=True).returncode == 0:
+            p_api = subprocess.Popen(["npx", "tsx", "src/index.ts"], cwd=backend_dir, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+            procs.append(p_api)
+            _wait_http_ok(f"http://127.0.0.1:{env.get('API_PORT', '3000')}/health", 8.0)
+
+    harvester_dir = WORKDIR / "harvester"
+    if (harvester_dir / "src" / "index.ts").exists() and _has_node_deps(harvester_dir) and shutil.which("redis-cli"):
+        if subprocess.run(["redis-cli", "-h", "127.0.0.1", "-p", env.get("REDIS_PORT", "6379"), "ping"], capture_output=True).returncode == 0:
+            p_harv = subprocess.Popen(["npx", "tsx", "src/index.ts"], cwd=harvester_dir, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+            procs.append(p_harv)
+            _wait_http_ok(f"http://127.0.0.1:{env.get('HARVESTER_PORT', '3001')}/health", 8.0)
+
+    return procs
+
+
+def _stop_processes(procs: list[subprocess.Popen[str]]) -> None:
+    for proc in reversed(procs):
+        if proc.poll() is None:
+            proc.terminate()
+    for proc in reversed(procs):
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def _step_unit_tests(env: dict[str, str]) -> tuple[bool, list[str]]:
     unit_dir = WORKDIR / "tests" / "unit"
     if not unit_dir.exists():
-        return True, "Aucun dossier tests/unit"
+        return True, ["Aucun dossier tests/unit"]
 
-    if subprocess.run([sys.executable, "-c", "import pytest"], capture_output=True).returncode == 0:
-        proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "tests/unit", "-q"],
-            cwd=WORKDIR,
-            capture_output=True,
-            text=True,
-        )
-        return proc.returncode == 0, proc.stdout + proc.stderr
-
-    py_tests = sorted(p for p in unit_dir.glob("test_*.py") if p.is_file())
     outputs: list[str] = []
     overall_ok = True
+
+    py_tests = sorted(p for p in unit_dir.glob("test_*.py") if p.is_file())
     if py_tests:
-        proc = subprocess.run(
-            [sys.executable, "-m", "unittest", "discover", "-s", "tests/unit", "-p", "test_*.py", "-v"],
-            cwd=WORKDIR,
-            capture_output=True,
-            text=True,
-        )
-        outputs.append(proc.stdout + proc.stderr)
+        if subprocess.run([sys.executable, "-c", "import pytest"], capture_output=True).returncode == 0:
+            proc = subprocess.run([sys.executable, "-m", "pytest", "tests/unit", "-q"], cwd=WORKDIR, env=env, capture_output=True, text=True)
+        else:
+            proc = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests/unit", "-p", "test_*.py", "-v"], cwd=WORKDIR, env=env, capture_output=True, text=True)
+        outputs.append((proc.stdout + proc.stderr).strip())
+        if proc.returncode != 0:
+            overall_ok = False
+
+    ts_tests = sorted(
+        list(unit_dir.rglob("*.test.ts")) + list(unit_dir.rglob("*.test.mts")) + list(unit_dir.rglob("*.test.mjs"))
+    )
+    if ts_tests and shutil.which("npx") and _has_node_deps(WORKDIR / "backend"):
+        proc = subprocess.run(["npx", "tsx", "--test", *[str(p) for p in ts_tests]], cwd=WORKDIR, env=env, capture_output=True, text=True)
+        outputs.append((proc.stdout + proc.stderr).strip())
         if proc.returncode != 0:
             overall_ok = False
 
     for item in sorted(unit_dir.iterdir()):
-        if item.is_file() and os.access(item, os.X_OK) and not item.name.endswith(".py"):
-            proc = subprocess.run([str(item)], cwd=WORKDIR, capture_output=True, text=True)
-            outputs.append(proc.stdout + proc.stderr)
+        if item.is_file() and os.access(item, os.X_OK) and not item.name.endswith((".py", ".ts", ".mts", ".mjs")):
+            proc = subprocess.run([str(item)], cwd=WORKDIR, env=env, capture_output=True, text=True)
+            outputs.append((proc.stdout + proc.stderr).strip())
             if proc.returncode != 0:
                 overall_ok = False
 
-    return overall_ok, "\n".join(outputs).strip() or "Aucun test unitaire execute"
+    return overall_ok, [o for o in outputs if o] or ["Aucun test unitaire execute"]
+
+
+def _step_frontend_build(env: dict[str, str]) -> tuple[bool, list[str]]:
+    fe_dir = WORKDIR / "frontend"
+    dist_dir = fe_dir / "dist"
+    has_expo = (fe_dir / "node_modules" / ".bin" / "expo").exists() or (WORKDIR / "node_modules" / ".bin" / "expo").exists()
+    if not (fe_dir / "package.json").exists() or not has_expo:
+        return True, []
+    try:
+        proc = subprocess.run(["npm", "run", "build", "-w", "frontend"], cwd=WORKDIR, env=env, capture_output=True, text=True)
+        if proc.returncode != 0:
+            return False, [f"[expo-build]\n{proc.stdout}\n{proc.stderr}".strip()]
+        return True, []
+    finally:
+        shutil.rmtree(dist_dir, ignore_errors=True)
+
+
+def run_unit_tests() -> tuple[bool, str]:
+    """Pipeline de verification en 5 etapes (TS, SQL/PostGIS, Mocks/Services, Tests unitaires, Build Expo)."""
+    env = _parse_env_file()
+    all_outputs: list[str] = []
+
+    tc_ok, tc_out = _step_typecheck()
+    all_outputs.extend(tc_out)
+    if not tc_ok:
+        return False, "\n".join(all_outputs)
+
+    sql_ok, sql_out = _step_sync_sql(env)
+    all_outputs.extend(sql_out)
+    if not sql_ok:
+        return False, "\n".join(all_outputs)
+
+    procs: list[subprocess.Popen[str]] = []
+    try:
+        procs = _spawn_ephemeral_services(env)
+        tests_ok, tests_out = _step_unit_tests(env)
+        all_outputs.extend(tests_out)
+    finally:
+        _stop_processes(procs)
+
+    if not tests_ok:
+        return False, "\n".join(all_outputs)
+
+    build_ok, build_out = _step_frontend_build(env)
+    all_outputs.extend(build_out)
+    return build_ok, "\n".join(o for o in all_outputs if o).strip() or "Pipeline de verification OK"
 
 
 def collect_context_snapshot(max_chars: int = CONTEXT_MAX_CHARS) -> str:
-    """Rassemble un contexte borne avec inventaire complet et avertissement si troncature."""
+    """Rassemble un contexte borne sur le monorepo et iCMSVPS (jamais src/)."""
     priority_files = [
         WORKDIR / "docs" / "NEXT_SPRINT.md",
+        WORKDIR / "docs" / "ARCHITECTURE.md",
         WORKDIR / "docs" / "VISUAL_DEFECTS_REPORT.md",
-        WORKDIR / "fixtures" / "sample_api_response.json",
+        WORKDIR / "fixtures" / "example" / "sample_response.json",
     ]
     repo_files: list[Path] = []
-    for sub in ("tests/unit", "src"):
+    for sub in ("tests/unit", *ALLOWED_TOP_DIRS):
         base = WORKDIR / sub
         if base.exists():
             for p in sorted(base.rglob("*")):
-                if p.is_file() and not any(part in IGNORE_DIRS for part in p.parts) and p.name != ".gitkeep":
-                    repo_files.append(p)
+                if p.is_symlink() or not p.is_file():
+                    continue
+                if any(part in IGNORE_DIRS for part in p.parts) or p.name == ".gitkeep":
+                    continue
+                repo_files.append(p)
 
     all_candidates = priority_files + repo_files
     inventory = [str(p.relative_to(WORKDIR)) for p in repo_files]
@@ -148,14 +327,14 @@ def call_ollama_coder(
 ) -> dict | None:
     """Interroge Ollama /api/chat et renvoie un plan d'edition JSON structure."""
     system_prompt = (
-        "Tu es un ingenieur logiciel senior sur GPU RTX 3090. "
-        "Implemente strictement les objectifs de docs/NEXT_SPRINT.md, ajoute des tests unitaires dans tests/unit/test_*.py si besoin, "
-        "et corrige les erreurs de tests. "
+        "Tu es un ingenieur logiciel senior sur GPU RTX 3090/4090. "
+        "Respecte strictement docs/ARCHITECTURE.md et docs/NEXT_SPRINT.md. "
+        "Travaille uniquement dans frontend/, backend/, harvester/, infra/, tests/unit/ (ou dossiers VPS presents), JAMAIS dans src/. "
         "Reponds UNIQUEMENT en JSON valide de la forme: "
-        '{"summary": "...", "done": false, "edits": [{"path": "src/...", "search": "...", "replace": "..."}], '
-        '"files": [{"path": "src/...", "content": "..."}], "delete": []}. '
-        "Prefere 'edits' (remplacement exact) pour modifier un fichier existant long sans rien supprimer par accident. "
-        "Ne mets done=true que lorsque l'implementation et les tests unitaires couvrent tout le sprint."
+        '{"summary": "...", "done": false, "edits": [{"path": "backend/...", "search": "...", "replace": "..."}], '
+        '"files": [{"path": "backend/...", "content": "..."}], "delete": []}. '
+        "Prefere 'edits' (remplacement exact) pour modifier un fichier existant. "
+        "Ne mets done=true que lorsque l'implementation, tsc, le build Expo Web et les tests unitaires passent."
     )
     user_prompt = (
         f"Iteration {iteration}/{MAX_LOOP_ITER}.\n"
@@ -164,7 +343,7 @@ def call_ollama_coder(
         f"Contexte du depot :\n{context_text}"
     )
     payload = {
-        "model": MODEL_NAME,
+        "model": OLLAMA_MODEL,
         "stream": False,
         "format": "json",
         "options": {"temperature": OLLAMA_TEMPERATURE, "num_ctx": OLLAMA_NUM_CTX},
@@ -194,7 +373,9 @@ def _is_safe_target(rel_path: str, existing_tests: set[str]) -> tuple[bool, str]
     if norm.is_absolute() or ".." in norm.parts:
         return False, f"Chemin hors sandbox refuse : {rel_path}"
     top = norm.parts[0] if norm.parts else ""
-    if top == "src":
+    if top == "harvester" and len(norm.parts) >= 2 and norm.parts[1] == "shared-db":
+        return False, f"Lien symbolique shared-db protege (editer backend/src/db/) : {rel_path}"
+    if top in ALLOWED_TOP_DIRS:
         return True, ""
     if len(norm.parts) >= 2 and norm.parts[0] == "tests" and norm.parts[1] == "unit":
         if PROTECT_TESTS and str(norm) in existing_tests:
@@ -212,6 +393,12 @@ def _validate_syntax(path: Path) -> tuple[bool, str]:
         return proc.returncode == 0, proc.stderr
     if suffix == ".sh":
         proc = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
+        return proc.returncode == 0, proc.stderr
+    if suffix in {".mjs", ".js"} and shutil.which("node"):
+        proc = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
+        return proc.returncode == 0, proc.stderr
+    if suffix == ".php" and shutil.which("php"):
+        proc = subprocess.run(["php", "-l", str(path)], capture_output=True, text=True)
         return proc.returncode == 0, proc.stderr
     if suffix == ".json":
         try:
@@ -298,8 +485,7 @@ def apply_plan_with_rollback(plan: dict, existing_tests: set[str]) -> tuple[bool
                 path.write_text(old_content, encoding="utf-8")
         return False, [], f"Rollback apres erreur : {exc}"
 
-    note = "; ".join(rejected_msgs)
-    return True, changed_files, note
+    return True, changed_files, "; ".join(rejected_msgs)
 
 
 def _write_summary(status: str, iterations: int, changed: list[str], note: str) -> None:
@@ -308,7 +494,7 @@ def _write_summary(status: str, iterations: int, changed: list[str], note: str) 
         json.dumps(
             {
                 "status": status,
-                "model": MODEL_NAME,
+                "model": OLLAMA_MODEL,
                 "iterations": iterations,
                 "changed_files": sorted(set(changed)),
                 "note": note,
@@ -333,8 +519,8 @@ def main() -> int:
         else set()
     )
 
-    log(f"Demarrage boucle GPU ({MODEL_NAME}, ctx={OLLAMA_NUM_CTX}, max_iter={MAX_LOOP_ITER})")
-    last_error = "Premier passage : implementer docs/NEXT_SPRINT.md et verifier les tests."
+    log(f"Demarrage boucle GPU ({OLLAMA_MODEL}, ctx={OLLAMA_NUM_CTX}, max_iter={MAX_LOOP_ITER})")
+    last_error = "Premier passage : implementer docs/NEXT_SPRINT.md et valider les 5 etapes."
     all_changed: list[str] = []
     noop_fail_streak = 0
 
@@ -345,17 +531,17 @@ def main() -> int:
             return 1
 
         ok, output = run_unit_tests()
-        log(f"Iteration {iteration}/{MAX_LOOP_ITER} : tests={'OK' if ok else 'ECHEC'}")
+        log(f"Iteration {iteration}/{MAX_LOOP_ITER} : verifications={'OK' if ok else 'ECHEC'}")
 
         if ok and not (WORKDIR / "docs" / "NEXT_SPRINT.md").exists():
-            _write_summary("success", iteration, all_changed, "Tests initiaux OK")
+            _write_summary("success", iteration, all_changed, "Verifications initiales OK")
             return 0
 
         context_text = collect_context_snapshot()
         plan = call_ollama_coder(context_text, output if not ok else last_error, iteration, existing_tests)
         if plan is None:
             if ok:
-                log("Tests deja OK et Ollama indisponible : fin propre")
+                log("Verifications deja OK et Ollama indisponible : fin propre")
                 _write_summary("tests_ok_no_llm", iteration, all_changed, "Ollama indisponible")
                 return 0
             last_error = output
@@ -372,7 +558,7 @@ def main() -> int:
 
         post_ok, post_output = run_unit_tests()
         if post_ok and (plan.get("done") or (not changed and all_changed)):
-            log("Tests unitaires valides et sprint confirme termine par l'agent GPU")
+            log("Pipeline 5 etapes valide et sprint confirme termine par l'agent GPU")
             _write_summary("success", iteration, all_changed, plan.get("summary", ""))
             return 0
         if not changed and not post_ok:

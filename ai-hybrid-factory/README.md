@@ -1,41 +1,60 @@
 # ai-hybrid-factory
 
-Dossier portable et reproductible pour le développement IA hybride autonome (hôte local + GPU Vast.ai RTX 3090 + Git), piloté intégralement via `.env`, avec QA visuelle **BrowserOS neo** sur `localhost` et itération d'amélioration constante **« Copier et Faire Mieux »**.
+Architecture unifiee de boucle de developpement IA hybride (**Fedora 44 Podman 5+ rootless <-> GPU Vast.ai RTX 3090/4090 <-> Git**), integree nativement au monorepo **Expo / Hono / Harvester** et compatible avec la stack VPS **`iCMSVPS` / `cms-host-platform`**.
 
-## Architecture des Rôles IA
+## Architecture des Roles IA & Services
 
-- **Hôte local (Antigravity + Gemini Neon en High via `scripts/neo_doc_planner.py`) :** conçoit les plans de développement et de corrections (`docs/NEXT_SPRINT.md`, `docs/ARCHITECTURE.md`, `docs/IMPROVEMENT_AUDIT.md`), détient exclusivement les vrais secrets dans `.env`, valide les tests d'intégration réels, anonymise les `fixtures/` et pilote la QA BrowserOS sur `localhost`.
-- **GPU jetable (RTX 3090 / 4090 via `scripts/gpu_dev_loop.py`) :** exécute un agent rapide et fiable (`qwen2.5-coder:14b` par défaut sur Ollama avec `num_ctx=16384`, sortie JSON structurée, validation syntaxique préalable avec rollback et protection des tests préexistants) pour implémenter `docs/NEXT_SPRINT.md`.
+- **Hote Fedora 44 (Antigravity + Gemini Neon High) :** detient exclusivement les vrais secrets dans `.env`, execute la stack conteneurisee Podman 5+ rootless (`compose.yaml`, `./start.sh`, `./stop.sh`) avec labels SELinux `:z`, realloue les ports libres (`scripts/select-ports.sh`), execute `tests/integration/`, anonymise `fixtures/`, pilote la QA **BrowserOS neo** sur `localhost` et orchestre les ameliorations (`scripts/improvement_loop.py`, `scripts/neo_doc_planner.py`).
+- **Worker GPU Vast.ai (RTX 3090 / 4090) :** recoit uniquement les dossiers non sensibles et `.env.mock` (renomme `.env`), demarre **PostgreSQL 16 + PostGIS** et **Redis 7** nativement sans `systemd` ni Podman-in-Docker (`scripts/run_gpu_task.sh`), puis execute `qwen2.5-coder:32b` (`scripts/gpu_dev_loop.py`) borne a `26m` avec pipeline de validation en 5 etapes (`tsc --noEmit`, sync SQL/Drizzle, serveur mock `:3999` + Hono `:3000` + Harvester `:3001`, `tests/unit/`, build Expo Web).
+- **Compatibilite `iCMSVPS` :** synchronisation et audit etendus aux dossiers `containers/`, `bootstrap/`, `control-plane/`, `templates/`, `mcp-server/`, `fossbilling/`, `install.sh`, `uninstall.sh` et validation multi-langages (`py_compile`, `pytest`, `bash -n`, `php -l`).
 
-## Installation
+## Structure du Monorepo
 
-Depuis la racine du dépôt :
+```text
+ai-hybrid-factory/
+├── .env                          # [LOCAL FEDORA UNIQUEMENT] Vrais secrets & ports dynamiques
+├── .env.mock                     # [SYNCHRONISE GPU] Variables simulees completes
+├── .gitignore                    # Exclusions App + Factory (.env, frontend/.env, data, .logs, dist, .CYCLE_COUNT, .DONE)
+├── compose.yaml                  # Stack Podman 5+ rootless (docker.io/..., service_started, restart: always, :z)
+├── start.sh / stop.sh            # Bootstrap & arret autonomes ($# -eq 0 strict)
+├── package.json                  # Workspaces Node (frontend, backend, harvester)
+├── config/factory.conf           # Parametres usine (TASK_MODE, MAX_CYCLES=6, CYCLE_TIMEOUT_GPU=26m, VAST_MAX_DPH=0.20, OLLAMA_MODEL)
+├── docs/                         # ARCHITECTURE.md, NEXT_SPRINT.md, CYCLE_REPORT.md, VISUAL_DEFECTS_REPORT.md, IMPROVEMENT_AUDIT.md
+├── fixtures/example/             # sample_response.json anonymise
+├── frontend/                     # Expo ~57, React 19.2, RN 0.86, Expo Router ~57 (RS_API_BASE_URL)
+├── backend/                      # Hono ^4.13, Zod ^4.6, Drizzle ^0.45 (backend/src/db/)
+├── harvester/                    # BullMQ ^5.81, Zod ^4.6, symlink shared-db -> ../backend/src/db
+├── infra/                        # Dockerfiles qualifies (docker.io/node:22-alpine)
+├── scripts/                      # Scripts App (git-update, select-ports, sync-urls, serve-static...) + Scripts Factory
+└── tests/
+    ├── mocks/external_api_server.mjs  # Serveur HTTP Node natif (:3999) lisant fixtures/<source>/sample_response.json
+    ├── unit/                          # Tests unitaires (.py et .test.ts)
+    └── integration/                   # Tests d'integration Fedora (.env reel, ports dynamiques)
+```
+
+## Demarrage & Utilisation
 
 ```bash
+# 1. Installation des dependances systeme (depuis la racine du depot parent)
 ./install.sh
-```
 
-## Configuration complète via `.env`
-
-Copier `.env.mock` vers `.env` (déjà initialisé par `./install.sh`) et ajuster **tous** les paramètres directement depuis `.env` (jamais poussé sur le GPU) :
-
-- **Temps & autonomie :** `CYCLE_DURATION_MIN`, `MAX_CYCLES` (`0` = illimité), `AUTONOMOUS_MAX_HOURS`, `CYCLE_COOLDOWN_SEC`, `STAGNATION_LIMIT`
-- **Budget Vast.ai :** `MAX_PRICE_PER_HOUR`, `MAX_BUDGET_USD`, `GPU_QUERY`
-- **Agent RTX 3090 :** `MODEL_NAME`, `OLLAMA_NUM_CTX`, `MAX_LOOP_ITER`, `GPU_LLM_TIMEOUT_SEC`, `GPU_PROTECT_TESTS`
-- **Concepteur Gemini Neon High (hôte) :** `HOST_PLANNER_MODE`, `NEO_MODEL` (`gemini-neon`), `NEO_REASONING_EFFORT` (`high`), `NEO_API_STYLE` (`auto` | `gemini` | `openai`), `NEO_API_URL`, `NEO_API_KEY`, `NEO_CLI_CMD`
-- **Localhost & BrowserOS :** `BROWSEROS_ENABLED`, `LOCALHOST_URL`, `LOCALHOST_ROUTES`, `STOP_LOCALHOST_AFTER_QA`
-- **Notifications & Git :** `GIT_WORK_BRANCH`, `AUTO_GIT_COMMIT`, `AUTO_GIT_PUSH`, `NOTIFY_WEBHOOK_URL`
-
-## Utilisation
-
-```bash
+# 2. Demarrage / arret de la stack locale Podman rootless sur Fedora 44
 cd ai-hybrid-factory
+./start.sh
+./stop.sh
+
+# 3. Serveur de mock externe hors-ligne (port 3999)
+node tests/mocks/external_api_server.mjs
+
+# 4. Boucle hybride Fedora <-> Vast.ai
 scripts/vast_supervisor.sh                # 1 cycle complet
-scripts/vast_supervisor.sh --autonomous   # boucle autonome continue (heures / jours)
-scripts/antigravity_hook.sh --autonomous  # alias via hook
-scripts/antigravity_hook.sh --qa          # QA localhost + BrowserOS + synchro amélioration
-scripts/antigravity_hook.sh --plan        # régénère NEXT_SPRINT.md via Neo (hôte)
-scripts/antigravity_hook.sh --improve     # recalcule S = (I * A) / E
+scripts/vast_supervisor.sh --autonomous   # boucle autonome bornee par MAX_CYCLES et budget
+scripts/antigravity_hook.sh               # declencheur Git (respecte .DONE, MAX_CYCLES et [skip-factory])
+scripts/antigravity_hook.sh --qa          # QA localhost + BrowserOS + audit Copier et Faire Mieux
 ```
 
-Le code poussé sur le GPU provient exclusivement de `.env.mock` et des paramètres non sensibles ; les vrais secrets restent sur l'hôte.
+## Garantes Critiques (Voir `docs/ARCHITECTURE.md`)
+
+- **Zero-Secret on GPU :** jamais de `.env` local, de `data/` ou de secrets dans `EXPO_PUBLIC_*`.
+- **Symlink `harvester/shared-db` :** preserve par `rsync -az` (sans `-L`), verifie apres rapatriement et monte en lecture seule (`./backend/src/db:/app/shared-db:ro,z`) dans `compose.yaml`.
+- **Pieges Bash #30 et #31 :** `set -euo pipefail` + `trap ERR`, aucun `| head` et aucune expression `A && B` en fin de fonction.

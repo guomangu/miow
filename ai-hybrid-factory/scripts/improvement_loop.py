@@ -33,6 +33,10 @@ SEVERITY_SCORES = {
     "low": (4, 7, 1),
 }
 
+CODE_ROOTS = ("backend", "harvester", "frontend", "control-plane", "mcp-server", "bootstrap", "fossbilling")
+IGNORE_PARTS = {"node_modules", "dist", ".expo", "__pycache__", ".pytest_cache", ".venv", "shared-db", "migrations"}
+CODE_SUFFIXES = {".py", ".ts", ".tsx", ".mjs", ".php"}
+
 
 @dataclass
 class CandidateImprovement:
@@ -137,52 +141,58 @@ def load_visual_defect_candidates(qa_json_path: Path) -> list[CandidateImproveme
 
 
 def audit_internal_codebase(workdir: Path) -> list[CandidateImprovement]:
-    """Phase 1 : Audit interne automatique de src/ et tests/unit/."""
+    """Phase 1 : Audit interne automatique des workspaces (frontend/backend/harvester/iCMSVPS) et tests/unit/."""
     items: list[CandidateImprovement] = []
-    src_dir = workdir / "src"
     unit_dir = workdir / "tests" / "unit"
-    if not src_dir.exists():
-        return items
 
     existing_tests_text = ""
     if unit_dir.exists():
         existing_tests_text = "\n".join(
-            p.name + p.read_text(encoding="utf-8", errors="ignore")[:2000]
-            for p in unit_dir.rglob("*.py")
-            if p.is_file()
+            p.name + p.read_text(encoding="utf-8", errors="ignore")[:3000]
+            for p in unit_dir.rglob("*")
+            if p.is_file() and p.suffix in {".py", ".ts", ".mts", ".mjs"}
         )
 
-    for src_file in sorted(src_dir.rglob("*.py")):
-        if src_file.name == "__init__.py":
+    for root_name in CODE_ROOTS:
+        root_dir = workdir / root_name
+        if not root_dir.exists():
             continue
-        stem = src_file.stem
-        lines = src_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-        if stem not in existing_tests_text:
-            items.append(
-                CandidateImprovement(
-                    title=f"[Audit Interne] Ajouter tests unitaires pour src/{src_file.name}",
-                    source="Audit Interne (Phase 1)",
-                    how_better=f"Couvrir {src_file.name} par un fichier tests/unit/test_{stem}.py",
-                    impact=8,
-                    dna_alignment=9,
-                    effort=2,
-                    source_license="INTERNAL",
-                    category="quality",
+        for code_file in sorted(root_dir.rglob("*")):
+            if code_file.is_symlink() or not code_file.is_file():
+                continue
+            if any(part in IGNORE_PARTS for part in code_file.parts):
+                continue
+            if code_file.suffix not in CODE_SUFFIXES or code_file.name in {"__init__.py", "index.ts", "_layout.tsx"}:
+                continue
+            rel = code_file.relative_to(workdir)
+            stem = code_file.stem
+            lines = code_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+            if stem not in existing_tests_text:
+                items.append(
+                    CandidateImprovement(
+                        title=f"[Audit Interne] Ajouter tests unitaires pour {rel}",
+                        source="Audit Interne (Phase 1)",
+                        how_better=f"Couvrir {rel} dans tests/unit/",
+                        impact=8,
+                        dna_alignment=9,
+                        effort=2,
+                        source_license="INTERNAL",
+                        category="quality",
+                    )
                 )
-            )
-        if len(lines) > 300:
-            items.append(
-                CandidateImprovement(
-                    title=f"[Audit Interne] Decouper src/{src_file.name} ({len(lines)} lignes)",
-                    source="Audit Interne (Phase 1)",
-                    how_better="Extraire des helpers single-purpose pour rester leger et lisible",
-                    impact=6,
-                    dna_alignment=8,
-                    effort=4,
-                    source_license="INTERNAL",
-                    category="architecture",
+            if len(lines) > 100:
+                items.append(
+                    CandidateImprovement(
+                        title=f"[Audit Interne] Decouper {rel} ({len(lines)} lignes)",
+                        source="Audit Interne (Phase 1)",
+                        how_better="Extraire des helpers SRP pour rester <= 100 lignes",
+                        impact=6,
+                        dna_alignment=8,
+                        effort=4,
+                        source_license="INTERNAL",
+                        category="architecture",
+                    )
                 )
-            )
     return items
 
 
@@ -355,7 +365,7 @@ def sync_audit_markdown(
         "# Cycle d'Amelioration Constante : Protocole « Copier et Faire Mieux »\n\n"
         "Reference : `../../culture_et_protocole_copier_et_faire_mieux.md`\n\n"
         "### 1. Diagnostic de Notre Projet Actuel\n"
-        "* **Identite & Forces a preserver :** Dossier portable `ai-hybrid-factory`, securite Zero-Secret on GPU, execution rootless Podman, simplicite Bash/Python sans dependances superflues.\n"
+        "* **Identite & Forces a preserver :** Monorepo Expo / Hono / Harvester (et compatibilite iCMSVPS), securite Zero-Secret on GPU, execution rootless Podman sur Fedora 44.\n"
         "* **Defauts & Manques critiques identifies :**\n"
         "  * Consulter `docs/CYCLE_REPORT.md` (integration reelle) et `docs/VISUAL_DEFECTS_REPORT.md` (defauts visuels BrowserOS sur localhost).\n\n"
         "### 2. Synthese des Meilleures Qualites Concurrentes (Harvesting)\n"

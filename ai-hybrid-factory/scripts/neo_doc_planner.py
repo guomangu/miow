@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Concepteur documentaire hote (Antigravity + Gemini Neon en High) pour piloter la 3090."""
+"""Concepteur documentaire hote (Antigravity + Gemini Neon en High) pour piloter le GPU."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ GEMINI_DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta"
 SYSTEM_PROMPT = (
     "Tu es l'architecte Antigravity utilisant le modele Gemini Neon en raisonnement High. "
     "Concois des plans de developpement et de corrections clairs, atomiques et testables dans NEXT_SPRINT.md "
-    "pour qu'un agent rapide sur RTX 3090 les implemente de maniere fiable. "
+    "pour qu'un agent rapide sur RTX 3090/4090 les implemente dans frontend/, backend/, harvester/ (ou dossiers iCMSVPS) et tests/unit/. "
     "Reponds UNIQUEMENT en JSON valide : "
     '{"next_sprint_md": "...", "architecture_note": "...", "done": false, "done_reason": "..."}.'
 )
@@ -59,6 +59,13 @@ def _has_real_files(directory: Path) -> bool:
     if not directory.exists():
         return False
     return any(p.is_file() and p.name != ".gitkeep" for p in directory.rglob("*"))
+
+
+def _has_codebase_files(workdir: Path) -> bool:
+    for sub in ("backend", "harvester", "frontend", "control-plane", "bootstrap", "mcp-server", "containers"):
+        if _has_real_files(workdir / sub):
+            return True
+    return False
 
 
 def _resolve_api_style(api_url: str, style_cfg: str) -> str:
@@ -190,7 +197,7 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
     qa_json_path = workdir / "logs" / "localhost_qa.json"
     audit_path = workdir / "docs" / "IMPROVEMENT_AUDIT.md"
 
-    has_src = _has_real_files(workdir / "src")
+    has_code = _has_codebase_files(workdir)
     has_tests = _has_real_files(workdir / "tests" / "unit")
 
     defects: list[str] = []
@@ -212,10 +219,10 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
                 break
 
     objectives: list[str] = []
-    if not has_src:
-        objectives.append("Initialiser l'application cible dans `src/` selon l'architecture du projet.")
+    if not has_code:
+        objectives.append("Initialiser les services dans `backend/`, `harvester/`, `frontend/` (ou le stack cible) selon `docs/ARCHITECTURE.md`.")
     if not has_tests:
-        objectives.append("Creer les premiers tests unitaires dans `tests/unit/test_*.py`.")
+        objectives.append("Creer les premiers tests unitaires dans `tests/unit/`.")
     if integration_failed:
         objectives.append("Corriger en priorite les erreurs d'integration signalees dans `docs/CYCLE_REPORT.md`.")
     if defects:
@@ -225,15 +232,16 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
     if top_action:
         objectives.append(f"Appliquer l'amelioration prioritaire issue du protocole Copier et Faire Mieux : {top_action}")
     if not objectives:
-        objectives.append("Maintenir et etendre les fonctionnalites dans `src/` et les tests dans `tests/unit/`.")
+        objectives.append("Maintenir et etendre les services dans `backend/`, `harvester/`, `frontend/` et les tests dans `tests/unit/`.")
 
     neo_model = env.get("NEO_MODEL", "gemini-neon")
     effort = env.get("NEO_REASONING_EFFORT", "high")
+    gpu_model = env.get("OLLAMA_MODEL") or env.get("MODEL_NAME", "qwen2.5-coder:32b")
     sprint_lines = [
         "# Prochain sprint (concu par Antigravity / Gemini Neon)",
         "",
         f"- **Modele concepteur :** `{neo_model}` (raisonnement `{effort}`, synthese deterministe)",
-        f"- **Modele executeur GPU :** `{env.get('MODEL_NAME', 'qwen2.5-coder:14b')}`",
+        f"- **Modele executeur GPU :** `{gpu_model}`",
         f"- **Genere le :** {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}",
         "",
         "## Objectifs pour le cycle GPU",
@@ -245,13 +253,13 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
         [
             "",
             "## Criteres de validation",
-            "- Tous les tests unitaires dans `tests/unit/` passent sans modifier les assertions preexistantes.",
-            "- La stack localhost et les verifications BrowserOS (`docs/VISUAL_DEFECTS_REPORT.md`) sont conformes.",
+            "- Verification TypeScript (`tsc --noEmit`), build Expo Web et tests unitaires `tests/unit/` OK.",
+            "- La stack Podman rootless (`./start.sh`) et la QA BrowserOS (`docs/VISUAL_DEFECTS_REPORT.md`) sont conformes.",
         ]
     )
 
     ready_to_finish = (
-        has_src
+        has_code
         and has_tests
         and (not integration_failed)
         and (not defects)
