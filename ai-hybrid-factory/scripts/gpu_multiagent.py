@@ -84,6 +84,16 @@ def _create_shadow_sandbox(workdir: Path, sandbox: Path, scope: tuple[str, ...])
             dest_nm.parent.mkdir(parents=True, exist_ok=True)
             if not dest_nm.exists():
                 dest_nm.symlink_to(nm.resolve())
+    root_nm = workdir / "node_modules"
+    if root_nm.exists():
+        for sub in scope:
+            ws_dir = workdir / sub
+            if not ws_dir.exists() or not ws_dir.is_dir():
+                continue
+            dest_nm = sandbox / sub / "node_modules"
+            if not dest_nm.exists():
+                dest_nm.parent.mkdir(parents=True, exist_ok=True)
+                dest_nm.symlink_to(root_nm.resolve())
 
 
 def build_worker_messages(
@@ -105,6 +115,11 @@ def build_worker_messages(
     if inspection_notes:
         tail_parts.append(inspection_notes[-6000:])
     tail_parts.append(f"=== FEEDBACK_AND_ERRORS ===\n{last_error[-3000:]}")
+    tail_parts.append(
+        "=== PRODUCTION OBLIGATOIRE ===\n"
+        "Tu dois produire au moins une édition réelle (`edits` ou `files`) non vide à cette itération. "
+        "Pas de nouveau `read_files`/`grep` seul. Commence par la plus petite modification concrète utile."
+    )
     user_prompt = ctx_text + "\n\n" + "\n".join(tail_parts)
     return [
         {"role": "system", "content": SHARED_SYSTEM_PREFIX},
@@ -376,8 +391,9 @@ def run_multiagent_session(
             merged, collisions, rejected = merge_worker_outputs_transactional(workdir, worker_results)
             for res in worker_results:
                 if not res.get("passed"):
-                    err_snip = str(res.get("last_error") or "").strip().splitlines()[-3:]
-                    log_fn(f"[Sprint {sprint_idx}] Worker `{res.get('worker')}` echec (changed={len(res.get('changed', []))}): {' | '.join(err_snip)[-350:]}")
+                    err_lines = str(res.get("last_error") or "").strip().splitlines()
+                    err_snip = err_lines[:4] + (["…"] if len(err_lines) > 9 else []) + err_lines[-5:]
+                    log_fn(f"[Sprint {sprint_idx}] Worker `{res.get('worker')}` echec (changed={len(res.get('changed', []))}): {' | '.join(err_snip)[:900]}")
             if rejected:
                 log_fn(f"[Sprint {sprint_idx}] Workers en echec ecartes du merge : {', '.join(rejected)}")
             if collisions:

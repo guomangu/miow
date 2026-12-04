@@ -380,9 +380,16 @@ def apply_plan_with_rollback(
     changed_files: list[str] = []
     rejected_msgs: list[str] = []
 
+    def _patch_path(patch: dict) -> str:
+        for key in ("path", "file", "filename", "rel_path", "target", "name"):
+            value = patch.get(key)
+            if value:
+                return str(value).strip()
+        return ""
+
     try:
         for patch in plan.get("edits", []):
-            rel = str(patch.get("path", "")).strip()
+            rel = _patch_path(patch)
             search = str(patch.get("search", ""))
             replace = str(patch.get("replace", ""))
             ok, reason = _is_safe_target(rel, existing_tests, allowed_roots=allowed_roots)
@@ -405,7 +412,7 @@ def apply_plan_with_rollback(
             changed_files.append(rel)
 
         for entry in plan.get("files", []):
-            rel = str(entry.get("path", "")).strip()
+            rel = _patch_path(entry)
             content = str(entry.get("content", ""))
             allow_shrink = bool(entry.get("allow_shrink", False))
             ok, reason = _is_safe_target(rel, existing_tests, allowed_roots=allowed_roots)
@@ -430,7 +437,7 @@ def apply_plan_with_rollback(
             changed_files.append(rel)
 
         for rel in plan.get("delete", []):
-            rel_s = str(rel).strip()
+            rel_s = _patch_path(rel) if isinstance(rel, dict) else str(rel).strip()
             ok, reason = _is_safe_target(rel_s, existing_tests, allowed_roots=allowed_roots)
             if not ok or rel_s in existing_tests:
                 rejected_msgs.append(reason or f"Suppression refusee : {rel_s}")

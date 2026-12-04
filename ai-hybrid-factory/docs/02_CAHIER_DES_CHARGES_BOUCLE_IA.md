@@ -71,3 +71,31 @@ Lorsque tu initialises ce dossier portable, génère tous les fichiers listés d
 2. **Compatibilité Podman :** Toute commande de conteneurisation dans `scripts/run_gpu_task.sh` doit fonctionner sans démon root (`podman` + `podman-compose` avec fallback `--storage-driver=vfs`).
 3. **Protection anti-boucle infinie :** Implémenter un fichier compteur `.CYCLE_COUNT` sur Fedora qui stoppe l'orchestration automatique au bout de `MAX_CYCLES` itérations ou dès la présence du fichier `.DONE`.
 4. **Agnosticisme :** Permettre de basculer entre `TASK_MODE=code` et `TASK_MODE=media` via une simple variable dans `config/factory.conf`.
+
+---
+
+## 6. Cycle Classique de l'Agent Orchestrateur (20 minutes)
+
+Le superviseur hôte **n'implémente pas** : il pilote une boucle de quatre étapes, répétée jusqu'à la perfection du projet ou l'atteinte des garde-fous (`.DONE`, `MAX_CYCLES`, `AUTONOMOUS_MAX_HOURS`, `MAX_BUDGET_USD`).
+
+### Étape 1 — L'orchestrateur développe un plan immense (`T0`)
+- Lire l'état réel : `07_IMPROVEMENT_AUDIT.md`, `09_CYCLE_REPORT.md`, `10_VISUAL_DEFECTS_REPORT.md`, résultats de tests, `gpu_memory.json`, benchmark concurrentiel de la niche.
+- Rédiger `08_NEXT_SPRINT.md` avec un **noyau multi-workers front-loadé** (les 3 500 premiers caractères sont seuls lus par le planner GPU) : un objectif massif par worker (`backend`, `harvester`, `frontend`, `packages`), les fichiers cibles, les critères d'acceptation, l'inspiration concurrentielle (licences permissives) et la doctrine Anti-Akira.
+- Le plan doit être assez vaste pour occuper les 20 minutes : plusieurs fichiers, plusieurs tests, plusieurs écrans ou endpoints par worker ; interdiction de se limiter à une seule petite modification.
+
+### Étape 2 — Les workers développent 20 minutes non-stop (`T0 → T0+20`)
+- L'orchestrateur lance `scripts/vast_supervisor.sh --keep-warm` et reste en **stand-by** : il n'interrompt pas la session, ne micro-gère pas et ne relance pas les workers.
+- Les workers GPU travaillent en parallèle dans des sandboxes disjointes (PostgreSQL/Redis isolés), avec le modèle résident (`qwen2.5-coder:32b`), contrats/schémas d'abord, puis code, puis tests.
+- Le timeout GPU (`CYCLE_TIMEOUT_GPU = CYCLE_DURATION_MIN - CYCLE_GPU_MARGIN_MIN`) borne la session ; l'instance reste chaude pour le cycle suivant.
+
+### Étape 3 — Rapatriement, analyse et tests (`T0+20 → T0+25`)
+- Rapatrier le code et les logs sur l'hôte ; vérifier l'intégrité des tests protégés par SHA-256 (rollback automatique en cas de modification).
+- Exécuter `npm run typecheck`, `npm run test`, `npm run lint`, `npm run test:cli`, `npm run test:sdui`, l'intégration PostgreSQL, puis la QA localhost et BrowserOS (desktop + mobile).
+- Consigner les résultats, les régressions, les défauts visuels et les preuves dans `09_CYCLE_REPORT.md` et `10_VISUAL_DEFECTS_REPORT.md`.
+
+### Étape 4 — L'orchestrateur améliore et développe un nouveau plan immense (`T0+25 → T0+30`)
+- Analyser le diff et les rapports, mettre à jour `07_IMPROVEMENT_AUDIT.md` avec le score `S = (I × A) / E`.
+- Corriger ou rollback les régressions ; mettre à jour l'architecture et les contrats si nécessaire.
+- Rédiger un **nouveau** `08_NEXT_SPRINT.md` plus ambitieux, fondé sur les preuves du cycle précédent et les meilleures pratiques de la niche, puis relancer l'étape 2.
+
+> **Interdiction :** réutiliser tel quel un plan précédent. Chaque cycle de 20 minutes doit apporter un lot massif, testé, harmonisé et mesurable.

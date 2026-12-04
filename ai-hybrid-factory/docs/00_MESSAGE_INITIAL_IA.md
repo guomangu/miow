@@ -134,3 +134,41 @@ bash scripts/antigravity_hook.sh --plan
 # 6. UNIQUEMENT quand --preflight est vert ET que l'utilisateur ordonne de démarrer le GPU :
 bash scripts/vast_supervisor.sh --autonomous
 ```
+
+---
+
+## 6. Cycle Classique de l'Agent Orchestrateur (20 minutes, boucle infinie)
+
+L'agent superviseur (ex. **Gemini Hydrogen High**) **ne code pas** : il orchestre, contrôle et arbitre. Chaque cycle suit exactement quatre étapes :
+
+| Étape | Moment | Responsabilité de l'orchestrateur | Preuves / artefacts |
+| :---: | :--- | :--- | :--- |
+| **1. Plan immense** | `T0` | Analyse l'état réel (audit `07`, rapport `09`, défauts visuels `10`, tests, benchmark de la niche) et rédige un plan **massif et multi-workers** dans `docs/08_NEXT_SPRINT.md`. Le noyau du plan tient dans les **3 500 premiers caractères** lus par le planner GPU : objectifs par worker (`backend`, `harvester`, `frontend`, `packages`), fichiers cibles, critères d'acceptation, inspiration concurrentielle et doctrine Anti-Akira. | `08_NEXT_SPRINT.md` front-loadé, backlog `S = I×A/E` |
+| **2. Développement 20 min non-stop** | `T0 → T0+20` | Reste en **stand-by** : les workers GPU exécutent le plan en parallèle dans des sandboxes disjointes (contrats/schémas d'abord, puis code, puis tests). Aucune interruption ni micro-management pendant la session. | Logs `gpu_dev_loop.log`, `gpu_memory.json`, workers `backend`/`harvester`/`frontend`/`packages` |
+| **3. Rapatriement, analyse & tests** | `T0+20 → T0+25` | Rapatrie le code sur l'hôte, vérifie l'intégrité des tests protégés (SHA-256), exécute `typecheck`, `test`, `lint`, `test:cli`, `test:sdui`, l'intégration PostgreSQL, puis la QA localhost/BrowserOS. Consigne régressions et défauts visuels. | `09_CYCLE_REPORT.md`, `10_VISUAL_DEFECTS_REPORT.md`, diff Git, résultats de tests |
+| **4. Amélioration & nouveau plan immense** | `T0+25 → T0+30` | Analyse le diff, met à jour `07_IMPROVEMENT_AUDIT.md`, corrige ou rollback les régressions, puis rédige un **nouveau** plan immense pour le cycle suivant. Le compteur `.CYCLE_COUNT` avance et l'instance GPU chaude est réutilisée. | `07_IMPROVEMENT_AUDIT.md` mis à jour, nouveau `08_NEXT_SPRINT.md`, commit `ai-auto-improve` |
+
+**Règle d'or :** le plan n'est **jamais recyclé** tel quel. Toutes les 20 minutes, l'orchestrateur produit de nouveaux objectifs plus ambitieux, fondés sur les preuves du cycle précédent et le benchmark de la niche, jusqu'à la perfection du projet ou l'atteinte de `.DONE`, `MAX_CYCLES`, `AUTONOMOUS_MAX_HOURS` ou `MAX_BUDGET_USD`.
+
+---
+
+## 7. Fourniture Obligatoire du Prompt Système à l'Agent Cible
+
+Avant de lancer un agent, tu **dois** lui fournir le prompt système correspondant, stocké dans [`docs/prompts_systeme/`](./prompts_systeme/README.md). Un agent sans son prompt système n'est pas autorisé à modifier le projet.
+
+| Agent cible | Prompt système à fournir | Contenu |
+| :--- | :--- | :--- |
+| **Superviseur / orchestrateur** | [`01_prompt_superviseur.md`](./prompts_systeme/01_prompt_superviseur.md) | Cycle 20 min, plan immense, contrôle, QA, budget, sécurité, documentation |
+| **Workers GPU** (`backend`, `harvester`, `frontend`, `packages`) | [`02_prompt_workers.md`](./prompts_systeme/02_prompt_workers.md) | Scope disjoint, protocole JSON, contrats, qualité, tests, UX TDAH, Anti-Akira |
+| **Sous-agents workers** | [`03_prompt_sous_agents_workers.md`](./prompts_systeme/03_prompt_sous_agents_workers.md) | Sous-tâche atomique, diff minimal, vérifications ciblées, rapport au parent |
+
+**Règles d'injection :**
+
+1. **Premier message `system`** : injecter le prompt avant toute tâche, en tête de conversation.
+2. **Immuable** : ne pas le résumer, ne pas le réécrire à chaque tâche, afin de maximiser les hits de KV-cache.
+3. **100 phrases** : chaque prompt officiel contient exactement 100 phrases numérotées, alignées sur les chapitres `00` à `10`.
+4. **Bon prompt, bon agent** : superviseur pour l'orchestrateur, workers pour les workers GPU, sous-agents pour les sous-agents.
+5. **Mise à jour** : toute évolution de doctrine, d'architecture ou de garde-fou doit être répercutée dans les trois prompts.
+6. **Vérification** : avant lancement, contrôler que le prompt choisi est présent, complet et cohérent avec le scope de l'agent.
+
+> **Règle d'or :** le prompt système est le contrat de comportement de l'agent ; il prime sur toute instruction locale contraire et ne peut être contourné par la tâche.

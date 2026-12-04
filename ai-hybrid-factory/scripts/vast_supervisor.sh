@@ -358,11 +358,11 @@ except Exception:
 }
 
 ssh_rsh_str() {
-  printf 'ssh -p %s -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3' "$GPU_PORT"
+  printf 'ssh -p %s -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ControlMaster=auto -o ControlPath=/tmp/ssh-factory-%h-%p -o ControlPersist=120' "$GPU_PORT"
 }
 
 ssh_cmd() {
-  ssh -p "$GPU_PORT" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 "$SSH_HOST" "$@"
+  ssh -p "$GPU_PORT" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ControlMaster=auto -o ControlPath=/tmp/ssh-factory-%h-%p -o ControlPersist=120 "$SSH_HOST" "$@"
 }
 
 wait_for_ssh() {

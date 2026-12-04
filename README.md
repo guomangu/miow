@@ -127,6 +127,17 @@ Formalisé dans [`ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](.
 - **Expansion itérative sur GPU (`GPU_ITERATIVE_EXPANSION=true`) :** tant qu'il reste du budget temps dans le cycle GPU, l'orchestrateur ré-audite le dépôt, puise dans les améliorations concurrentes du même sujet et étend le système de manière organique et testée.
 *Choix assumés (« No Bloat ») :* zéro CrewAI/LangChain sur GPU (0 surcharge token, 0 fragilité Python 3.14), zéro script monolithique `build_project.sh`, et pas de chargement multi-modèles concurrent sur 24 Go VRAM.
 
+### F. Cycle Classique de l'Orchestrateur (20 minutes, boucle infinie)
+
+L'agent superviseur **ne code pas** : il orchestre, contrôle et arbitre. Chaque cycle suit quatre étapes :
+
+1. **Plan immense (`T0`)** — analyser l'audit, le rapport de cycle, les défauts visuels et le benchmark de la niche, puis rédiger dans `08_NEXT_SPRINT.md` un plan massif et multi-workers (noyau dans les 3 500 premiers caractères lus par le planner GPU).
+2. **Développement 20 min non-stop (`T0 → T0+20`)** — lancer `scripts/vast_supervisor.sh --keep-warm` et rester en **stand-by** pendant que les workers GPU (backend, harvester, frontend, packages) exécutent le plan en parallèle dans des sandboxes disjointes.
+3. **Rapatriement, analyse & tests (`T0+20 → T0+25`)** — récupérer le code sur l'hôte, vérifier les tests protégés (SHA-256), exécuter `typecheck`, tests, lint, intégration PostgreSQL et QA BrowserOS, puis consigner les résultats dans `09_CYCLE_REPORT.md` et `10_VISUAL_DEFECTS_REPORT.md`.
+4. **Amélioration & nouveau plan immense (`T0+25 → T0+30`)** — analyser le diff, mettre à jour `07_IMPROVEMENT_AUDIT.md`, corriger/rollback les régressions, puis rédiger un **nouveau** plan plus ambitieux pour le cycle suivant.
+
+> **Règle d'or :** aucun plan n'est recyclé tel quel. Toutes les 20 minutes, de nouveaux objectifs plus ambitieux sont produits à partir des preuves du cycle précédent et du benchmark concurrentiel, jusqu'à la perfection du projet ou l'atteinte des garde-fous (`.DONE`, `MAX_CYCLES`, `AUTONOMOUS_MAX_HOURS`, `MAX_BUDGET_USD`).
+
 ---
 
 ## 4. Configuration Centralisée par Environnement (`.env`) & Compatibilité Multi-OS

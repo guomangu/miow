@@ -5,23 +5,31 @@
 Document vivant recensant les essais interactifs du frontend Expo Web (`scripts/serve-static.mjs` / `./start.sh`) sur `localhost` avec **BrowserOS neo**.
 
 <!-- AUTO-LOCALHOST-QA-START -->
-## Etat Localhost & Sonde Automatique (2026-12-04T22:32:56Z)
+## Etat Localhost & Sonde Automatique (2026-12-04T23:26:11Z)
 
 - **URL cible :** `http://localhost:8081`
 - **Disponibilite localhost :** Pret (HTTP 200)
-- **Routes configurees :** `/ /login /studio` (fix virgules -> espaces appliqué dans `.env`, en attente de la prochaine passe QA)
+- **Routes testees :** `/`, `/login`, `/studio`
 - **Viewports BrowserOS cibles :** `1440x900`, `390x844`
-- **Defauts automatiques detectes :** 1
+- **Defauts automatiques detectes :** 7
 
 | Route | Statut HTTP | Temps (ms) | Assets verifies | Defauts detectes |
 | :--- | :--- | :--- | :--- | :--- |
-| `/,/login,/studio` | 404 | 5 | 0 | 1 |
+| `/` | 200 | 3 | 4 | 2 |
+| `/login` | 200 | 5 | 4 | 3 |
+| `/studio` | 200 | 4 | 4 | 2 |
 
 ### Defauts detectes par la sonde localhost
 
 | ID | Route | Categorie | Severite | Detail |
 | :--- | :--- | :--- | :--- | :--- |
-| AUTO-01 | `/,/login,/studio` | `http-error` | critical | Statut HTTP inattendu : 404 |
+| AUTO-01 | `/` | `meta-title` | medium | Balise <title> absente ou vide |
+| AUTO-02 | `/` | `hierarchy` | low | Aucun titre principal <h1> detecte |
+| AUTO-03 | `/login` | `meta-title` | medium | Balise <title> absente ou vide |
+| AUTO-04 | `/login` | `hierarchy` | low | Aucun titre principal <h1> detecte |
+| AUTO-05 | `/login` | `ux-memory-label` | medium | 2 champ(s) reposant uniquement sur placeholder sans <label> permanent |
+| AUTO-06 | `/studio` | `meta-title` | medium | Balise <title> absente ou vide |
+| AUTO-07 | `/studio` | `hierarchy` | low | Aucun titre principal <h1> detecte |
 <!-- AUTO-LOCALHOST-QA-END -->
 
 ## Audit Visuel & Interactif BrowserOS neo (Desktop & Mobile)

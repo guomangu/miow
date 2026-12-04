@@ -52,7 +52,11 @@ SHARED_SYSTEM_PREFIX = (
     '"edits": [{"path": "...", "search": "...", "replace": "..."}], '
     '"files": [{"path": "...", "content": "..."}], "delete": []}. '
     "Si un fichier utile manque (OMITTED_FOR_BUDGET ou TRONQUE), remplis d'abord `read_files`/`grep` sans edits. "
-    "Prefere 'edits' (remplacement exact) et des fichiers applicatifs <= 100 lignes."
+    "IMPÉRATIF DE PRODUCTION : au maximum 2 tours d'inspection (read_files/grep) par worker. "
+    "Dès le 2e tour, tu DOIS inclure au moins une édition réelle (`edits` ou `files`) non vide ; "
+    "un plan sans édition après inspection est invalide. Si l'objectif est vaste, commence par la plus "
+    "petite brique concrète (1 fichier ou 1 test), puis itère. "
+    "Prefere 'edits' (remplacement exact, `search` d'au moins 40 caractères copié du contexte) et des fichiers applicatifs <= 100 lignes."
 )
 
 
@@ -159,6 +163,7 @@ def chat_completion(
     fallbacks_csv: str = "",
     usage_workdir: Path | None = None,
     max_retries: int = 2,
+    max_tokens: int = 4096,
 ) -> dict[str, Any] | None:
     """Interroge Ollama (/api/chat) ou vLLM/OpenAI (/v1/chat/completions) avec retries et suivi tokens."""
     base = api_url.rstrip("/")
@@ -169,6 +174,7 @@ def chat_completion(
             payload: dict[str, Any] = {
                 "model": use_model,
                 "temperature": temperature,
+                "max_tokens": max_tokens,
                 "response_format": {"type": "json_object"},
                 "messages": messages,
             }
@@ -178,7 +184,7 @@ def chat_completion(
                 "model": use_model,
                 "stream": False,
                 "format": "json",
-                "options": {"temperature": temperature, "num_ctx": num_ctx},
+                "options": {"temperature": temperature, "num_ctx": num_ctx, "num_predict": max_tokens},
                 "messages": messages,
             }
         req = urllib.request.Request(
