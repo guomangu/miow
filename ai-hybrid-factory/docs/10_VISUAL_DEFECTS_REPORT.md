@@ -9,7 +9,7 @@ Document vivant recensant les essais interactifs du frontend Expo Web (`scripts/
 
 - **URL cible :** `http://localhost:8081`
 - **Disponibilite localhost :** Pret (HTTP 200)
-- **Routes testees :** `/,/login,/studio`
+- **Routes configurees :** `/ /login /studio` (fix virgules -> espaces appliqué dans `.env`, en attente de la prochaine passe QA)
 - **Viewports BrowserOS cibles :** `1440x900`, `390x844`
 - **Defauts automatiques detectes :** 1
 

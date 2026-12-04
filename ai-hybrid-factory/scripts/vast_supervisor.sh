@@ -278,6 +278,8 @@ cands = [
     if str(o.get("id", "")) not in bad_ids
     and float(o.get("dph_total", 1e9)) <= maxp
     and int(o.get("num_gpus", 1)) >= 1
+    and "CN" not in str(o.get("geolocation", "")).upper()
+    and "CHINA" not in str(o.get("geolocation", "")).upper()
     and (not allowed or norm(o.get("gpu_name", "")) in allowed)
 ]
 if not cands and not strict_gpu:
@@ -364,9 +366,11 @@ ssh_cmd() {
 }
 
 wait_for_ssh() {
-  local waited=0
-  local timeout_sec="${SSH_TIMEOUT_SEC:-300}"
-  while [ "$waited" -lt "$timeout_sec" ]; do
+  local now_ts end_ts
+  local timeout_sec="${SSH_TIMEOUT_SEC:-180}"
+  now_ts="$(date +%s)"
+  end_ts=$(( now_ts + timeout_sec ))
+  while [ "$(date +%s)" -lt "$end_ts" ]; do
     local inst_raw parsed=""
     inst_raw="$(vastai show instance "$INSTANCE_ID" --raw 2>/dev/null || true)"
     if [ -n "$inst_raw" ]; then
@@ -424,7 +428,6 @@ PY
       fi
     fi
     sleep 5
-    waited=$((waited + 5))
   done
   return 1
 }

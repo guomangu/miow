@@ -32,16 +32,18 @@ Audit stratégique multi-facettes de **`RealStackCMS`** supervisé par **Gemini 
 | **7** | **Tests & QA E2E** | Nouveaux tests Vitest (`agent-props`, `confirm-action`, `view-builder-typesafe`, `plus-menu`), tests backend (`openapi-generator`, `blueprint-diff`, `cms-mcp-semantic`), vérification BrowserOS desktop+mobile | Playwright (`Apache-2.0`) | Couverture bout-en-bout + 10/10 critères TDAH validés | **30.0** ($9\times10/3$) | **Cycle 2–3** |
 
 <!-- AUTO-IMPROVEMENT-SYNC-START -->
-## Synthese d'Iteration Continue (Mise a jour : 2026-12-04T22:32:58Z)
+## Synthese d'Iteration Continue (Supervision Gemini Hydrogen High — Maj 2026-12-04)
 
-- **Etat QA Localhost / BrowserOS :** Pret (HTTP 200)
-- **Ameliorations retenues :** 327 | **Rejetees (A < 5) :** 0
+- **Cycle 1 livré (`realstackCMS` branche `ai-auto-improve`, commit `5c027fe` + maj docs) :**
+  - Socle Agent-First (`agent-props.ts`), `confirmAction`, `FormField`, séparation DAM `media.tsx` vs `content/[entityUid].tsx`, `ViewBuilder` Type-Safe (`Oui`/`Non`), modularisation `<= 100` lignes (`domains.tsx` + `redirects-panel.tsx`, `app.ts` + `bootstrap-app-routes.ts`, `studio.tsx`, `views.tsx`, `entities.tsx`), `openapi-paths.ts` complet + tests `cms-openapi`, `agent-props`, `studio-helpers-v2`.
+- **État des tests vérifié :** Backend **140/140**, Harvester **21/21**, Frontend **63/63** (`expo lint` 0 erreur), CLI **8/8**, Expo SDUI **5/5**, Factory Python **30/30**.
+- **Cycle 2 prêt pour reprise (`08_NEXT_SPRINT.md`) :** `components.tsx` no-code, `webhooks.tsx` puces multi-sélection, `StudioQuickJump`, `AdvancedSection` 3 strates, modularisation `site-templates.ts`/`cms-admin-client.ts`/`doc-create-bubble.tsx`, tests backend/harvester.
 
 ### Plan d'Amelioration Priorise (« Faire Mieux »)
 
 | Priorite | Amelioration / Correction | Source d'inspiration | Comment nous allons faire mieux | Score ($S$) | Garde-fou |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | [QA Localhost /,/login,/studio] Corriger http-error | Audit BrowserOS / Sonde Localhost (`INTERNAL`) | Statut HTTP inattendu : 404 — corriger a la source + ajouter assertion de non-regression | **45.00** (I=10, A=9, E=2) | Licence compatible (INTERNAL -> MIT) |
+| 1 | [Done Cycle 1] Socle Agent-First + Séparation DAM/Contenus + Modularisation <=100L + OpenAPI 3.1 | Audit Interne + Strapi/Directus (`MIT`) | Livré sur branche `ai-auto-improve` (`5c027fe`) | **45.00** | Vérifié par CI locale |
 | 2 | [Audit Interne] Ajouter tests unitaires pour backend/src/bootstrap-auth.ts | Audit Interne (Phase 1) (`INTERNAL`) | Couvrir backend/src/bootstrap-auth.ts dans tests/unit/ | **36.00** (I=8, A=9, E=2) | Licence compatible (INTERNAL -> MIT) |
 | 3 | [Audit Interne] Ajouter tests unitaires pour backend/src/bootstrap-deps.ts | Audit Interne (Phase 1) (`INTERNAL`) | Couvrir backend/src/bootstrap-deps.ts dans tests/unit/ | **36.00** (I=8, A=9, E=2) | Licence compatible (INTERNAL -> MIT) |
 | 4 | [Audit Interne] Ajouter tests unitaires pour backend/src/bootstrap-events.ts | Audit Interne (Phase 1) (`INTERNAL`) | Couvrir backend/src/bootstrap-events.ts dans tests/unit/ | **36.00** (I=8, A=9, E=2) | Licence compatible (INTERNAL -> MIT) |

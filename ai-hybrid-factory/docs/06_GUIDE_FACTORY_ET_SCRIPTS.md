@@ -57,7 +57,8 @@ node scripts/generate_openapi.mjs --check
 bash scripts/antigravity_hook.sh --qa        # QA localhost + audit Copier et Faire Mieux
 bash scripts/antigravity_hook.sh --improve   # Actualise 07_IMPROVEMENT_AUDIT.md
 bash scripts/antigravity_hook.sh --plan      # Régénère 08_NEXT_SPRINT.md
-bash scripts/vast_supervisor.sh              # Exécute 1 cycle GPU
+bash scripts/vast_supervisor.sh              # Exécute 1 cycle GPU (détruit l'instance en fin de cycle)
+bash scripts/vast_supervisor.sh --keep-warm  # Exécute 1 cycle et garde l'instance chaude pour le contrôle suivant
 bash scripts/vast_supervisor.sh --autonomous # Exécute toute l'enveloppe AUTONOMOUS_MAX_HOURS
 node scripts/reset_project.mjs --dry-run     # Prévisualiser la réinitialisation pour un nouveau projet
 ```
