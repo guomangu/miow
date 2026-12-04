@@ -5,12 +5,23 @@
 Document vivant recensant les essais interactifs du frontend Expo Web (`scripts/serve-static.mjs` / `./start.sh`) sur `localhost` avec **BrowserOS neo**.
 
 <!-- AUTO-LOCALHOST-QA-START -->
-## Etat Localhost & Sonde Automatique
+## Etat Localhost & Sonde Automatique (2026-12-04T22:32:56Z)
 
 - **URL cible :** `http://localhost:8081`
-- **Disponibilite localhost :** En attente du premier lancement (`./start.sh` ou `scripts/localhost_browseros_qa.sh`)
-- **Routes configurees :** `/`
+- **Disponibilite localhost :** Pret (HTTP 200)
+- **Routes testees :** `/,/login,/studio`
 - **Viewports BrowserOS cibles :** `1440x900`, `390x844`
+- **Defauts automatiques detectes :** 1
+
+| Route | Statut HTTP | Temps (ms) | Assets verifies | Defauts detectes |
+| :--- | :--- | :--- | :--- | :--- |
+| `/,/login,/studio` | 404 | 5 | 0 | 1 |
+
+### Defauts detectes par la sonde localhost
+
+| ID | Route | Categorie | Severite | Detail |
+| :--- | :--- | :--- | :--- | :--- |
+| AUTO-01 | `/,/login,/studio` | `http-error` | critical | Statut HTTP inattendu : 404 |
 <!-- AUTO-LOCALHOST-QA-END -->
 
 ## Audit Visuel & Interactif BrowserOS neo (Desktop & Mobile)

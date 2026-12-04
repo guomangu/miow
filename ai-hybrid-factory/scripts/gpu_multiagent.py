@@ -170,8 +170,8 @@ def _run_worker_task(
                     continue
 
                 has_edits = bool(plan.get("edits") or plan.get("files") or plan.get("delete"))
-                if not has_edits and (plan.get("read_files") or plan.get("grep")) and inspect_used < 2:
-                    insp = inspect_requested_context(sandbox, plan, allowed_dirs=("tests/unit", *scope))
+                if not has_edits and (plan.get("read_files") or plan.get("grep")) and inspect_used < 4:
+                    insp = inspect_requested_context(sandbox, plan, allowed_dirs=("tests/unit", *scope), max_chars=12000)
                     if insp:
                         inspect_used += 1
                         inspection_notes = insp
@@ -374,6 +374,10 @@ def run_multiagent_session(
                 worker_results = [f.result() for f in futures]
 
             merged, collisions, rejected = merge_worker_outputs_transactional(workdir, worker_results)
+            for res in worker_results:
+                if not res.get("passed"):
+                    err_snip = str(res.get("last_error") or "").strip().splitlines()[-3:]
+                    log_fn(f"[Sprint {sprint_idx}] Worker `{res.get('worker')}` echec (changed={len(res.get('changed', []))}): {' | '.join(err_snip)[-350:]}")
             if rejected:
                 log_fn(f"[Sprint {sprint_idx}] Workers en echec ecartes du merge : {', '.join(rejected)}")
             if collisions:

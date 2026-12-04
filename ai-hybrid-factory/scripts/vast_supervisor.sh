@@ -24,6 +24,8 @@ BUDGET_FILE="$FACTORY_DIR/.BUDGET_SPENT_USD"
 STAGNATION_FILE="$FACTORY_DIR/.STAGNATION_COUNT"
 LAST_ERR_FILE="$FACTORY_DIR/.LAST_ERROR_HASH"
 ACTIVE_INST_FILE="$FACTORY_DIR/.ACTIVE_INSTANCE_ID"
+WARM_META_FILE="$FACTORY_DIR/.WARM_INSTANCE_META"
+KEEP_WARM_ON_EXIT=0
 REPORT_FILE="$(resolve_doc_path "$FACTORY_DIR/docs" "CYCLE_REPORT.md")"
 HISTORY_DIR="$FACTORY_DIR/logs/history"
 BAD_OFFERS_FILE="$FACTORY_DIR/logs/.bad_vast_offers"
@@ -55,13 +57,17 @@ cleanup() {
     CKPT_SYNC_PID=""
   fi
   if [[ -n "${INSTANCE_ID:-}" ]]; then
-    echo "[INFO] Destruction garantie de l'instance Vast.ai ${INSTANCE_ID}..."
-    vastai destroy instance "${INSTANCE_ID}" -y >/dev/null 2>&1 \
-      || vastai destroy instance "${INSTANCE_ID}" --force >/dev/null 2>&1 \
-      || vastai destroy instance "${INSTANCE_ID}" </dev/null >/dev/null 2>&1 \
-      || true
-    INSTANCE_ID=""
-    rm -f "$ACTIVE_INST_FILE"
+    if [ "${KEEP_WARM_ON_EXIT:-0}" -eq 1 ] && [ "${exit_code}" -eq 0 ]; then
+      log "Instance Vast.ai ${INSTANCE_ID} conservee chaude pour le cycle suivant."
+    else
+      echo "[INFO] Destruction garantie de l'instance Vast.ai ${INSTANCE_ID}..."
+      vastai destroy instance "${INSTANCE_ID}" -y >/dev/null 2>&1 \
+        || vastai destroy instance "${INSTANCE_ID}" --force >/dev/null 2>&1 \
+        || vastai destroy instance "${INSTANCE_ID}" </dev/null >/dev/null 2>&1 \
+        || true
+      INSTANCE_ID=""
+      rm -f "$ACTIVE_INST_FILE" "$WARM_META_FILE"
+    fi
   fi
   release_portable_lock
   exit "${exit_code}"
@@ -846,7 +852,7 @@ destroy_instance() {
     CYCLE_START_EPOCH=0
     WARM_CYCLE_USED=0
     INSTANCE_ID=""
-    rm -f "$ACTIVE_INST_FILE"
+    rm -f "$ACTIVE_INST_FILE" "$WARM_META_FILE"
   fi
   return 0
 }
@@ -959,7 +965,7 @@ run_integration() {
     echo
 
     if [ -f "$PROJECT_DIR/scripts/ci-local.sh" ]; then
-      if (cd "$PROJECT_DIR" && bash scripts/ci-local.sh); then
+      if (cd "$PROJECT_DIR" && env -u DATABASE_URL -u REDIS_URL bash scripts/ci-local.sh); then
         echo "- Suite locale ci-local.sh : OK"
       else
         status="ECHEC"
@@ -1120,10 +1126,17 @@ bump_cycle() {
 }
 
 ensure_warm_instance() {
+  if [ -z "${INSTANCE_ID:-}" ] && [ -f "$WARM_META_FILE" ]; then
+    # shellcheck disable=SC1090
+    source "$WARM_META_FILE" || true
+    GPU_PORT="${SSH_PORT:-$GPU_PORT}"
+  fi
   if [ -n "${INSTANCE_ID:-}" ] && [ -n "${SSH_HOST:-}" ] && ssh_cmd "true" >/dev/null 2>&1; then
+    CYCLE_START_EPOCH="$(date +%s)"
     log "Reutilisation de l'instance GPU chaude $INSTANCE_ID (cycle chaud $((WARM_CYCLE_USED + 1))/${GPU_MAX_WARM_CYCLES:-4})"
     return 0
   fi
+  rm -f "$WARM_META_FILE"
   destroy_instance
   cleanup_orphan_instances
   local attempt=0
@@ -1159,7 +1172,16 @@ run_single_cycle() {
   pull_back
   flush_instance_cost
   WARM_CYCLE_USED=$((WARM_CYCLE_USED + 1))
-  if [ "$keep_warm" != "true" ] || [ "$WARM_CYCLE_USED" -ge "${GPU_MAX_WARM_CYCLES:-4}" ]; then
+  local next_cycle
+  next_cycle=$(( $(current_cycle "$CYCLE_FILE") + 1 ))
+  if [ "$keep_warm" = "true" ] && [ "$WARM_CYCLE_USED" -lt "${GPU_MAX_WARM_CYCLES:-6}" ] && { [ "${MAX_CYCLES:-0}" -le 0 ] || [ "$next_cycle" -lt "${MAX_CYCLES:-0}" ]; }; then
+    KEEP_WARM_ON_EXIT=1
+    printf 'INSTANCE_ID=%q\nSSH_HOST=%q\nSSH_PORT=%q\nGPU_PORT=%q\nINSTANCE_DPH=%q\nWARM_CYCLE_USED=%q\n' \
+      "$INSTANCE_ID" "$SSH_HOST" "$SSH_PORT" "$GPU_PORT" "$INSTANCE_DPH" "$WARM_CYCLE_USED" > "$WARM_META_FILE"
+    log "Instance chaude ${INSTANCE_ID} mise en attente pour le prochain cycle."
+  else
+    KEEP_WARM_ON_EXIT=0
+    rm -f "$WARM_META_FILE"
     destroy_instance
   fi
   local result
@@ -1228,7 +1250,8 @@ main() {
   acquire_lock
   case "${1:-single}" in
     --autonomous) run_autonomous_loop ;;
-    *) run_single_cycle ;;
+    --keep-warm) run_single_cycle "true" ;;
+    *) run_single_cycle "false" ;;
   esac
   return 0
 }
