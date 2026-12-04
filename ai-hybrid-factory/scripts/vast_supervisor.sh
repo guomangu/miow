@@ -301,7 +301,7 @@ create_instance() {
   local image="${VAST_IMAGE:-docker.io/nvidia/cuda:12.8.2-runtime-ubuntu24.04}"
   local disk_gb="${VAST_MIN_DISK_GB:-60}"
   log "Creation de l'instance Vast.ai (image $image, disque ${disk_gb} Go)"
-  local create_raw
+  local create_raw create_err_log="$FACTORY_DIR/logs/vast_create_last.log"
   create_raw="$(vastai create instance "$OFFER_ID" \
     --image "$image" \
     --disk "$disk_gb" \
@@ -309,12 +309,12 @@ create_instance() {
     --direct \
     --cancel-unavail \
     --label "ai-hybrid-factory" \
-    --raw 2>/dev/null || vastai create instance "$OFFER_ID" \
+    --raw 2>"$create_err_log" || vastai create instance "$OFFER_ID" \
     --image "$image" \
     --disk "$disk_gb" \
     --ssh \
     --direct \
-    --raw 2>/dev/null || true)"
+    --raw 2>>"$create_err_log" || true)"
   INSTANCE_ID="$(python3 - "$create_raw" <<'PY'
 import json, sys
 try:
@@ -337,7 +337,11 @@ except Exception:
 ')"
   fi
   if [ -z "$INSTANCE_ID" ]; then
-    die "Impossible de determiner l'ID d'instance Vast.ai"
+    warn "Echec creation instance Vast.ai pour offre $OFFER_ID (raw=${create_raw:-vide}, log=$create_err_log)"
+    if [ -s "$create_err_log" ]; then
+      tail -n 5 "$create_err_log" >&2 || true
+    fi
+    return 1
   fi
   printf '%s\n' "$INSTANCE_ID" > "$ACTIVE_INST_FILE"
   CYCLE_START_EPOCH="$(date +%s)"
@@ -1122,22 +1126,27 @@ ensure_warm_instance() {
   fi
   destroy_instance
   cleanup_orphan_instances
-  if ! pick_offer; then
-    warn "Aucune offre Vast.ai conforme (VRAM>=${VAST_MIN_VRAM_GB:-24}G, disque>=${VAST_MIN_DISK_GB:-60}G, dph<=${VAST_MAX_DPH:-0.20})"
-    return 1
-  fi
-  if ! create_instance; then
-    mark_offer_bad "$OFFER_ID"
-    return 1
-  fi
-  if ! wait_for_ssh; then
-    warn "SSH de l'instance $INSTANCE_ID indisponible apres ${SSH_TIMEOUT_SEC:-300}s"
-    mark_offer_bad "$OFFER_ID"
-    destroy_instance
-    return 1
-  fi
-  log "SSH pret : $SSH_HOST:$SSH_PORT"
-  return 0
+  local attempt=0
+  while [ "$attempt" -lt 3 ]; do
+    attempt=$((attempt + 1))
+    if ! pick_offer; then
+      warn "Aucune offre Vast.ai conforme (VRAM>=${VAST_MIN_VRAM_GB:-24}G, disque>=${VAST_MIN_DISK_GB:-60}G, dph<=${VAST_MAX_DPH:-0.20})"
+      return 1
+    fi
+    if ! create_instance; then
+      mark_offer_bad "$OFFER_ID"
+      continue
+    fi
+    if ! wait_for_ssh; then
+      warn "SSH de l'instance $INSTANCE_ID indisponible apres ${SSH_TIMEOUT_SEC:-300}s"
+      mark_offer_bad "$OFFER_ID"
+      destroy_instance
+      continue
+    fi
+    log "SSH pret : $SSH_HOST:$SSH_PORT"
+    return 0
+  done
+  return 1
 }
 
 run_single_cycle() {
