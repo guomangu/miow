@@ -1,0 +1,35 @@
+# Chapitre 10 — Rapport des Défauts Visuels & QA BrowserOS (Localhost)
+
+> **Chapitre 10 sur 10** · [← Chapitre 9](./09_CYCLE_REPORT.md) · [Référentiel UX/UI Chapitre 4](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md) · [Message Initial IA](./00_MESSAGE_INITIAL_IA.md)
+
+Document vivant recensant les essais interactifs du frontend Expo Web (`scripts/serve-static.mjs` / `./start.sh`) sur `localhost` avec **BrowserOS neo**.
+
+<!-- AUTO-LOCALHOST-QA-START -->
+## Etat Localhost & Sonde Automatique
+
+- **URL cible :** `http://localhost:8081`
+- **Disponibilite localhost :** En attente du premier lancement (`./start.sh` ou `scripts/localhost_browseros_qa.sh`)
+- **Routes configurees :** `/`
+- **Viewports BrowserOS cibles :** `1440x900`, `390x844`
+<!-- AUTO-LOCALHOST-QA-END -->
+
+## Audit Visuel & Interactif BrowserOS neo (Desktop & Mobile)
+
+| ID | Route / Composant | Viewport | Severite | Defaut visuel manque | Preuve (Snapshot / Screenshot) | Correction proposee | Statut |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| *A completer* | `/` | `1440x900` / `390x844` | - | *Lancer BrowserOS neo sur localhost pour relever les ecarts visuels et UX TDAH-Friendly* | - | - | En attente |
+
+## Grille d'Acceptation UX TDAH-Friendly & Cohérence Anti-Akira ([Chapitre 4 §8.2](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md))
+
+| # | Test UX / UI obligatoire | Critère mesurable (Sonde / BrowserOS / Relecteur) |
+| :-: | :--- | :--- |
+| 1 | **Test des 5 secondes** | `<h1>` clair, **1 seul bouton primaire** par zone, aucun libellé générique (`OK`, `Valider`, `Soumettre`). |
+| 2 | **Groupement Fractal (3 niveaux)** | Super-groupes -> Cartes délimitées -> `3 à 5` contrôles max (aucun mur `> 8` champs non groupés). |
+| 3 | **Mémoire Zéro (Loi de Miller)** | Sélection/autocomplétion privilégiée ; **labels permanents** (aucun champ reposant uniquement sur `placeholder`). |
+| 4 | **Vulgarisation & UX Writing** | Zéro jargon technique bloquant en Strate 1 ; boutons formulés en **Verbe + Objet**. |
+| 5 | **Chronologie & Navigation Boussole** | Flux `Structure -> Logique -> Design \| Contenu -> Publier`, **$\le 5$ entrées principales**, icône + libellé texte visible. |
+| 6 | **Interactions Zéro-Code** | Filtres/vues/règles en briques visuelles *Type-Safe* + pastilles dynamiques + aperçu en direct. |
+| 7 | **Feedback Immédiat ($< 400\text{ ms}$)** | État optimiste/skeleton + `factory:action-status` émis + cibles cliquables $\ge 44\times 44\text{ px}$ (Loi de Fitts). |
+| 8 | **Sécurité & Réversibilité** | Auto-sauvegarde brouillon, `Annuler / Rétablir` visible, analyse d'impact avant suppression. |
+| 9 | **5 États complets (dont État Vide & Erreur)** | État vide guidé (bouton + exemple), chargement squelette, partiel, idéal, erreur bienveillante sans effacer la saisie. |
+| 10 | **Cohérence Anti-Akira & Confort WCAG/COGA** | Deux fonctionnalités opposées unifiées via sélecteur/Strate 2–3 ; contraste $\ge 4.5:1$ sans halo noir/blanc pur, `prefers-reduced-motion`. |

@@ -283,6 +283,26 @@ class GpuMultiAgentTests(unittest.TestCase):
             self.assertFalse(qa["approved"])
             self.assertTrue(any("openapi.json" in d["detail"] for d in qa["defects"]))
 
+            # Static UX TDAH-Friendly QA checks on frontend TSX
+            (wd / "frontend" / "src").mkdir(parents=True)
+            bad_tsx = wd / "frontend" / "src" / "FormWall.tsx"
+            bad_tsx.write_text(
+                "export function FormWall() {\n"
+                + "".join("  <TextInput />\n" for _ in range(9))
+                + "  return <button style={{ textAlign: 'justify' }}>Valider</button>\n}\n",
+                encoding="utf-8",
+            )
+            ux_static = gpu_planner._static_qa_checks(wd, ["frontend/src/FormWall.tsx"], 100)
+            ux_details = " ".join(d["detail"] for d in ux_static)
+            self.assertIn("Verbe + Objet", ux_details)
+            self.assertIn("Mur de champs", ux_details)
+            self.assertIn("Texte justifie", ux_details)
+
+            (wd / "docs" / "04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md").write_text("# UX TDAH Guide\nGroupement Fractal\n", encoding="utf-8")
+            prefix = gpu_context.build_shared_prefix(wd, max_chars=16000)
+            self.assertIn("04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md", prefix)
+            self.assertIn("Anti-Akira", gpu_context.SHARED_SYSTEM_PREFIX)
+
     def test_repo_map_flexible_edit_policy_guard_stuck_and_condenser(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             wd = Path(tmp)

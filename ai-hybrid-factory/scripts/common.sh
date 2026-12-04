@@ -112,11 +112,13 @@ resolve_doc_path() {
     WHITE_PAPER.md) numbered="01_WHITE_PAPER.md" ;;
     CAHIER_DES_CHARGES_BOUCLE_IA.md) numbered="02_CAHIER_DES_CHARGES_BOUCLE_IA.md" ;;
     CULTURE_COPIER_ET_FAIRE_MIEUX.md) numbered="03_CULTURE_COPIER_ET_FAIRE_MIEUX.md" ;;
-    ARCHITECTURE.md) numbered="04_ARCHITECTURE.md" ;;
-    IMPROVEMENT_AUDIT.md) numbered="06_IMPROVEMENT_AUDIT.md" ;;
-    NEXT_SPRINT.md) numbered="07_NEXT_SPRINT.md" ;;
-    CYCLE_REPORT.md) numbered="08_CYCLE_REPORT.md" ;;
-    VISUAL_DEFECTS_REPORT.md) numbered="09_VISUAL_DEFECTS_REPORT.md" ;;
+    GUIDE_UX_UI_TDAH_ZERO_FRICTION.md) numbered="04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md" ;;
+    ARCHITECTURE.md) numbered="05_ARCHITECTURE.md" ;;
+    GUIDE_FACTORY_ET_SCRIPTS.md) numbered="06_GUIDE_FACTORY_ET_SCRIPTS.md" ;;
+    IMPROVEMENT_AUDIT.md) numbered="07_IMPROVEMENT_AUDIT.md" ;;
+    NEXT_SPRINT.md) numbered="08_NEXT_SPRINT.md" ;;
+    CYCLE_REPORT.md) numbered="09_CYCLE_REPORT.md" ;;
+    VISUAL_DEFECTS_REPORT.md) numbered="10_VISUAL_DEFECTS_REPORT.md" ;;
   esac
   if [ -n "$numbered" ] && [ -f "$docs_dir/$numbered" ]; then
     printf '%s\n' "$docs_dir/$numbered"

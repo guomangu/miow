@@ -1,6 +1,6 @@
 # infra/
 
-Dockerfiles qualifies (`docker.io/...`) utilises exclusivement par `compose.yaml` sur Fedora 44 (Podman 5+ rootless, SELinux `:z`).
+Dockerfiles qualifies (`docker.io/...`) utilises exclusivement par `compose.yaml` sur l'hote (Podman 5+ rootless SELinux `:z` ou Docker Desktop).
 
 - `backend.Dockerfile` : API Hono TypeScript (`:3000`)
 - `harvester.Dockerfile` : Worker BullMQ + montage lecture seule `/app/shared-db` (`:3001`)

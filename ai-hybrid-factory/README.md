@@ -1,10 +1,10 @@
 # ai-hybrid-factory
 
-> **[POUR TOUTE INTELLIGENCE ARTIFICIELLE]** : Avant toute action, lisez d'abord [`docs/00_MESSAGE_INITIAL_IA.md`](docs/00_MESSAGE_INITIAL_IA.md), puis suivez les chapitres ordonnés [`01`](./docs/01_WHITE_PAPER.md) à [`09`](./docs/09_VISUAL_DEFECTS_REPORT.md) dans [`docs/`](./docs/).
+> **[POUR TOUTE INTELLIGENCE ARTIFICIELLE]** : Avant toute action, lisez [`docs/00_MESSAGE_INITIAL_IA.md`](docs/00_MESSAGE_INITIAL_IA.md), exécutez `python3 scripts/env_loader.py --workdir . --preflight` pour vérifier l'état réel (clés API, projet cible, stade d'avancement, écarts documentaires) et adaptez les chapitres [`01`](./docs/01_WHITE_PAPER.md) à [`10`](./docs/10_VISUAL_DEFECTS_REPORT.md) au projet réel si nécessaire.
 
-Architecture unifiee de boucle de developpement IA hybride (**Hote Multi-OS Linux/macOS/Windows <-> GPU dedie Vast.ai configurable <-> Git**), integree nativement au monorepo **Expo / Hono / Harvester** et compatible avec la stack externe **`realstackCMS` (`TARGET_PROJECT_DIR`)** et **`iCMSVPS`**.
+Architecture unifiee de boucle de developpement IA hybride (**Hote Multi-OS Linux/macOS/Windows <-> GPU dedie Vast.ai configurable <-> Git**), compatible avec le monorepo integre **Expo / Hono / Harvester** comme avec tout projet cible externe configure via **`TARGET_PROJECT_DIR`** (ex. `../mon-projet`, `realstackCMS`, `iCMSVPS`).
 
-> Voir le sommaire général dans [../README.md](../README.md), le modele d'environnement dans [.env.example](.env.example), le guide scripts dans [docs/05_GUIDE_FACTORY_ET_SCRIPTS.md](docs/05_GUIDE_FACTORY_ET_SCRIPTS.md) et la reference technique dans [docs/04_ARCHITECTURE.md](docs/04_ARCHITECTURE.md).
+> Voir le sommaire général dans [../README.md](../README.md), le modele d'environnement dans [.env.example](.env.example), le referentiel UX/UI TDAH-Friendly dans [docs/04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md](docs/04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md), le guide scripts dans [docs/06_GUIDE_FACTORY_ET_SCRIPTS.md](docs/06_GUIDE_FACTORY_ET_SCRIPTS.md) et la reference technique dans [docs/05_ARCHITECTURE.md](docs/05_ARCHITECTURE.md).
 
 ## Architecture des Roles IA & Services
 
@@ -37,7 +37,7 @@ ai-hybrid-factory/
 ├── start.ps1 / stop.ps1          # Wrappers natifs Windows PowerShell
 ├── package.json                  # Workspaces Node (frontend, backend, harvester)
 ├── config/factory.conf           # Valeurs par defaut surchargeables par .env
-├── docs/                         # 00_MESSAGE_INITIAL_IA.md, Chapitres 01..09 & openapi.json
+├── docs/                         # 00_MESSAGE_INITIAL_IA.md, Chapitres 01..10 & openapi.json
 ├── fixtures/example/             # sample_response.json anonymise
 ├── frontend/                     # Expo ~57, Theme, AtomicActionCard, agentProps/CustomEvent, offline-queue DLQ
 ├── backend/                      # Hono ^4.13, Zod ^4.6, Drizzle ^0.45, GeoHash-6, security/rate-limit, /openapi.json
@@ -74,7 +74,7 @@ scripts/antigravity_hook.sh --qa          # QA localhost + BrowserOS + audit Cop
 node scripts/reset_project.mjs --dry-run  # Previsualiser la reinitialisation d'etat runtime
 ```
 
-## Garanties Critiques (Voir `docs/04_ARCHITECTURE.md` et `docs/00_MESSAGE_INITIAL_IA.md`)
+## Garanties Critiques (Voir `docs/05_ARCHITECTURE.md`, `docs/04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md` et `docs/00_MESSAGE_INITIAL_IA.md`)
 
 - **Zero-Secret on GPU :** jamais de `.env` local, de `data/` ou de secrets dans `EXPO_PUBLIC_*`.
 - **Symlink `harvester/shared-db` :** preserve par `rsync -az` (sans `-L`), verifie apres rapatriement et monte en lecture seule (`./backend/src/db:/app/shared-db:ro,z`) dans `compose.yaml`.

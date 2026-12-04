@@ -1,129 +1,136 @@
-# Message Initial pour l'Intelligence Artificielle — Initialisation & Passation d'Expertise (`ai-hybrid-factory`)
+# Message Initial pour l'Intelligence Artificielle — Guide Universel d'Initialisation & d'Audit de Réalité (`ai-hybrid-factory`)
 
-> **[DIRECTIVE PRIORITAIRE POUR TOUTE IA SUPERVISEUR]**  
-> Si vous démarrez une session pour superviser, contrôler, reprendre ou réinitialiser le développement sur cette infrastructure, **LISEZ CE DOCUMENT D'INITIALISATION EN ENTIER AVANT TOUTE ACTION**, puis parcourez la documentation ordonnée du **Chapitre 1 (`01_WHITE_PAPER.md`)** au **Chapitre 9 (`09_VISUAL_DEFECTS_REPORT.md`)** dans ce dossier [`docs/`](./).
-
----
-
-## 1. Résumé Exécutif de l'État Actuel (Déjà Configuré vs À Vérifier)
-
-Ce dépôt (`/home/gamo/Bureau/Dev`) sépare strictement **la structure d'usine IA autonome (`ai-hybrid-factory/`)** du **projet applicatif cible** (`TARGET_PROJECT_DIR`). Lors de la phase initiale de mise en place et de contrôle, l'environnement complet a été préparé, audité et validé de bout en bout.
-
-| Élément | État sur ce poste | Où vérifier / modifier (sans jamais exposer de secret dans Git) |
-| :--- | :--- | :--- |
-| **Projet cible à développer** | **Configuré :** `../realstackCMS` (dépôt Git indépendant, ignoré par `/home/gamo/Bureau/Dev/.gitignore`) | Variable `TARGET_PROJECT_DIR="../realstackCMS"` dans [`ai-hybrid-factory/.env`](../.env) (gitignoré) |
-| **Clé API Vast.ai** | **Configurée localement & vérifiée** (crédit `$25.00`, dépense `$0.00`, compte `gyomang@gmail.com`, clé SSH publique `ed25519` enregistrée sur Vast) | `VAST_API_KEY` dans [`ai-hybrid-factory/.env`](../.env) (`chmod 600`) et `~/.config/vastai/vast_api_key` (CLI `vastai 1.13.0`) |
-| **Secret d'authentification app (`AUTH_SECRET`)** | **Généré localement** (64 caractères hex aléatoires) | Variable `AUTH_SECRET` dans [`ai-hybrid-factory/.env`](../.env) et dans [`realstackCMS/.env`](../../realstackCMS/.env) |
-| **Budget temps & cycles** | **Configuré pour 2 h totales par cycles de 20 min** | `AUTONOMOUS_MAX_HOURS=2`, `CYCLE_DURATION_MIN=20`, `CYCLE_GPU_MARGIN_MIN=4`, `CYCLE_TIMEOUT_GPU=""` (`16m` effectifs), `MAX_CYCLES=6`, `MAX_BUDGET_USD=5.00` |
-| **Session GPU chaude & Checkpoints** | **Activés** (évite de re-télécharger `qwen2.5-coder:32b` à chaque cycle de 20 min) | `GPU_REUSE_WARM_INSTANCE="true"`, `GPU_MAX_WARM_CYCLES=6`, `GPU_CHECKPOINT_INTERVAL_SEC=300` |
-| **GPU sélectionnée & image CUDA** | **Configurée : `RTX_5090` en mode strict** | `GPU_QUERY="RTX_5090"`, `VAST_STRICT_GPU="true"`, `VAST_MAX_DPH="0.75"`, `VAST_MIN_VRAM_GB=24`, `VAST_IMAGE="docker.io/nvidia/cuda:12.8.2-runtime-ubuntu24.04"` |
-| **Environnement hôte** | **Validé** sur Linux Fedora/Ultramarine (Podman 5+ rootless + SELinux `:z`, Node 22+, Python 3.14) | Script idempotent [`../../install.sh`](../../install.sh) + socket `podman.socket` actif |
-| **Instances GPU en cours** | **Aucune instance active (`[]`)** — phase d'initialisation uniquement | Vérifier avant/après via `vastai show instances --raw` |
-
-> **Règle de sécurité absolue (Zero-Secret in Git & Zero-Secret on GPU) :**  
-> Aucune clé API (`VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, tokens Git) ne doit jamais être inscrite dans un fichier suivi par Git ou synchronisée sur le GPU Vast.ai. Sur le GPU, `vast_supervisor.sh` ne pousse que `.env.mock` (ou `.vast_remote_app.env` sans secret).
+> **[DIRECTIVE PRIORITAIRE POUR TOUTE INTELLIGENCE ARTIFICIELLE SUPERVISEUR]**  
+> Avant d'installer, planifier, modifier du code ou louer un GPU :
+> 1. **LISEZ CE DOCUMENT EN ENTIER**, puis consultez les chapitres ordonnés **[`01`](./01_WHITE_PAPER.md) à [`10`](./10_VISUAL_DEFECTS_REPORT.md)** dans [`docs/`](./).
+> 2. **NE SUPPOSEZ JAMAIS QUE LA DOCUMENTATION EST À JOUR POUR LE PROJET ACTUEL.** Vous intervenez peut-être sur un **nouveau projet**, un **clonage vierge sans clés**, une **autre machine/OS**, ou un **stade d'avancement différent**.
+> 3. **VÉRIFIEZ SYSTÉMATIQUEMENT LA RÉALITÉ DU POSTE ET DU PROJET CIBLE**, puis **adaptez la documentation (`01`..`10`) et `.env`** si vous détectez le moindre décalage — ou **demandez explicitement à l'humain** les accès/clés/informations manquants avant de continuer.
 
 ---
 
-## 2. Pourquoi la `RTX_5090` a été choisie (Analyse Marché Vast.ai)
+## 1. Phase 0 Universelle : Contrôler la Réalité Avant d'Agir
 
-Mesure en conditions réelles effectuée via `vastai search offers` (`verified=true`, `rentable=true`, `reliability>0.99`, `num_gpus=1`, `disk_space>=60`, `inet_down>=800`, `direct_port_count>=1`) :
-
-| GPU | Offres disponibles | Prix min (`/h`) | Prix médian (`/h`) | `dlperf` max | Meilleur ratio `dlperf / $` | VRAM exploitable | Verdict |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| `RTX_3090` | 23 | `$0.1660` | `$0.2832` | `45.4` | `267.2` | `24.0 Go` | Trop juste en VRAM pour `32B` + contexte `16k` + `OLLAMA_NUM_PARALLEL=3` |
-| `RTX_4090` | 45 | `$0.3651` | `$0.5344` | `125.7` | `256.6` | `24.0 Go` | ~2× plus chère que la 3090 pour la même limite à 24 Go |
-| **`RTX_5090`** | **43** | **`$0.5081`** | **`$0.8401`** | **`199.6`** | **`391.5`** | **`31.8–32.0 Go`** | **Meilleur ratio performance/prix et marge VRAM large (coût ~\$1.00–\$1.50 pour 2 h)** |
-
-- **Piège `VAST_MIN_VRAM_GB` à connaître :** Vast.ai rapporte `gpu_ram` en MiB arrondis légèrement en dessous de 32 Go exacts (ex. `31.8 Go`). Conserver `VAST_MIN_VRAM_GB=24` avec `GPU_QUERY="RTX_5090"` et `VAST_STRICT_GPU="true"` sélectionne uniquement des RTX 5090 réelles sans les éliminer sur un écart d'arrondi.
-
----
-
-## 3. Expertise Acquise & Pièges Critiques Résolus (À Ne Pas Réapprendre)
-
-Les futures IA gagnent un temps considérable en appliquant d'emblée ces enseignements vérifiés sur le terrain :
-
-### A. Pièges CLI `vastai` (`1.13.0`) et supervision SSH
-1. **Clé SSH (`vastai create ssh-key`) :** passer directement un chemin de fichier stocke littéralement la chaîne du chemin côté Vast. Toujours lire le contenu via `"$(cat "$pub_file")"` (géré dans `ensure_vast_ssh_key()` de [`vast_supervisor.sh`](../scripts/vast_supervisor.sh)).
-2. **Destruction d'instance :** `vastai destroy instance <ID>` rejette `--force` et attend `-y` (déjà corrigé dans `vast_supervisor.sh`).
-3. **Filtrage GPU côté serveur :** sans `gpu_name=...` dans la requête Vast, l'API ne renvoie que les ~47 offres les moins chères (souvent `P40` ou `CMP`), ce qui déclenchait des fallbacks vers le mauvais matériel. Toujours conserver `gpu_name` côté serveur et `VAST_STRICT_GPU="true"`.
-4. **Ne jamais `source` `vast_supervisor.sh` imprudemment :** pour appeler des fonctions utilitaires en lecture seule sans lancer `main()`, utiliser `SUPERVISOR_LIBRARY_ONLY=1` (en plus du garde `BASH_SOURCE[0]` ajouté en bas de script).
-5. **Traps Bash sous `set -u` (`bash -c`) :** tout `trap ERR` dans les scripts Bash doit utiliser `${BASH_SOURCE[0]:-${0:-bash}}` pour éviter une erreur de variable non liée lors d'appels via `bash -c`.
-
-### B. Pièges Podman 5+ Rootless & SELinux (`:z`) sur Fedora
-1. **Ports privilégiés `< 1024` :** sous rootless Podman, `net.ipv4.ip_unprivileged_port_start` vaut `1024`. Caddy (`80/443`) échoue en `EACCES` sans remappage. [`select-ports.sh`](../scripts/select-ports.sh) et son équivalent dans `realstackCMS` détectent ce plancher et remappent `80 -> 8080`, `443 -> 8443` automatiquement.
-2. **`initdb` PostgreSQL en crash `Operation not permitted` :** si un `Dockerfile` Postgres se termine par `USER postgres`, un bind mount hôte `./data/postgres:/var/lib/postgresql/data:z` appartient à UID `0` (mappé à l'utilisateur hôte) dans le namespace utilisateur rootless, empêchant l'UID `999` (`postgres`) d'exécuter `chmod`/`initdb`. **Règle impérative :** laisser le `Dockerfile` Postgres sur `USER root` (comme amont `postgres:16-bookworm`) afin que l'entrypoint officiel applique `chown` puis bascule via `gosu postgres`.
-3. **Socket Podman & SELinux :** conserver `:z` / `:ro,z` sur tous les volumes et s'assurer que `systemctl --user enable --now podman.socket` est actif (vérifié automatiquement par [`../../install.sh`](../../install.sh)).
-
-### C. Pièges Démarrage à Froid `tsx watch` & Monorepo `npm workspaces`
-1. **Blocage silencieux de `tsx watch` sur DB froide :** lors d'un premier démarrage, PostgreSQL met 5 à 15 s (`initdb` + `CREATE EXTENSION postgis/vector`). Sans backoff dans `backend/src/index.ts`, `runMigrations()` échoue avec `ECONNREFUSED` et `tsx watch` reste vivant en attente de modification de fichier — empêchant `restart: always` de relancer le conteneur. `runMigrationsWithRetry()` est désormais présent dans [`backend/src/index.ts`](../backend/src/index.ts) et dans `realstackCMS/backend/src/index.ts`.
-2. **Ne jamais lancer `cd frontend && npm ci` dans un monorepo à workspaces racine (`realstackCMS`) :** npm 10+ détecte le `package.json` racine et supprime `backend/node_modules/.bin/tsx` et `node_modules/.bin` ! Toujours exécuter `npm ci` depuis la racine du projet et contrôler `$PROJECT_DIR/node_modules/.package-lock.json` (`realstackCMS/scripts/prepare-environment.sh` et `install.sh` corrigés en ce sens).
-3. **Symlink `harvester/shared-db` & TypeScript (`tsc --noEmit`) :** dans `ai-hybrid-factory`, `harvester/tsconfig.json` doit conserver `"include": ["src/**/*.ts"]` pour ne pas compiler `shared-db/locations-repo.ts` hors contexte backend (`../lib/geohash.js`).
-4. **Collision `SCRIPT_DIR` & flux SSE en tests :** ne pas nommer `SCRIPT_DIR` une variable globale dans des scripts sourcés en chaîne (`start.sh` utilise `FACTORY_ROOT`), et toujours annuler les flux SSE (`body?.cancel()`) + `.unref()` les timers heartbeat pour éviter 60 s d'attente en fin de test Node.
-
-### D. Séparation Projet Externe (`TARGET_PROJECT_DIR`) sur GPU
-- Quand `TARGET_PROJECT_DIR="../realstackCMS"` est défini :
-  - L'hôte synchronise le code cible vers `/workspace/` sur le GPU, **mais isole les scripts de la factory dans `/workspace/.factory-scripts/` et les documents de pilotage dans `/workspace/.factory-docs/`** (`FACTORY_DOCS_DIR`) afin de ne jamais écraser `realstackCMS/scripts/` ni `realstackCMS/docs/`.
-  - Les résolveurs partagés [`resolve_doc_file`](../scripts/env_loader.py) (Python) et [`resolve_doc_path`](../scripts/common.sh) (Bash) gèrent de manière transparente les noms chapitrés (`01_WHITE_PAPER.md`, ..., `09_VISUAL_DEFECTS_REPORT.md`) et les noms historiques dans les tests unitaires isolés.
-
----
-
-## 4. Ordre de Lecture Obligatoire des Chapitres (`01` à `09`)
-
-1. **Chapitre 1 — [`01_WHITE_PAPER.md`](./01_WHITE_PAPER.md)** : Vision produit, principes non négociables et garde-fous d'identité.
-2. **Chapitre 2 — [`02_CAHIER_DES_CHARGES_BOUCLE_IA.md`](./02_CAHIER_DES_CHARGES_BOUCLE_IA.md)** : Cahier des charges d'origine et principes Host ↔ GPU.
-3. **Chapitre 3 — [`03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](./03_CULTURE_COPIER_ET_FAIRE_MIEUX.md)** : Protocole stratégique « Copier et Faire Mieux » ($S = \frac{I \times A}{E}$, filtre $A \ge 5$, licences compatibles).
-4. **Chapitre 4 — [`04_ARCHITECTURE.md`](./04_ARCHITECTURE.md)** : Architecture technique vivante (Multi-Agent Akira, Contract Gate, KV-cache préfixé, Sandbox PostgreSQL/Redis, QA & Security Auditor).
-5. **Chapitre 5 — [`05_GUIDE_FACTORY_ET_SCRIPTS.md`](./05_GUIDE_FACTORY_ET_SCRIPTS.md)** : Guide opérationnel multi-OS, variables `.env`, commandes et inventaire des scripts.
-6. **Chapitre 6 — [`06_IMPROVEMENT_AUDIT.md`](./06_IMPROVEMENT_AUDIT.md)** : Audit concurrentiel et backlog priorisé automatiquement par score $S$.
-7. **Chapitre 7 — [`07_NEXT_SPRINT.md`](./07_NEXT_SPRINT.md)** : Cahier des charges exécutable du prochain cycle GPU.
-8. **Chapitre 8 — [`08_CYCLE_REPORT.md`](./08_CYCLE_REPORT.md)** : Rapport des cycles GPU exécutés et validation d'intégration locale.
-9. **Chapitre 9 — [`09_VISUAL_DEFECTS_REPORT.md`](./09_VISUAL_DEFECTS_REPORT.md)** : Défauts visuels et résultats QA BrowserOS neo sur `localhost`.
-
----
-
-## 5. Playbooks Immédiats pour l'IA Superviseur
-
-### Scénario A — Contrôler ou lancer le développement de `realstackCMS` (déjà configuré)
+Exécutez immédiatement ce contrôle non destructif (zéro appel réseau payant, zéro fuite de secret) pour connaître l'état **exact** de la machine, des clés, du projet cible et de son stade de maturité :
 
 ```bash
-# 1. Vérifier l'installation, les dépendances, les clés Vast et la config (.env)
-cd /home/gamo/Bureau/Dev
+cd /chemin/vers/Dev
+python3 ai-hybrid-factory/scripts/env_loader.py --workdir ai-hybrid-factory --preflight
+```
+
+Ce diagnostic JSON révèle instantanément :
+- si [`ai-hybrid-factory/.env`](../.env) existe et respecte les bornes (`config_errors`) ;
+- quelles **clés** sont réellement présentes localement (`vast_api_key`, `vast_cli_config`, `neo_api_key`, `auth_secret`, `ssh_public_key`) ;
+- quel **projet cible** est réellement configuré (`TARGET_PROJECT_DIR`), s'il existe sur le disque, s'il a son propre `.git` et s'il est bien isolé par le `.gitignore` du dépôt dev ;
+- à quel **stade d'avancement** se trouve le projet (`missing`, `empty`, `scaffold`, `active_no_tests`, `mature`) ;
+- quels **outils système** sont installés (`vastai`, `podman`, `docker`, `node`, `npm`, `python3`, `rsync`, `ssh`) ;
+- quelles **actions humaines** (`action_required_from_human`) ou **mises à jour documentaires** (`docs_to_adapt`) sont nécessaires.
+
+> **Règle de sécurité absolue (Zero-Secret in Git & Zero-Secret on GPU) :**  
+> Aucune clé (`VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, tokens Git/cloud) ne doit jamais être écrite dans un fichier suivi par Git ou synchronisée sur le GPU Vast.ai (`vast_supervisor.sh` n'envoie sur le GPU que `.env.mock` ou `.vast_remote_app.env` sans secrets).
+
+---
+
+## 2. Bon Sens & Conduite à Tenir Selon la Situation Réelle
+
+Faites toujours preuve de jugement par rapport à ce que le poste et le projet contiennent réellement :
+
+| Situation détectée lors du contrôle | Ce que l'IA superviseur DOIT faire immédiatement |
+| :--- | :--- |
+| **1. `.env` absent ou incomplet** | Lancer `./install.sh` (qui initialise `.env` depuis [`.env.example`](../.env.example) en `chmod 600` et génère un `AUTH_SECRET` si vide via `./start.sh`), puis relancer `--preflight`. |
+| **2. Clé `VAST_API_KEY` absente, factice (`mock-*`), `~/.config/vastai/vast_api_key` absent ou crédit nul** | **Ne pas lancer ni forcer de location GPU.** Vérifier `vastai show user --raw`. Si absent/invalide/solde insuffisant, **expliquer clairement à l'utilisateur ce qui manque** et lui demander sa clé API Vast.ai (ou de créditer le compte), puis l'enregistrer uniquement dans `.env` (`chmod 600`) et via `vastai set api-key <CLE>`. |
+| **3. Clé SSH manquante sur le poste ou non enregistrée sur Vast.ai** | Vérifier `vastai show ssh-keys --raw`. Si aucune clé locale `~/.ssh/id_*.pub` n'existe, en générer une (`ssh-keygen -t ed25519`) avec accord utilisateur ou l'aider, puis enregistrer son **contenu** (jamais son chemin brut ! Voir §3.A) via `vastai create ssh-key "$(cat ~/.ssh/id_ed25519.pub)"`. |
+| **4. `NEO_API_KEY` absent / mode planificateur** | Vérifier `HOST_PLANNER_MODE` dans `.env`. Sans clé `NEO_API_KEY`, le planificateur bascule automatiquement en mode `deterministic` local ; si l'utilisateur souhaite Gemini Neon en raisonnement `high`, lui demander sa clé pour `.env`. |
+| **5. Nouveau projet ou changement de `TARGET_PROJECT_DIR`** | • Si le projet vit *dans* le monorepo `ai-hybrid-factory/`, laisser `TARGET_PROJECT_DIR=""`.<br>• Si c'est un **projet externe** (ex. `../mon-projet`), vérifier qu'il existe, configurer `TARGET_PROJECT_DIR="../mon-projet"` dans `.env`, l'ajouter au `.gitignore` racine de `Dev` pour séparer les deux dépôts Git, et adapter `PROJECT_SUBJECT`, `LOCALHOST_ROUTES`, `COMPETITOR_REPOS`.<br>• Si on démarre un **nouveau projet** alors que les rapports contiennent encore l'historique d'un ancien projet : exécuter `node scripts/reset_project.mjs --dry-run` puis `--yes`, et **adapter [`01_WHITE_PAPER.md`](./01_WHITE_PAPER.md), [`05_ARCHITECTURE.md`](./05_ARCHITECTURE.md), [`07_IMPROVEMENT_AUDIT.md`](./07_IMPROVEMENT_AUDIT.md) et [`08_NEXT_SPRINT.md`](./08_NEXT_SPRINT.md)** pour refléter exactement le nouveau projet ! |
+| **6. Documentation (`01..10`) désynchronisée de la structure ou du projet** | **Corriger et adapter les documentations** (`01_WHITE_PAPER.md`, `05_ARCHITECTURE.md`, `06_GUIDE_FACTORY_ET_SCRIPTS.md`, etc.) dès qu'un écart réel existe (nouveaux dossiers, autre langage, nouvelles routes, changement d'architecture, nouvel outil) avant de lancer des cycles GPU. |
+| **7. Temps de dev, budget & carte GPU** | Ne jamais partir d'une valeur mémorisée : lire `.env` (`AUTONOMOUS_MAX_HOURS`, `CYCLE_DURATION_MIN`, `MAX_CYCLES`, `MAX_BUDGET_USD`, `GPU_QUERY`, `VAST_STRICT_GPU`, `VAST_MAX_DPH`). Si l'utilisateur demande un nouveau budget/temps ou n'a rien défini, évaluer le marché Vast.ai en direct (`vastai search offers`) entre `RTX_3090`, `RTX_4090` et `RTX_5090` selon la VRAM nécessaire au modèle (`qwen2.5-coder:32b` + contexte `16k` + `OLLAMA_NUM_PARALLEL=3` est très à l'aise sur `>= 32 Go` comme la `RTX_5090`). |
+
+### Adaptation au Stade d'Avancement du Projet (`stage`)
+
+Ne appliquez **jamais** les mêmes attentes à un dépôt vide qu'à une plateforme avancée :
+- **`empty` / `scaffold` (Démarrage de zéro) :** Rédiger/adapter d'abord [`01_WHITE_PAPER.md`](./01_WHITE_PAPER.md) (vision & invariants du projet) et [`05_ARCHITECTURE.md`](./05_ARCHITECTURE.md), initialiser la structure minimale (schéma DB / OpenAPI / tests unitaires de base / CI), puis lancer `antigravity_hook.sh --improve --plan` pour générer un premier sprint fondateur.
+- **`active_no_tests` (Code existant sans tests ou stack instable) :** Vérifier d'abord le démarrage local (`./start.sh` -> `/health` -> `./stop.sh`), ajouter une couverture de tests unitaires protectible par SHA-256, et corriger les bloquants d'infrastructure avant l'expansion fonctionnelle.
+- **`mature` (Projet riche en itérations longues) :** Activer pleinement la boucle *Copier et Faire Mieux* ([Chapitre 3](./03_CULTURE_COPIER_ET_FAIRE_MIEUX.md)) avec la **doctrine Anti-Akira** (§4) et les **10 tests UX TDAH-Friendly** ([Chapitre 4](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md)) pour unifier les fonctionnalités (y compris opposées), renforcer les tests d'intégration/E2E et éviter la surcharge cognitive.
+
+---
+
+## 3. Expertise Technique Capitalisée (Pièges Réels Résolus)
+
+Ces enseignements proviennent de débogages réels sur cette infrastructure ; les connaître d'emblée évite de perdre du temps sur n'importe quel projet :
+
+### A. CLI `vastai` & Supervision SSH (`vast_supervisor.sh`)
+1. **Enregistrement clé SSH :** `vastai create ssh-key <arg>` peut stocker littéralement un chemin de fichier au lieu de son contenu si on passe `~/.ssh/id_ed25519.pub` directement. Toujours passer `"$(cat "$pub_file")"` (géré dans `ensure_vast_ssh_key()`).
+2. **Destruction d'instance :** `vastai destroy instance <ID>` rejette `--force` et requiert `-y` (`</dev/null`).
+3. **Filtrage GPU côté serveur :** sans `gpu_name=...` dans la requête Vast, l'API renvoie les offres les moins chères tous GPU confondus (`P40`, `CMP`...), faussant les fallbacks. Toujours filtrer côté serveur et utiliser `VAST_STRICT_GPU="true"` quand une carte précise est voulue.
+4. **Arrondi VRAM Vast.ai :** une carte de 32 Go (ex. `RTX_5090`) est souvent remontée à ~`31.8 Go`. Garder `VAST_MIN_VRAM_GB=24` avec `GPU_QUERY="RTX_5090"` et `VAST_STRICT_GPU="true"` évite de filtrer à tort de vraies 5090.
+5. **Session chaude multi-cycles (`GPU_REUSE_WARM_INSTANCE=true`) :** conserver l'instance entre cycles de 20–30 min évite de re-télécharger ~20 Go de poids LLM (`qwen2.5-coder:32b`) à chaque cycle ; activer `GPU_CHECKPOINT_INTERVAL_SEC` (ex. `300`) pour rapatrier régulièrement l'avancement.
+6. **Garde de chargement `vast_supervisor.sh` :** ne jamais `source` `vast_supervisor.sh` sans `SUPERVISOR_LIBRARY_ONLY=1` (doublé d'un garde `BASH_SOURCE[0]`), sinon `main` tente de louer une instance !
+7. **Traps Bash sous `set -u` (`bash -c`) :** utiliser `${BASH_SOURCE[0]:-${0:-bash}}` dans les `trap ERR`, jamais de `| head` (piège `#30`) ni de `A && B` en fin de fonction (piège `#31`).
+
+### B. Conteneurs Multi-OS (Podman Rootless, SELinux `:z` & Docker)
+1. **Ports privilégiés `< 1024` :** sous Linux rootless (`net.ipv4.ip_unprivileged_port_start=1024`), tout port `< 1024` (ex. Caddy `80/443`) échoue en `EACCES`. Les scripts `select-ports.sh` doivent détecter ce plancher et remapper vers `8080/8443+`.
+2. **Bind mount PostgreSQL `./data/postgres` + rootless Podman :** si un `Dockerfile` Postgres se termine par `USER postgres`, UID `999` n'a pas le droit de `chmod`/`initdb` sur le dossier monté appartenant à l'utilisateur hôte (`0` dans le namespace). Laisser `USER root` dans `infra/postgres/Dockerfile` afin que l'entrypoint officiel applique `chown` puis bascule via `gosu postgres`.
+3. **Socket Podman & SELinux :** conserver `:z` / `:ro,z` sur les bind mounts Linux SELinux et activer `systemctl --user enable --now podman.socket` (géré par `./install.sh`).
+
+### C. Démarrage à Froid `tsx watch`, Workspaces & Tests
+1. **Blocage silencieux de `tsx watch` sur DB froide :** lors d'un premier démarrage, PostgreSQL met plusieurs secondes (`initdb` + extensions `postgis`/`pgvector`). `tsx watch` piège l'exception `ECONNREFUSED` initiale sans quitter le processus, empêchant `restart: always` de relancer le conteneur. Toujours utiliser un backoff de reconnexion (`runMigrationsWithRetry()`) avant `runMigrations()` dans `backend/src/index.ts`.
+2. **Workspaces npm monorepo :** dans un monorepo géré par un `package-lock.json` racine (`workspaces`), ne jamais exécuter `(cd frontend && npm ci)` seul sous npm 10+, car npm supprime `backend/node_modules/.bin/tsx`. Toujours installer depuis la racine (`npm ci`) et vérifier `$PROJECT_DIR/node_modules/.package-lock.json`.
+3. **Symlink `harvester/shared-db` & `tsc` :** si `harvester/shared-db` pointe vers `../backend/src/db`, `harvester/tsconfig.json` doit cibler `"include": ["src/**/*.ts"]` pour ne pas compiler des fichiers backend (`locations-repo.ts`) hors contexte.
+4. **Collision `SCRIPT_DIR` & flux SSE en tests :** ne pas utiliser `SCRIPT_DIR` comme variable globale dans deux scripts sourcés l'un par l'autre (`start.sh`/`stop.sh` vs `ensure-dependencies.sh`), et toujours annuler les flux SSE (`body?.cancel()`) + `.unref()` les timers heartbeat pour éviter 60 s d'attente en fin de test Node.
+
+### D. Séparation Projet Externe (`TARGET_PROJECT_DIR`) & Projets Indépendants
+- Lorsque `TARGET_PROJECT_DIR` pointe hors de `ai-hybrid-factory/` :
+  - L'usine isole ses scripts dans `/workspace/.factory-scripts/` et ses docs de pilotage dans `/workspace/.factory-docs/` (`FACTORY_DOCS_DIR`) sur le GPU, sans jamais écraser `scripts/` ni `docs/` du projet cible.
+  - Les résolveurs [`resolve_doc_file`](../scripts/env_loader.py) et [`resolve_doc_path`](../scripts/common.sh) résolvent automatiquement les chapitres `01..10` tout en restant rétrocompatibles avec des tests/projets utilisant les noms historiques (`WHITE_PAPER.md`, `NEXT_SPRINT.md`, etc.).
+
+### E. Cohérence « Faire Mieux » Anti-Akira & Ergonomie TDAH-Friendly
+- Lors d'emprunts à de multiples concurrents aux choix parfois opposés, appliquer impérativement :
+  1. **Réconciliation Anti-Akira** ([Chapitre 3 §4](./03_CULTURE_COPIER_ET_FAIRE_MIEUX.md)) : unifier via point d'entrée unique + boutons segmentés + divulgation progressive en 3 strates (Essentiel / Personnalisation / Expert), jamais deux menus/boutons concurrents.
+  2. **Contrôle Qualité UX TDAH-Friendly** ([Chapitre 4](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md)) : vérifié dans `gpu_context.py`, `neo_doc_planner.py`, `gpu_planner.py`, `improvement_loop.py`, `visual_qa_probe.py` et `browseros_visual_probe.js` (groupement fractal 3 niveaux, nav `<= 5` entrées avec libellé, labels permanents, *Verbe + Objet*, 5 états UI, cibles `>= 44×44 px`, WCAG AA).
+
+---
+
+## 4. Ordre de Lecture & Adaptation des Chapitres (`01` à `10`)
+
+> Chaque chapitre ci-dessous forme la colonne vertébrale de la structure de dev. Les chapitres **vivants** (`01`, `05`, `07`, `08`, `09`, `10`) doivent être contrôlés et mis à jour dès que vous changez de projet cible ou d'architecture.
+
+1. **Chapitre 1 — [`01_WHITE_PAPER.md`](./01_WHITE_PAPER.md)** *(Vivant selon projet)* : Vision produit, invariants non négociables & ADN cible.
+2. **Chapitre 2 — [`02_CAHIER_DES_CHARGES_BOUCLE_IA.md`](./02_CAHIER_DES_CHARGES_BOUCLE_IA.md)** *(Structurel)* : Cahier des charges Host ↔ GPU ↔ Git & principe Zero-Secret.
+3. **Chapitre 3 — [`03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](./03_CULTURE_COPIER_ET_FAIRE_MIEUX.md)** *(Méthodologique)* : Protocole « Copier et Faire Mieux » ($S = \frac{I \times A}{E}$, filtre $A \ge 5$, licences) + doctrine Anti-Akira (§4).
+4. **Chapitre 4 — [`04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md`](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md)** *(Référentiel UI/UX)* : Ergonomie cognitive, groupement fractal, workflows no-code, 5 états et 10 tests d'acceptation.
+5. **Chapitre 5 — [`05_ARCHITECTURE.md`](./05_ARCHITECTURE.md)** *(Vivant selon stack)* : Architecture technique, orchestration multi-agents, sandbox DB/Redis & garde-fous.
+6. **Chapitre 6 — [`06_GUIDE_FACTORY_ET_SCRIPTS.md`](./06_GUIDE_FACTORY_ET_SCRIPTS.md)** *(Opérationnel)* : Guide multi-OS, `.env`, commandes de contrôle et inventaire des scripts.
+7. **Chapitre 7 — [`07_IMPROVEMENT_AUDIT.md`](./07_IMPROVEMENT_AUDIT.md)** *(Vivant auto-généré)* : Audit interne/concurrentiel et backlog priorisé par score $S$.
+8. **Chapitre 8 — [`08_NEXT_SPRINT.md`](./08_NEXT_SPRINT.md)** *(Vivant auto-généré)* : Cahier des charges exécutable du prochain cycle GPU.
+9. **Chapitre 9 — [`09_CYCLE_REPORT.md`](./09_CYCLE_REPORT.md)** *(Vivant auto-généré)* : Rapport des cycles GPU et tests d'intégration hôte.
+10. **Chapitre 10 — [`10_VISUAL_DEFECTS_REPORT.md`](./10_VISUAL_DEFECTS_REPORT.md)** *(Vivant auto-généré)* : Défauts visuels, grille des 10 tests UX et résultats BrowserOS neo.
+
+---
+
+## 5. Checklist Universelle de Démarrage & de Contrôle
+
+```bash
+# 1. Diagnostiquer la réalité du poste, des clés, du projet cible et des écarts documentaires
+cd /chemin/vers/Dev
+python3 ai-hybrid-factory/scripts/env_loader.py --workdir ai-hybrid-factory --preflight
+
+# 2. Vérifier / installer l'environnement système & les dépendances (multi-OS)
 bash ./install.sh
-export PATH="$HOME/.local/bin:$PATH"
-vastai show instances --raw
-vastai show user --raw
 
-# 2. Vérifier la santé des tests des deux dépôts avant départ GPU
-cd /home/gamo/Bureau/Dev/ai-hybrid-factory
+# 3. Si ACTION HUMAINE REQUISE dans --preflight (ex. VAST_API_KEY ou clé SSH manquante) :
+#    -> S'ARRÊTER et demander à l'utilisateur les clés/crédits manquants avant toute action GPU.
+#    Si TARGET_PROJECT_DIR change ou démarre à neuf :
+#    -> Adapter 01_WHITE_PAPER.md / 05_ARCHITECTURE.md / .gitignore / .env, et si nouveau projet :
+#       node ai-hybrid-factory/scripts/reset_project.mjs --dry-run   # puis --yes
+
+# 4. Vérifier la stack locale et les tests (factory + projet cible)
+cd ai-hybrid-factory
 npm run typecheck && npm run test:unit && python3 -m unittest discover -s tests/unit -p 'test_*.py' -v
+# Et tester le projet cible (ex. ./start.sh -> curl /health -> ./stop.sh + suite de tests locale)
 
-cd /home/gamo/Bureau/Dev/realstackCMS
-bash scripts/ci-local.sh
-
-# 3. Actualiser l'audit et le plan de sprint pour realstackCMS (sans louer de GPU)
-cd /home/gamo/Bureau/Dev/ai-hybrid-factory
+# 5. Aligner l'audit et le plan de sprint sur le projet réel détecté (sans louer de GPU)
 bash scripts/antigravity_hook.sh --improve
 bash scripts/antigravity_hook.sh --plan
 
-# 4. UNIQUEMENT lorsque l'utilisateur ordonne de démarrer la production réelle (2h / 20 min) :
+# 6. UNIQUEMENT quand --preflight est vert ET que l'utilisateur ordonne de démarrer le GPU :
 bash scripts/vast_supervisor.sh --autonomous
 ```
-
-### Scénario B — Redémarrer la structure de dev sur un NOUVEAU projet (ou nouvelle machine)
-
-1. **Vérifier les accès sur la machine :** contrôler la présence de `ai-hybrid-factory/.env` (copié depuis [`.env.example`](../.env.example)), de `VAST_API_KEY` (`~/.config/vastai/vast_api_key`), de la clé SSH (`vastai show ssh-keys --raw`) et de `AUTH_SECRET`. Si absents, lancer `./install.sh` puis renseigner `VAST_API_KEY` localement dans `.env` et via `vastai set api-key`.
-2. **Isoler le nouveau dossier cible :** placer le projet cible à côté dans `/home/gamo/Bureau/Dev/<nouveau_projet>` et ajouter `/<nouveau_projet>/` dans `/home/gamo/Bureau/Dev/.gitignore` (ne jamais mélanger le dépôt Git de la factory avec le dépôt Git du projet développé).
-3. **Configurer [`ai-hybrid-factory/.env`](../.env) :**
-   - `TARGET_PROJECT_DIR="../<nouveau_projet>"` (ou laisser vide pour développer directement le monorepo intégré dans `ai-hybrid-factory/`).
-   - Mettre à jour `PROJECT_SUBJECT`, `COMPETITOR_REPOS`, `LOCALHOST_ROUTES`, `AUTONOMOUS_MAX_HOURS`, `CYCLE_DURATION_MIN`, `MAX_CYCLES`, `MAX_BUDGET_USD`, `GPU_QUERY`, `VAST_STRICT_GPU`, `VAST_MAX_DPH`.
-4. **Réinitialiser l'état runtime si c'est un nouveau projet :**
-   ```bash
-   cd /home/gamo/Bureau/Dev/ai-hybrid-factory
-   node scripts/reset_project.mjs --dry-run   # Vérifier d'abord
-   node scripts/reset_project.mjs --yes       # Nettoyer compteurs/mémoire/rapports si nouveau projet
-   ```
-5. **Contrôler localement avant toute location GPU :**
-   - Exécuter `bash /home/gamo/Bureau/Dev/install.sh`.
-   - Vérifier `./start.sh` -> `/health` -> `./stop.sh` et les tests du projet cible (et vérifier sous rootless Podman les règles de la section 3 : ports >= 1024, `USER root` dans tout Dockerfile Postgres avec bind mount, backoff DB dans `index.ts`).
-   - Générer l'audit et le premier sprint (`antigravity_hook.sh --improve --plan`), puis attendre l'autorisation explicite avant `vast_supervisor.sh --autonomous`.

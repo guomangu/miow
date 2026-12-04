@@ -1,7 +1,7 @@
-# Chapitre 5 — Guide Opérationnel de la Factory & Référence des Scripts
+# Chapitre 6 — Guide Opérationnel de la Factory & Référence des Scripts
 
-> **Chapitre 5 sur 9** — Vue pratique complète de [`ai-hybrid-factory/`](../) : installation multi-OS, variables `.env`, commandes quotidiennes, cycle autonome GPU et inventaire détaillé de [`scripts/`](../scripts/).  
-> Références précédentes : [Chapitre 1 (`01_WHITE_PAPER.md`)](./01_WHITE_PAPER.md) · [Chapitre 4 (`04_ARCHITECTURE.md`)](./04_ARCHITECTURE.md).
+> **Chapitre 6 sur 10** — Vue pratique complète de [`ai-hybrid-factory/`](../) : installation multi-OS, variables `.env`, commandes quotidiennes, cycle autonome GPU et inventaire détaillé de [`scripts/`](../scripts/).  
+> Références précédentes : [Chapitre 1 (`01_WHITE_PAPER.md`)](./01_WHITE_PAPER.md) · [Chapitre 3 (`03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`)](./03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) · [Chapitre 4 (`04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md`)](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md) · [Chapitre 5 (`05_ARCHITECTURE.md`)](./05_ARCHITECTURE.md) · [Message Initial IA](./00_MESSAGE_INITIAL_IA.md).
 
 ---
 
@@ -35,12 +35,15 @@
 ## 3. Commandes Essentielles
 
 ```bash
+# 0. Contrôle universel pré-vol (clés, cible, avancement, écarts documentaires)
+cd /chemin/vers/Dev
+python3 ai-hybrid-factory/scripts/env_loader.py --workdir ai-hybrid-factory --preflight
+
 # 1. Installation et validation multi-OS (Windows PowerShell : .\install.ps1)
-cd /home/gamo/Bureau/Dev
 ./install.sh
 
 # 2. Démarrer / arrêter la stack locale de la factory (Windows : .\start.ps1 / .\stop.ps1)
-cd /home/gamo/Bureau/Dev/ai-hybrid-factory
+cd ai-hybrid-factory
 ./start.sh
 ./stop.sh
 
@@ -52,12 +55,16 @@ node scripts/generate_openapi.mjs --check
 
 # 4. Planification, QA BrowserOS & supervision Vast.ai
 bash scripts/antigravity_hook.sh --qa        # QA localhost + audit Copier et Faire Mieux
-bash scripts/antigravity_hook.sh --improve   # Actualise 06_IMPROVEMENT_AUDIT.md
-bash scripts/antigravity_hook.sh --plan      # Régénère 07_NEXT_SPRINT.md
+bash scripts/antigravity_hook.sh --improve   # Actualise 07_IMPROVEMENT_AUDIT.md
+bash scripts/antigravity_hook.sh --plan      # Régénère 08_NEXT_SPRINT.md
 bash scripts/vast_supervisor.sh              # Exécute 1 cycle GPU
 bash scripts/vast_supervisor.sh --autonomous # Exécute toute l'enveloppe AUTONOMOUS_MAX_HOURS
 node scripts/reset_project.mjs --dry-run     # Prévisualiser la réinitialisation pour un nouveau projet
 ```
+
+## 3 bis. Que Faire si `--preflight` Signale un Écart ou des Clés Manquantes ?
+- **Clé `VAST_API_KEY`, clé SSH ou crédit manquant :** ne pas louer de GPU ; informer clairement l'utilisateur des éléments absents et l'inviter à les configurer localement (dans `.env` + `vastai set api-key` / `vastai create ssh-key`).
+- **Nouveau projet ou changement de `TARGET_PROJECT_DIR` :** vérifier `.gitignore` racine, réinitialiser l'état runtime via `node scripts/reset_project.mjs --yes` si nécessaire, adapter [`01_WHITE_PAPER.md`](./01_WHITE_PAPER.md) & [`05_ARCHITECTURE.md`](./05_ARCHITECTURE.md) au vrai stade du projet, puis exécuter `--improve` et `--plan`.
 
 ---
 

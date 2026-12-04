@@ -25,14 +25,16 @@ GEMINI_DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
 SYSTEM_PROMPT = (
     "Tu es l'architecte principal Antigravity utilisant le modele Gemini Neon en raisonnement High. "
-    "Ton role est de concevoir dans NEXT_SPRINT.md un cahier des charges MASSIF, multi-couches et directement executable, "
+    "Ton role est de concevoir dans 08_NEXT_SPRINT.md un cahier des charges MASSIF, multi-couches et directement executable, "
     "calibre pour occuper pleinement les workers paralleles de la carte GPU dediee pendant toute la duree du cycle "
-    "(frontend/, backend/, harvester/, infra/, tests/unit/ ou dossiers iCMSVPS). "
-    "COEUR STRATEGIQUE : applique strictement `culture_et_protocole_copier_et_faire_mieux.md` : "
-    "analyse les concurrents de la MEME NICHE sur chaque facette — concepts et modele metier, categories de fonctionnalites, "
-    "UI/Design System, UX/micro-interactions, workflows utilisateurs bout-en-bout, connexions aux services tiers, architecture, "
-    "robustesse, performance et qualite — en restant 100 % coherent avec WHITE_PAPER.md / PROJECT_SUBJECT "
-    "(sans bloat, A >= 5, S = I*A/E, licences compatibles) et en faisant evoluer le produit de facon iterative (style Akira). "
+    "(frontend/, backend/, harvester/, infra/, tests/unit/ ou dossiers externes). "
+    "COEUR STRATEGIQUE ('Copier et Faire Mieux' + Doctrine Anti-Akira + UX TDAH-Friendly) : "
+    "applique strictement `03_CULTURE_COPIER_ET_FAIRE_MIEUX.md` et `04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md` : "
+    "1) dissèque les concurrents de la MEME NICHE sur chaque facette sans bloat (A >= 5, S = I*A/E, licences compatibles) ; "
+    "2) RECONCILIE et UNIFIE toute fonctionnalite concurrente meme opposee (simple vs expert, visuel no-code vs code, brouillon vs temps reel) "
+    "pour eviter l'effet 'boule biologique Akira' : point d'entree unique + boutons segmentes + divulgation progressive en 3 strates "
+    "(Essentiel / Personnalisation / Expert), groupement fractal <= 3-5 controles par carte, navigation chronologique <= 5 entrees "
+    "(icone+texte), labels permanents, boutons Verbe+Objet sans jargon, 5 etats UI (vide, chargement, partiel, ideal, erreur), cibles >= 44x44px, WCAG AA. "
     "Decoupe le plan par domaine (Contract Lead, Backend, Harvester/Integrations, Frontend UI/UX/Workflows, Tests/QA) avec au moins 5 chantiers riches. "
     "Reponds UNIQUEMENT en JSON valide : "
     '{"next_sprint_md": "...", "architecture_note": "...", "done": false, "done_reason": "..."}.'
@@ -266,7 +268,20 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str], factory_dir: Pa
     integration_failed = "Resultat global : ECHEC" in cycle_report
     top_actions: list[str] = []
     if audit_path.exists():
-        for line in audit_path.read_text(encoding="utf-8").splitlines():
+        audit_lines = audit_path.read_text(encoding="utf-8").splitlines()
+        in_sync_block = False
+        sync_lines: list[str] = []
+        for raw_ln in audit_lines:
+            if "AUTO-IMPROVEMENT-SYNC-START" in raw_ln:
+                in_sync_block = True
+                continue
+            if "AUTO-IMPROVEMENT-SYNC-END" in raw_ln:
+                in_sync_block = False
+                continue
+            if in_sync_block:
+                sync_lines.append(raw_ln)
+        scan_lines = sync_lines if sync_lines else audit_lines
+        for line in scan_lines:
             if line.startswith("**Priorite #1"):
                 top_actions.append(line)
             elif line.startswith("| ") and "**" in line and not line.startswith("| Priorite"):
@@ -305,10 +320,11 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str], factory_dir: Pa
     objectives.extend(
         [
             f"[Concepts & Categories Fonctionnelles] Enrichir le modele metier, les entites Drizzle/OpenAPI et les familles fonctionnelles manquantes par rapport aux leaders de la niche ({subject}).",
+            "[Faire Mieux — Harmonisation Anti-Akira] Reconcilier toute fonctionnalite inspiree ou en apparence opposee (ex. mode debutant vs mode expert, constructeur visuel vs code, brouillon auto-sauvegarde vs publication) dans un modele unique : point d'entree unique + boutons segmentes + divulgation progressive en 3 strates sans jamais dupliquer d'ecrans ni creer de surcharge visuelle.",
+            "[UI & Design System TDAH-Friendly (Chapitre 4)] Appliquer le groupement fractal en 3 niveaux (Super-groupes > Cartes > 3-5 controles max), espacements proportionnels, contrastes apaises WCAG AA >= 4.5:1 (sans noir pur sur blanc pur), typo >= 16px alignee a gauche, `prefers-reduced-motion` et composants atomiques <= 100 lignes en desktop (1440x900) / mobile (390x844).",
+            "[UX, Workflows Zero-Code & 5 Etats (Chapitre 4)] Structurer la navigation chronologiquement (<= 5 entrees, icone + texte, Construire | Exploiter), privilegier la selection a la saisie (labels permanents, boutons Verbe+Objet sans jargon en Strate 1), integrer les 5 etats (vide guide, chargement skeleton, partiel, ideal, erreur recuperable), auto-sauvegarde/Annuler, cibles >= 44x44px et semantique `data-agent-*` + `CustomEvent` verifiee par BrowserOS.",
             f"[Connexions Services Tiers & Harvester] Ajouter ou durcir des adaptateurs tiers asynchrones (202 Accepted, retries, rate-limit, fixtures anonymisees, 0 secret GPU, EPSG:4326 & invalidation GeoHash-6) inspires de : {competitors}.",
-            "[UI & Design System] Elever la hierarchie visuelle, les tokens, les etats vides/chargement/erreur et le responsive desktop (1440x900) / mobile (390x844) en composants <= 100 lignes.",
-            "[UX & Workflows Utilisateurs E2E] Fluidifier les parcours bout-en-bout (onboarding, recherche/action, reprise hors-ligne DLQ, accessibilite a11y, sémantique `data-agent-*` & `CustomEvent` verifiee par BrowserOS).",
-            f"[Expansion Iterative Akira] Enchainer toutes les facettes a plus fort score S=(I*A)/E (sources : {competitors}) sans bloat tant qu'il reste du budget temps dans ce cycle ({cycle_min}m / enveloppe {total_hours}h sur `{dedicated_gpu}`).",
+            f"[Expansion Iterative Akira Controlee] Enchainer toutes les facettes a plus fort score S=(I*A)/E (sources : {competitors}) en consolidant/factorisant d'abord l'existant tant qu'il reste du budget temps dans ce cycle ({cycle_min}m / enveloppe {total_hours}h sur `{dedicated_gpu}`).",
         ]
     )
 
@@ -322,7 +338,7 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str], factory_dir: Pa
         f"- **GPU dediee & executeur :** `{dedicated_gpu}` -> `{gpu_model}`",
         f"- **Budget temps :** cycle `{cycle_min} min` | developpement complet `{total_hours} h`",
         f"- **Sujet & coherence :** {subject}",
-        f"- **Protocole :** `culture_et_protocole_copier_et_faire_mieux.md` (expansion iterative Akira)",
+        "- **Protocole :** `03_CULTURE_COPIER_ET_FAIRE_MIEUX.md` + `04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md` (expansion iterative Anti-Akira)",
         f"- **Genere le :** {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}",
         "",
         "## Objectifs massifs multi-domaines pour le cycle GPU",
@@ -335,8 +351,9 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str], factory_dir: Pa
             "",
             "## Criteres de validation & coherence",
             "- Verification TypeScript (`tsc --noEmit`), parite `generate_openapi.mjs --check`, build Expo Web et tests unitaires `tests/unit/` OK.",
-            "- Chaque module applicatif reste `<= 100` lignes (SRP), aligne sur `WHITE_PAPER.md` (`A >= 5`), sans dependance superflue ni regression.",
-            "- La stack conteneurisee (`./start.sh`) et la QA BrowserOS (`docs/VISUAL_DEFECTS_REPORT.md`) sont conformes.",
+            "- Chaque module applicatif reste `<= 100` lignes (SRP), aligne sur `01_WHITE_PAPER.md` (`A >= 5`) sans bloat.",
+            "- Conformite aux 10 tests UX TDAH-Friendly (`04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md` §8.2), zero mur de champs ni boutons opposes concurrents.",
+            "- La stack conteneurisee (`./start.sh`) et la QA BrowserOS (`10_VISUAL_DEFECTS_REPORT.md`) sont conformes.",
         ]
     )
 
@@ -397,12 +414,14 @@ def main(argv: list[str] | None = None) -> int:
         if extra_docs:
             proj_overview = extra_docs
 
+    ux_doc = resolve_doc_file(factory_dir / "docs", "GUIDE_UX_UI_TDAH_ZERO_FRICTION.md")
     init_doc = factory_dir / "docs" / "00_MESSAGE_INITIAL_IA.md"
     context_blob = "\n\n".join(
         [
             "=== ENV_TIMING_AND_SUBJECT ===\n" + runtime_cfg,
             "=== MESSAGE_INITIAL_IA ===\n" + _read_bounded(init_doc, 2500),
             "=== CULTURE_COPIER_ET_FAIRE_MIEUX ===\n" + culture_text,
+            "=== GUIDE_UX_UI_TDAH_ZERO_FRICTION ===\n" + _read_bounded(ux_doc, 4000),
             "=== WHITE_PAPER ===\n" + proj_overview,
             "=== OPENAPI_CONTRACT ===\n" + _read_bounded(workdir / "docs" / "openapi.json", 3000),
             "=== GPU_MEMORY ===\n" + _read_bounded(factory_dir / "logs" / "gpu_memory.json", 2500),

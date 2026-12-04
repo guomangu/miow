@@ -98,20 +98,22 @@ def plan_micro_sprint(
             "=== NEXT_SPRINT ===\n" + _read_bounded(_resolve_factory_doc(workdir, "NEXT_SPRINT.md"), 3500),
             "=== QA_FEEDBACK ===\n" + _read_bounded(workdir / "logs" / "qa_feedback.md", 2000),
             "=== CYCLE_REPORT ===\n" + _read_bounded(_resolve_factory_doc(workdir, "CYCLE_REPORT.md"), 2000),
-            "=== VISUAL_DEFECTS ===\n" + _read_bounded(_resolve_factory_doc(workdir, "VISUAL_DEFECTS.md" if False else "VISUAL_DEFECTS_REPORT.md"), 2000),
-            "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(_resolve_factory_doc(workdir, "IMPROVEMENT_AUDIT.md"), 2500),
-            "=== GPU_MEMORY ===\n" + json.dumps(memory, ensure_ascii=False)[:2500],
-        ]
+        "=== VISUAL_DEFECTS ===\n" + _read_bounded(_resolve_factory_doc(workdir, "VISUAL_DEFECTS_REPORT.md"), 2000),
+        "=== UX_TDAH_ZERO_FRICTION ===\n" + _read_bounded(_resolve_factory_doc(workdir, "GUIDE_UX_UI_TDAH_ZERO_FRICTION.md"), 2000),
+        "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(_resolve_factory_doc(workdir, "IMPROVEMENT_AUDIT.md"), 2500),
+        "=== GPU_MEMORY ===\n" + json.dumps(memory, ensure_ascii=False)[:2500],
+    ]
     )
 
     system_prompt = (
         "Tu es le GPU Sprint Planner autonome (Phase 1 Deduction). "
         "Decoupe le prochain micro-sprint en taches MASSIVES, disjointes et parallelisables pour nos workers, "
-        "en appliquant le protocole `Copier et Faire Mieux` sur toutes les facettes des concurrents de la meme niche "
-        "(concepts metier, categories fonctionnelles, UI, UX, workflows utilisateurs, connexions services tiers, "
-        "architecture, robustesse, performance, tests ; alignement A >= 5, S = I*A/E, zero bloat). "
+        "en appliquant le protocole `Copier et Faire Mieux` + la doctrine Anti-Akira (`03_CULTURE_COPIER_ET_FAIRE_MIEUX.md` §4 & `04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md`) : "
+        "unifie les fonctionnalites concurrentes meme opposees (point d'entree unique + boutons segmentes + divulgation 3 strates, "
+        "groupement fractal <= 3-5 controles/carte, navigation chronologique <= 5 entrees icone+libelle, Verbe+Objet sans jargon, "
+        "5 etats UI, cibles >= 44x44px, A >= 5, zero bloat). "
         "Tant que du temps cycle GPU reste disponible ou qu'il reste des priorites ouvertes dans NEXT_SPRINT / IMPROVEMENT_AUDIT, "
-        "continue l'evolution iterative organique (style Akira) avec `done: false`. "
+        "continue l'evolution iterative organique controlee avec `done: false`. "
         "Si le contrat de donnees ou API change, renseigne `contract_goal` (execute en premier sur backend/src/db/schema.ts et openapi.ts). "
         "Reponds UNIQUEMENT en JSON valide : "
         '{"diagnosis": "...", "done": false, "sprint_title": "...", "contract_goal": "", '
@@ -167,9 +169,15 @@ def plan_micro_sprint(
 
 
 def _static_qa_checks(workdir: Path, changed_files: list[str], max_file_lines: int) -> list[dict[str, str]]:
-    """Verifications statiques deterministes independantes du LLM."""
+    """Verifications statiques deterministes independantes du LLM (securite, OpenAPI & UX TDAH-Friendly)."""
     defects: list[dict[str, str]] = []
     secret_re = re.compile(r"EXPO_PUBLIC_[A-Z0-9_]*(?:SECRET|TOKEN|KEY|PASSWORD)", re.IGNORECASE)
+    vague_cta_re = re.compile(
+        r"(?:>(?:\s*)(?:OK|Valider|Soumettre|Submit|Continuer)(?:\s*)<|(?:aria-label|title)=['\"](?:OK|Valider|Soumettre|Submit|Continuer)['\"])",
+        re.IGNORECASE,
+    )
+    field_tag_re = re.compile(r"<(?:TextInput|input|select|textarea)\b")
+    group_hint_re = re.compile(r"(?:fieldset|section|role=['\"](?:group|region)['\"]|data-group|<Card|AtomicActionCard)", re.IGNORECASE)
 
     for rel in changed_files:
         if rel.startswith("deleted:"):
@@ -189,6 +197,34 @@ def _static_qa_checks(workdir: Path, changed_files: list[str], max_file_lines: i
                     "detail": f"Fichier trop long ({len(lines)} lignes > {max_file_lines}) : decouper en helpers SRP.",
                 }
             )
+        if rel.startswith("frontend/") and p.suffix in {".tsx", ".jsx", ".html"}:
+            if vague_cta_re.search(text):
+                defects.append(
+                    {
+                        "worker": "frontend",
+                        "severity": "medium",
+                        "file": rel,
+                        "detail": "Libelle CTA generique (OK/Valider/Soumettre/Continuer) : utiliser Verbe + Objet (Chapitre 4 §4.2).",
+                    }
+                )
+            if len(field_tag_re.findall(text)) > 8 and not group_hint_re.search(text):
+                defects.append(
+                    {
+                        "worker": "frontend",
+                        "severity": "medium",
+                        "file": rel,
+                        "detail": "Mur de champs (>8 entrees) sans groupement fractal en cartes/sections ou Strate 2/3 (Chapitre 4 §2).",
+                    }
+                )
+            if re.search(r"textAlign\s*:\s*['\"]justify['\"]|text-align\s*:\s*justify", text, re.IGNORECASE):
+                defects.append(
+                    {
+                        "worker": "frontend",
+                        "severity": "low",
+                        "file": rel,
+                        "detail": "Texte justifie detecte : aligner a gauche pour la lisibilite TDAH/COGA (Chapitre 4 §6.3).",
+                    }
+                )
         if rel.startswith("frontend/") and secret_re.search(text):
             defects.append(
                 {
@@ -240,11 +276,13 @@ def audit_diff_with_qa(
 
     system_prompt = (
         "Tu es Senior QA & Security Auditor impitoyable. "
-        "Audite le git diff et les logs runtime selon ARCHITECTURE.md : "
+        "Audite le git diff et les logs runtime selon 05_ARCHITECTURE.md et 04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md : "
         "1) zero appel HTTP externe synchrone dans backend/; "
         "2) idempotence ON CONFLICT + EPSG:4326 dans harvester/; "
         "3) zero secret EXPO_PUBLIC_* + agentProps/emitAgentEvent dans frontend/; "
-        "4) gestion d'erreurs propre et tests unitaires suffisants. "
+        "4) gestion d'erreurs propre et tests unitaires suffisants; "
+        "5) coherence Anti-Akira & UX TDAH-Friendly (unifier fonctionnalites meme opposees via boutons segmentes et divulgation 3 strates, "
+        "groupement fractal <= 3-5 controles/carte, nav <= 5 entrees icone+texte, labels permanents, boutons Verbe+Objet, 5 etats UI). "
         "Reponds UNIQUEMENT en JSON valide : "
         '{"approved": true, "summary": "...", "defects": [{"worker": "backend", "severity": "high", "file": "...", "detail": "..."}]}.'
     )

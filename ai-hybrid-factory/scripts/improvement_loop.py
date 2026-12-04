@@ -221,8 +221,25 @@ def audit_internal_codebase(workdir: Path, max_file_lines: int = 100) -> list[Ca
             rel = code_file.relative_to(workdir)
             rel_no_ext = rel.with_suffix("").as_posix()
             stem = code_file.stem
-            lines = code_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+            raw_code = code_file.read_text(encoding="utf-8", errors="ignore")
+            lines = raw_code.splitlines()
             is_tested = stem in tested_modules or any(rel_no_ext.endswith(tr) for tr in tested_rels)
+            if root_name == "frontend" and code_file.suffix in {".tsx", ".jsx"}:
+                fields_n = len(re.findall(r"<(?:TextInput|input|select|textarea)\b", raw_code))
+                grouped_n = len(re.findall(r"(?:fieldset|section|role=['\"](?:group|region)['\"]|<Card|AtomicActionCard)", raw_code, re.IGNORECASE))
+                if fields_n > 8 and grouped_n == 0:
+                    items.append(
+                        CandidateImprovement(
+                            title=f"[Audit UX TDAH-Friendly] Grouper les champs de {rel} (mur de {fields_n} entrees)",
+                            source="Audit Interne UX (Chapitre 4 §2)",
+                            how_better="Appliquer le groupement fractal en 3 niveaux (<=3-5 controles/carte) et la divulgation 3 strates",
+                            impact=8,
+                            dna_alignment=9,
+                            effort=2,
+                            source_license="INTERNAL",
+                            category="ux-tdah-harmonization",
+                        )
+                    )
             if not is_tested:
                 items.append(
                     CandidateImprovement(
@@ -293,7 +310,7 @@ def _detect_local_license(repo_dir: Path) -> str:
 def _extract_topic_keywords(workdir: Path, env: dict[str, str]) -> set[str]:
     """Extrait les mots-cles metier depuis PROJECT_SUBJECT et docs/WHITE_PAPER.md."""
     raw = env.get("PROJECT_SUBJECT", "")
-    for rel in ("docs/01_WHITE_PAPER.md", "docs/WHITE_PAPER.md", "docs/00_sommaire.md", "README.md"):
+    for rel in ("docs/01_WHITE_PAPER.md", "docs/WHITE_PAPER.md", "docs/04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md", "docs/00_sommaire.md", "docs/14_ux_tdah_zero_friction.md", "README.md"):
         doc = workdir / rel
         if doc.exists():
             raw += "\n" + doc.read_text(encoding="utf-8", errors="ignore")[:2500]
@@ -347,7 +364,7 @@ def _analyze_local_competitor_axes(
                 2,
             )
         )
-    if _has_any(("docs/04_ARCHITECTURE.md", "docs/ARCHITECTURE.md", "CONTRIBUTING.md", "Makefile")):
+    if _has_any(("docs/05_ARCHITECTURE.md", "docs/04_ARCHITECTURE.md", "docs/ARCHITECTURE.md", "CONTRIBUTING.md", "Makefile")):
         findings.append(
             (
                 "dx",
@@ -582,12 +599,12 @@ def sync_audit_markdown(
 
     audit_path.parent.mkdir(parents=True, exist_ok=True)
     template = (
-        "# Cycle d'Amelioration Constante : Protocole « Copier et Faire Mieux »\n\n"
-        "Reference : `../../culture_et_protocole_copier_et_faire_mieux.md`\n\n"
+        "# Chapitre 7 — Cycle d'Amélioration Constante : Protocole « Copier et Faire Mieux »\n\n"
+        "Référence : [`03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](./03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) & [`04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md`](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md)\n\n"
         "### 1. Diagnostic de Notre Projet Actuel\n"
-        "* **Identite & Forces a preserver :** Monorepo Expo / Hono / Harvester (et compatibilite iCMSVPS), securite Zero-Secret on GPU, execution rootless Podman sur Fedora 44.\n"
+        "* **Identite & Forces a preserver :** Monorepo cible / projet configure (`TARGET_PROJECT_DIR`), securite Zero-Secret on GPU, execution Podman/Docker, ergonomie TDAH-Friendly & coherence Anti-Akira.\n"
         "* **Defauts & Manques critiques identifies :**\n"
-        "  * Consulter `docs/CYCLE_REPORT.md` (integration reelle) et `docs/VISUAL_DEFECTS_REPORT.md` (defauts visuels BrowserOS sur localhost).\n\n"
+        "  * Consulter [`09_CYCLE_REPORT.md`](./09_CYCLE_REPORT.md) (integration reelle) et [`10_VISUAL_DEFECTS_REPORT.md`](./10_VISUAL_DEFECTS_REPORT.md) (defauts visuels & 10 tests UX TDAH-Friendly sur localhost).\n\n"
         "### 2. Synthese des Meilleures Qualites Concurrentes de la Niche (Harvesting Multi-Facettes)\n"
         "* *(Completer lors de chaque analyse de concurrents de la meme niche sur les 10 facettes : Concepts & Modele Mental, Categories de Fonctionnalites, UI & Design System, UX & Micro-Interactions, Workflows Utilisateurs E2E, Connexions Services Tiers, Architecture & Modularite, Robustesse & Securite, Performance, Qualite/DX/Tests — en verifiant la licence open source.)*\n\n"
         f"{block}\n"

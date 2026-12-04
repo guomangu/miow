@@ -698,22 +698,29 @@ echo "FAIL_FAST_OK"
             # Sans chapitres numerotes -> repli legacy
             self.assertEqual(env_loader.resolve_doc_file(docs, "NEXT_SPRINT.md", for_write=True).name, "NEXT_SPRINT.md")
 
-            # Avec chapitres numerotes 00..09 -> resolution sur les chapitres
+            # Avec chapitres numerotes 00..10 -> resolution sur les chapitres
             (docs / "00_MESSAGE_INITIAL_IA.md").write_text("# Init IA\n", encoding="utf-8")
             (docs / "01_WHITE_PAPER.md").write_text("# Ch1\n", encoding="utf-8")
             (docs / "03_CULTURE_COPIER_ET_FAIRE_MIEUX.md").write_text("# Ch3\nS=(I*A)/E\n", encoding="utf-8")
-            (docs / "04_ARCHITECTURE.md").write_text("# Ch4\n", encoding="utf-8")
+            (docs / "04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md").write_text("# Ch4\nTDAH-Friendly\n", encoding="utf-8")
+            (docs / "05_ARCHITECTURE.md").write_text("# Ch5\n", encoding="utf-8")
 
             self.assertEqual(env_loader.resolve_doc_file(docs, "WHITE_PAPER.md").name, "01_WHITE_PAPER.md")
-            self.assertEqual(env_loader.resolve_doc_file(docs, "NEXT_SPRINT.md", for_write=True).name, "07_NEXT_SPRINT.md")
+            self.assertEqual(env_loader.resolve_doc_file(docs, "GUIDE_UX_UI_TDAH_ZERO_FRICTION.md").name, "04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md")
+            self.assertEqual(env_loader.resolve_doc_file(docs, "NEXT_SPRINT.md", for_write=True).name, "08_NEXT_SPRINT.md")
 
             self.assertEqual(neo_doc_planner.main(["--workdir", str(root)]), 0)
-            self.assertTrue((docs / "07_NEXT_SPRINT.md").exists())
+            self.assertTrue((docs / "08_NEXT_SPRINT.md").exists())
             self.assertFalse((docs / "NEXT_SPRINT.md").exists())
-            self.assertIn("CULTURE_COPIER_ET_FAIRE_MIEUX", (root / "logs" / "neo_planner_context.txt").read_text(encoding="utf-8"))
+            sprint_out = (docs / "08_NEXT_SPRINT.md").read_text(encoding="utf-8")
+            self.assertIn("Anti-Akira", sprint_out)
+            self.assertIn("TDAH-Friendly", sprint_out)
+            planner_ctx = (root / "logs" / "neo_planner_context.txt").read_text(encoding="utf-8")
+            self.assertIn("CULTURE_COPIER_ET_FAIRE_MIEUX", planner_ctx)
+            self.assertIn("GUIDE_UX_UI_TDAH_ZERO_FRICTION", planner_ctx)
 
             self.assertEqual(improvement_loop.main(["--workdir", str(root), "--sync", "--update-sprint"]), 0)
-            self.assertTrue((docs / "06_IMPROVEMENT_AUDIT.md").exists())
+            self.assertTrue((docs / "07_IMPROVEMENT_AUDIT.md").exists())
             self.assertFalse((docs / "IMPROVEMENT_AUDIT.md").exists())
 
             common_sh = SCRIPTS_DIR / "common.sh"
@@ -723,7 +730,59 @@ echo "FAIL_FAST_OK"
                 text=True,
                 check=True,
             )
-            self.assertEqual(bash_res.stdout.strip(), "08_CYCLE_REPORT.md")
+            self.assertEqual(bash_res.stdout.strip(), "09_CYCLE_REPORT.md")
+
+    def test_preflight_detects_missing_keys_stage_and_doc_mismatches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            factory = root / "ai-hybrid-factory"
+            fake_home = root / "home"
+            new_proj = root / "brand_new_app"
+            (factory / "config").mkdir(parents=True)
+            (factory / "docs").mkdir(parents=True)
+            (fake_home / ".ssh").mkdir(parents=True)
+            new_proj.mkdir()
+            (new_proj / ".git").mkdir()
+            (root / ".git").mkdir()
+            (root / ".gitignore").write_text("", encoding="utf-8")
+            (factory / "config" / "factory.conf").write_text('TARGET_PROJECT_DIR="../brand_new_app"\n', encoding="utf-8")
+            # Intentionally no .env, no keys, no SSH key, stale sprint doc mentioning OldProject
+            (factory / "docs" / "08_NEXT_SPRINT.md").write_text("# OldProject Sprint\n", encoding="utf-8")
+
+            report = env_loader.inspect_environment_preflight(factory, home_dir=fake_home)
+            self.assertFalse(report["env_file_exists"])
+            self.assertFalse(report["keys"]["vast_api_key"])
+            self.assertFalse(report["keys"]["ssh_public_key"])
+            self.assertEqual(report["target"]["stage"], "empty")
+            self.assertFalse(report["target"]["ignored_by_dev_gitignore"])
+            human_blob = " ".join(report["action_required_from_human"])
+            docs_blob = " ".join(report["docs_to_adapt"])
+            self.assertIn("VAST_API_KEY", human_blob)
+            self.assertIn("SSH", human_blob)
+            self.assertIn("brand_new_app", docs_blob)
+            self.assertIn("empty", docs_blob)
+            self.assertIn("08_NEXT_SPRINT.md", docs_blob)
+
+            # Now configure keys, .env, .gitignore, SSH key and check clean CLI --preflight
+            (factory / ".env").write_text(
+                'TARGET_PROJECT_DIR="../brand_new_app"\nVAST_API_KEY="real_vast_key_123456"\nAUTH_SECRET="0123456789abcdef"\nPROJECT_SUBJECT="brand_new_app CLI"\n',
+                encoding="utf-8",
+            )
+            (root / ".gitignore").write_text("/brand_new_app/\n", encoding="utf-8")
+            (fake_home / ".config" / "vastai").mkdir(parents=True)
+            (fake_home / ".config" / "vastai" / "vast_api_key").write_text("real_vast_key_123456", encoding="utf-8")
+            (fake_home / ".ssh" / "id_ed25519.pub").write_text("ssh-ed25519 AAAA test@host\n", encoding="utf-8")
+            (new_proj / "main.py").write_text("print('ok')\n", encoding="utf-8")
+            (new_proj / "test_main.py").write_text("assert True\n", encoding="utf-8")
+            (factory / "docs" / "08_NEXT_SPRINT.md").write_text("# Sprint brand_new_app\n", encoding="utf-8")
+
+            report2 = env_loader.inspect_environment_preflight(factory, home_dir=fake_home)
+            self.assertTrue(report2["env_file_exists"])
+            self.assertTrue(report2["keys"]["vast_api_key"])
+            self.assertTrue(report2["keys"]["ssh_public_key"])
+            self.assertEqual(report2["target"]["stage"], "mature")
+            self.assertEqual(report2["action_required_from_human"], [])
+            self.assertEqual(report2["docs_to_adapt"], [])
 
 
 if __name__ == "__main__":

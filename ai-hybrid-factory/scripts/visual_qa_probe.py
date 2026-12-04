@@ -27,6 +27,7 @@ from env_loader import load_factory_env, resolve_doc_file  # noqa: E402
 from gpu_context import urlopen_no_proxy  # noqa: E402
 
 TEMPLATE_LEAK_RE = re.compile(r"\{\{[^}]+\}\}")
+VAGUE_CTA_LABELS = {"ok", "valider", "soumettre", "submit", "continuer"}
 AUTO_START_MARKER = "<!-- AUTO-LOCALHOST-QA-START -->"
 AUTO_END_MARKER = "<!-- AUTO-LOCALHOST-QA-END -->"
 
@@ -71,18 +72,47 @@ class HtmlDefectParser(HTMLParser):
         self.agent_actions: int = 0
         self.has_csr_root: bool = False
         self.has_script_src: bool = False
+        # Metriques d'ergonomie cognitive UX TDAH-Friendly (Chapitre 4)
+        self.nav_depth = 0
+        self.nav_current_items = 0
+        self.nav_max_items = 0
+        self.nav_item_tag: str | None = None
+        self.nav_item_text_parts: list[str] = []
+        self.nav_empty_labels = 0
+        self.cta_tag: str | None = None
+        self.cta_text_parts: list[str] = []
+        self.vague_cta_labels: list[str] = []
+        self.in_label_depth = 0
+        self.label_for_ids: set[str] = set()
+        self.placeholder_inputs: list[tuple[str, bool]] = []
+        self.form_controls_count = 0
+        self.group_containers_count = 0
+        self.sensory_motion_issues = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         if attr_map.get("data-agent-action", "").strip():
             self.agent_actions += 1
         tag_l = tag.lower()
+        role_l = attr_map.get("role", "").lower()
+        cls_l = attr_map.get("class", "").lower()
+        if tag_l in {"fieldset", "section", "article"} or role_l in {"group", "region"} or "data-group" in attr_map or "card" in cls_l:
+            self.group_containers_count += 1
         if tag_l == "div" and attr_map.get("id", "").strip() in {"root", "app", "__next"}:
             self.has_csr_root = True
         if tag_l == "title":
             self.in_title = True
         elif tag_l in {"script", "style", "noscript"}:
             self.skip_text_depth += 1
+        elif tag_l == "nav":
+            self.nav_depth += 1
+            if self.nav_depth == 1:
+                self.nav_current_items = 0
+        elif tag_l == "label":
+            self.in_label_depth += 1
+            for_id = attr_map.get("for", "").strip()
+            if for_id:
+                self.label_for_ids.add(for_id)
         elif tag_l == "meta" and attr_map.get("name", "").lower() == "viewport":
             if attr_map.get("content", "").strip():
                 self.has_viewport = True
@@ -102,6 +132,33 @@ class HtmlDefectParser(HTMLParser):
             href = attr_map.get("href", "").strip()
             if href and ("stylesheet" in rel or "icon" in rel):
                 self.local_assets.append(href)
+        elif tag_l in {"input", "select", "textarea"}:
+            itype = attr_map.get("type", "text").lower()
+            if itype not in {"hidden", "submit", "button", "reset"}:
+                self.form_controls_count += 1
+                placeholder = attr_map.get("placeholder", "").strip()
+                if placeholder:
+                    has_a11y = bool(
+                        attr_map.get("aria-label", "").strip()
+                        or attr_map.get("aria-labelledby", "").strip()
+                        or attr_map.get("title", "").strip()
+                        or self.in_label_depth > 0
+                    )
+                    self.placeholder_inputs.append((attr_map.get("id", "").strip(), has_a11y))
+        elif tag_l == "marquee" or ("autoplay" in attr_map and "muted" not in attr_map):
+            self.sensory_motion_issues += 1
+
+        if self.nav_depth > 0 and tag_l in {"a", "button"} and self.nav_item_tag is None:
+            self.nav_current_items += 1
+            self.nav_max_items = max(self.nav_max_items, self.nav_current_items)
+            self.nav_item_tag = tag_l
+            aria_txt = attr_map.get("aria-label", "").strip() or attr_map.get("title", "").strip()
+            self.nav_item_text_parts = [aria_txt] if aria_txt else []
+
+        if (tag_l == "button" or role_l == "button") and self.cta_tag is None:
+            self.cta_tag = tag_l
+            explicit = (attr_map.get("aria-label", "") or attr_map.get("title", "")).strip()
+            self.cta_text_parts = [explicit] if explicit else []
 
         if tag_l == "script":
             src = attr_map.get("src", "").strip()
@@ -115,6 +172,21 @@ class HtmlDefectParser(HTMLParser):
             self.in_title = False
         elif tag_l in {"script", "style", "noscript"} and self.skip_text_depth > 0:
             self.skip_text_depth -= 1
+        elif tag_l == "nav" and self.nav_depth > 0:
+            self.nav_depth -= 1
+        elif tag_l == "label" and self.in_label_depth > 0:
+            self.in_label_depth -= 1
+        if self.nav_item_tag == tag_l:
+            if not "".join(self.nav_item_text_parts).strip():
+                self.nav_empty_labels += 1
+            self.nav_item_tag = None
+            self.nav_item_text_parts = []
+        if self.cta_tag == tag_l:
+            label = " ".join(self.cta_text_parts).strip()
+            if label.lower() in VAGUE_CTA_LABELS:
+                self.vague_cta_labels.append(label)
+            self.cta_tag = None
+            self.cta_text_parts = []
 
     def handle_data(self, data: str) -> None:
         if self.in_title:
@@ -123,6 +195,10 @@ class HtmlDefectParser(HTMLParser):
             stripped = data.strip()
             if stripped:
                 self.text_parts.append(stripped)
+                if self.nav_item_tag is not None:
+                    self.nav_item_text_parts.append(stripped)
+                if self.cta_tag is not None:
+                    self.cta_text_parts.append(stripped)
 
     @property
     def title(self) -> str:
@@ -175,6 +251,35 @@ def _check_asset_status(asset_url: str) -> int | None:
         except Exception:
             return None
     return None
+
+
+def _append_ux_tdah_defects(parser: HtmlDefectParser, route: str, defects: list[Defect]) -> None:
+    """Controle automatique des invariants UX TDAH-Friendly (Chapitre 4)."""
+    if parser.nav_max_items > 5:
+        defects.append(
+            Defect(route, "ux-nav-overload", "medium", f"Navigation trop dense ({parser.nav_max_items} > 5 entrees, Loi de Hick)")
+        )
+    if parser.nav_empty_labels > 0:
+        defects.append(
+            Defect(route, "ux-nav-icon-only", "medium", f"{parser.nav_empty_labels} entree(s) de navigation sans libelle texte visible")
+        )
+    if parser.vague_cta_labels:
+        defects.append(
+            Defect(route, "ux-cta-vague", "medium", f"Libelles CTA generiques ({', '.join(parser.vague_cta_labels[:3])}) : appliquer Verbe + Objet")
+        )
+    unlabeled = [1 for inp_id, has_a11y in parser.placeholder_inputs if not has_a11y and (not inp_id or inp_id not in parser.label_for_ids)]
+    if unlabeled:
+        defects.append(
+            Defect(route, "ux-memory-label", "medium", f"{len(unlabeled)} champ(s) reposant uniquement sur placeholder sans <label> permanent")
+        )
+    if parser.form_controls_count > 8 and parser.group_containers_count == 0:
+        defects.append(
+            Defect(route, "ux-form-wall", "medium", f"Mur de {parser.form_controls_count} champs sans groupement fractal en cartes/sections")
+        )
+    if parser.sensory_motion_issues > 0:
+        defects.append(
+            Defect(route, "ux-sensory-motion", "low", "Animation/autoplay non muet detecte (confort TDAH/COGA)")
+        )
 
 
 def audit_route(base_url: str, route: str, max_assets: int = 20) -> RouteAudit:
@@ -306,6 +411,7 @@ def audit_route(base_url: str, route: str, max_assets: int = 20) -> RouteAudit:
                 f"Placeholders non rendus detectes : {sample}",
             )
         )
+    _append_ux_tdah_defects(parser, normalized_route, audit.defects)
 
     seen_assets: set[str] = set()
     for raw_ref in parser.local_assets:
@@ -394,8 +500,8 @@ def build_browseros_manifest(
             "1. Appeler browseros-neo:name_session avec session.name et category='testing-and-qa'.",
             "2. Executer scripts/browseros_visual_probe.js via browseros-neo:run en adaptant BASE_URL et ROUTES.",
             "3. Inspecter les captures (page.screenshot) en desktop (1440x900) et mobile (390x844), ainsi que les refs interactifs (page.snapshot / page.click / page.fill).",
-            "4. Documenter tout defaut visuel manque (alignement, contraste, debordement, etats vides/erreur) dans docs/VISUAL_DEFECTS_REPORT.md.",
-            "5. Scorer les corrections/ameliorations dans docs/IMPROVEMENT_AUDIT.md selon S = (I * A) / E puis alimenter docs/NEXT_SPRINT.md.",
+            "4. Verifier les 10 tests UX TDAH-Friendly & Anti-Akira (docs/04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md) et documenter les ecarts dans docs/10_VISUAL_DEFECTS_REPORT.md.",
+            "5. Scorer les corrections/ameliorations dans docs/07_IMPROVEMENT_AUDIT.md selon S = (I * A) / E puis alimenter docs/08_NEXT_SPRINT.md.",
         ],
         "probe_script": probe_script,
     }

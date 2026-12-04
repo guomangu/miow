@@ -1,6 +1,6 @@
 # Chapitre 3 — Protocole Stratégique : La Culture du « Copier et Faire Mieux »
 
-> **Chapitre 3 sur 9** · [← Chapitre 2](./02_CAHIER_DES_CHARGES_BOUCLE_IA.md) · [Chapitre 4 →](./04_ARCHITECTURE.md) · [Message Initial IA](./00_MESSAGE_INITIAL_IA.md)
+> **Chapitre 3 sur 10** · [← Chapitre 2](./02_CAHIER_DES_CHARGES_BOUCLE_IA.md) · [Chapitre 4 (UX/UI TDAH-Friendly) →](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md) · [Message Initial IA](./00_MESSAGE_INITIAL_IA.md)
 
 > **Directive Système pour Agent de Développement Autonome**  
 > **Objectif :** Transformer un dépôt personnel en référence de sa niche par l'analyse systématique de projets concurrents **similaires (même niche / même sujet)**, l'extraction multi-facettes de leurs meilleures idées (concepts, UI, UX, catégories de fonctionnalités, connexions aux services tiers, workflows utilisateurs, architecture, robustesse, performance et qualité) et leur transmutation itérative (« style Akira ») sans jamais altérer l'ADN du projet initial.
@@ -24,7 +24,7 @@ En ingénierie produit et logicielle d'élite, l'innovation ne consiste pas à t
 
 ## 2. WORKFLOW OPÉRATIONNEL EN 5 PHASES (MULTI-FACETTES)
 
-Lorsque l'utilisateur fournit une mise à jour de son dépôt (ou que la boucle autonome RTX 3090 / Antigravity Neon itère dans le temps alloué) et une liste de projets concurrents de la même niche ($C_1, C_2, \dots, C_n$), l'agent exécute rigoureusement les cinq phases suivantes :
+Lorsque l'utilisateur fournit une mise à jour de son dépôt (ou que la boucle autonome sur GPU dédiée `GPU_QUERY` / Antigravity itère dans le temps alloué) et une liste de projets concurrents de la même niche ($C_1, C_2, \dots, C_n$), l'agent vérifie d'abord que `PROJECT_SUBJECT` et [`01_WHITE_PAPER.md`](./01_WHITE_PAPER.md) reflètent bien le projet cible réel, puis exécute rigoureusement les cinq phases suivantes :
 
 ### Phase 1 : Audit Interne Multi-Facettes (Diagnostic du Projet Actuel)
 Avant d'examiner la concurrence, établis la base de référence complète de notre dépôt sur les axes produit et techniques :
@@ -81,7 +81,7 @@ Applique les améliorations de manière atomique, continue et vérifiable pendan
 
 ## 3. GARDE-FOUS ET INTERDICTIONS STRICTES
 
-En tant qu'agent autonome (hôte ou GPU RTX 3090+), tu dois impérativement respecter ces règles :
+En tant qu'agent autonome (hôte ou GPU dédié `GPU_QUERY`), tu dois impérativement respecter ces règles :
 * **Respect des Licences Open Source :** Vérifie toujours la licence du dépôt concurrent (`MIT`, `Apache-2.0`, `BSD`, `GPL`, etc.). Ne copie jamais de code sous licence restrictive (`GPL`/`AGPL`) dans un projet sous licence permissive (`MIT`), ni d'assets visuels/marques protégés ; inspire-toi uniquement des concepts, ergonomies et architectures en réécrivant l'implémentation de zéro.
 * **Cohérence de Niche & Anti-Surcharge (*No Bloat*) :** Ne transforme jamais un produit ciblé en usine à gaz. Si une fonctionnalité ou intégration tierce d'un concurrent ne sert qu'à 5 % des utilisateurs au prix de 50 % de complexité UI/technique supplémentaire, écarte-la ($A < 5$).
 * **Sécurité des Services Tiers & Secrets :** Aucune clé API tierce ni identifiant réel ne quitte le `.env` local (mocks/fixtures anonymisées uniquement sur le GPU).
@@ -89,7 +89,35 @@ En tant qu'agent autonome (hôte ou GPU RTX 3090+), tu dois impérativement resp
 
 ---
 
-## 4. MODÈLE DE RAPPORT D'AUDIT (FORMAT DE SORTIE OBLIGATOIRE)
+## 4. LA DOCTRINE « FAIRE MIEUX » ANTI-AKIRA : COHÉRENCE INFINIE & RÉCONCILIATION DES FONCTIONNALITÉS OPPOSÉES
+
+> **Le danger à conjurer :** Dans le film *Akira*, l'expansion hors de contrôle produit une masse biologique informe qui absorbe tout sur son passage. Sur un développement IA autonome de plusieurs heures qui puise les meilleures idées de 10 projets concurrents, le même piège guette : empiler page après page, bouton après bouton, mode après mode, jusqu'à obtenir une interface contradictoire et inutilisable.  
+> **Notre règle d'or :** *« Copier et Faire Mieux » signifie faire croître la puissance du produit tout en réduisant sa complexité perçue. Même si le site grossit à l'infini, il doit rester aussi clair au 100e module qu'au 1er jour.*
+
+### 4.1 Comment harmoniser deux fonctionnalités en apparence opposées
+
+Deux dépôts concurrents résolvent souvent un même problème selon deux philosophies antagonistes (ex. *Guidé néophyte vs Contrôle expert*, *Visuel no-code vs Code/JSON direct*, *Temps réel collaboratif vs Brouillon hors-ligne isolé*, *Édition rapide inline vs Configuration avancée multi-règles*).  
+**Interdiction absolue :** juxtaposer les deux implémentations côte à côte avec deux menus, deux vocabulaires ou deux boutons primaires concurrents.  
+**Obligation architecturale & UX** (à croiser systématiquement avec le **[Chapitre 4 — Guide UX/UI TDAH-Friendly](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md)**) :
+
+| Paire de fonctionnalités opposées | Anti-pattern « Boule Akira » (À proscrire) | Solution « Faire Mieux » Harmonisée (Obligatoire) |
+| :--- | :--- | :--- |
+| **Simplicité néophyte** vs **Puissance expert** | Créer un « Tableau de bord Simple » et un « Tableau de bord Pro » séparés, ou afficher tous les champs techniques d'un coup. | **Divulgation Progressive en 3 Strates** : Strate 1 (80 % des besoins, 1 bouton primaire, langage clair) -> Strate 2 (accordéon 1 clic) -> Strate 3 (toggle *Mode avancé / repères techniques*). |
+| **Constructeur visuel (No-Code)** vs **Vue structurée dense (Tableau / YAML / API)** | Ouvrir deux modules distincts avec des données qui divergent ou obliger à réapprendre la logique. | **Modèle unique + Boutons segmentés de représentation** (`(o) Cartes visuelles  ( ) Tableau  ( ) Code`) agissant sur la *même* source de vérité avec aperçu temps réel partagé. |
+| **Brouillon sécurisé / Hors-ligne** vs **Publication temps réel** | Mélanger des boutons `Sauvegarder`, `Appliquer`, `Envoyer`, `Valider` sans savoir ce qui est public. | **Auto-sauvegarde brouillon** silencieuse en continu + **1 action explicite distincte** (`Publier maintenant`) + analyse d'impact + bouton visible `Annuler` / historique. |
+| **Navigation de construction** vs **Opérations quotidiennes** | Liste plate de 12 onglets classés par ordre alphabétique ou par tables SQL. | **Boussole chronologique $\le 5$ entrées** avec séparateur visuel strict `Construire (Amont) | Exploiter (Aval)`, icône + libellé texte obligatoire, zéro verrouillage rigide. |
+| **Multiplication des paramètres** vs **Écran scannable (TDAH-Friendly)** | Ajouter chaque nouvel emprunt dans un « mur de paramètres » au bas de la page Réglages. | **Groupement Fractal en 3 niveaux** (`Super-groupe` > `Carte délimitée` > `3 à 5 contrôles max`), sélection/boutons segmentés plutôt que saisie libre. |
+
+### 4.2 Protocole de Consolidation Avant Tout Ajout (Boucle Anti-Entropie)
+
+À chaque sprint autonome, avant d'ajouter une nouvelle brique issue du benchmark concurrentiel :
+1. **Audit d'emplacement unique :** Identifier dans quelle étape chronologique (`1. Structure`, `2. Logique`, `3. Expérience`, `4. Contenu`, `5. Diffusion`) la nouveauté s'insère et vérifier qu'elle ne crée pas une 6e entrée au menu principal.
+2. **Fusion plutôt qu'addition :** Si une fonctionnalité concurrente rejoint ou contredit un réglage existant, fusionner les deux dans un seul composant à **boutons segmentés** ou **constructeur par briques *Type-Safe*** au lieu d'ajouter un nouveau bloc parallèle.
+3. **Budget cognitif par écran :** Avant tout merge, vérifier les 10 tests d'acceptation du [Chapitre 4 §8.2](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md) (notamment : pas de mur `> 8` champs hors cartes, pas de bouton `OK`/`Valider`/`Soumettre`, labels permanents, 5 états complets dont État Vide guidé et État d'Erreur récupérable, cibles $\ge 44\text{ px}$). Si l'écran approche la saturation, **extraire/regrouper d'abord** puis intégrer.
+
+---
+
+## 5. MODÈLE DE RAPPORT D'AUDIT (FORMAT DE SORTIE OBLIGATOIRE)
 
 À chaque fois que l'utilisateur ou le cycle autonome analyse le projet face aux concurrents de sa niche avant de coder, produis ce rapport structuré :
 
@@ -117,7 +145,7 @@ En tant qu'agent autonome (hôte ou GPU RTX 3090+), tu dois impérativement resp
 
 ---
 
-## 5. COMMANDE D'ACTIVATION POUR L'AGENT
+## 6. COMMANDE D'ACTIVATION POUR L'AGENT
 
 Pour exécuter ce protocole sur un projet, l'agent attend une instruction de la forme (ou la lecture automatique via `improvement_loop.py` / `neo_doc_planner.py`) :
 > *« Analyse mon dépôt actuel [URL/Chemin] par rapport à ces projets concurrents de la même niche : [Liste des URLs]. Dissecte leurs concepts, UI, UX, catégories de fonctionnalités, connexions aux services tiers, workflows utilisateurs et architecture. Identifie ce qu'il me manque, transmute le meilleur de chacun sans dénaturer mon projet, puis applique le plan d'amélioration de manière itérative. »*

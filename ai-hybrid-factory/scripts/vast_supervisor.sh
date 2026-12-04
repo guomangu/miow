@@ -523,9 +523,9 @@ push_code() {
 
   if [[ ! -f "$FACTORY_DIR/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md" ]] && [[ ! -f "$FACTORY_DIR/docs/CULTURE_COPIER_ET_FAIRE_MIEUX.md" ]]; then
     if [[ -f "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" ]]; then
-      sync_file_push "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" "${docs_dst}/CULTURE_COPIER_ET_FAIRE_MIEUX.md"
+      sync_file_push "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" "${docs_dst}/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md"
     elif [[ -f "$FACTORY_DIR/culture_et_protocole_copier_et_faire_mieux.md" ]]; then
-      sync_file_push "$FACTORY_DIR/culture_et_protocole_copier_et_faire_mieux.md" "${docs_dst}/CULTURE_COPIER_ET_FAIRE_MIEUX.md"
+      sync_file_push "$FACTORY_DIR/culture_et_protocole_copier_et_faire_mieux.md" "${docs_dst}/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md"
     fi
   fi
 

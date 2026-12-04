@@ -1,6 +1,6 @@
 # Scripts Factory & Runtime (`scripts/`)
 
-> Documentation complète intégrée dans [Chapitre 5 — Guide Opérationnel & Scripts](../docs/05_GUIDE_FACTORY_ET_SCRIPTS.md) et message d'amorçage IA dans [`00_MESSAGE_INITIAL_IA.md`](../docs/00_MESSAGE_INITIAL_IA.md).
+> Documentation complète intégrée dans [Chapitre 6 — Guide Opérationnel & Scripts](../docs/06_GUIDE_FACTORY_ET_SCRIPTS.md), référentiel UX/UI dans [Chapitre 4](../docs/04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md) et message d'amorçage IA dans [`00_MESSAGE_INITIAL_IA.md`](../docs/00_MESSAGE_INITIAL_IA.md).
 
 Orchestrateur hybride **Multi-OS <-> Vast.ai GPU (`RTX_5090` / `RTX_4090` / `RTX_3090`)**, QA BrowserOS et utilitaires de stack locale.
 

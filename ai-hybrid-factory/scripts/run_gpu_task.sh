@@ -402,7 +402,9 @@ run_media_mode() {
   mkdir -p "$WORKDIR/output"
   if command -v ollama >/dev/null 2>&1; then
     local sprint_hint="docs/NEXT_SPRINT.md"
-    if [ -f "${FACTORY_DOCS_DIR:-$WORKDIR/docs}/07_NEXT_SPRINT.md" ]; then
+    if [ -f "${FACTORY_DOCS_DIR:-$WORKDIR/docs}/08_NEXT_SPRINT.md" ]; then
+      sprint_hint="docs/08_NEXT_SPRINT.md"
+    elif [ -f "${FACTORY_DOCS_DIR:-$WORKDIR/docs}/07_NEXT_SPRINT.md" ]; then
       sprint_hint="docs/07_NEXT_SPRINT.md"
     fi
     timeout "${CYCLE_TIMEOUT_GPU}" ollama run "$OLLAMA_MODEL" \

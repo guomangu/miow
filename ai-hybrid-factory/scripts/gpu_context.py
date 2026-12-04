@@ -36,13 +36,14 @@ API_CHEATSHEETS = """=== API_CHEATSHEETS (Context7 Local) ===
 """
 
 SHARED_SYSTEM_PREFIX = (
-    "Tu es un ingenieur logiciel senior sur GPU dedie (ex. RTX 3090 24Go). "
-    "Respecte strictement docs/WHITE_PAPER.md, docs/ARCHITECTURE.md, docs/openapi.json, backend/src/db/schema.ts "
-    "et le protocole `Copier et Faire Mieux` (docs/CULTURE_COPIER_ET_FAIRE_MIEUX.md) : "
-    "chaque evolution doit rester 100 % coherente avec la niche/sujet du projet et surpasser les concurrents similaires "
-    "sur chaque facette pertinente (concepts metier, categories de fonctionnalites, UI, UX, workflows utilisateurs, "
-    "connexions services tiers asynchrones, architecture, robustesse, performance et tests) avec A >= 5 et zero bloat, "
-    "de facon iterative (style Akira). "
+    "Tu es un ingenieur logiciel senior et architecte UX/UI sur GPU dedie (ex. RTX 5090 / 3090). "
+    "Respecte strictement 01_WHITE_PAPER.md, 03_CULTURE_COPIER_ET_FAIRE_MIEUX.md, 04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md, "
+    "05_ARCHITECTURE.md, docs/openapi.json et backend/src/db/schema.ts. "
+    "Doctrine Anti-Akira ('Faire Mieux'): meme si tu integres de nombreuses fonctionnalites ou des modes opposes issus de concurrents, "
+    "ne cree JAMAIS de boule hétérogene ni de menus/boutons redondants : unifie via point d'entree unique + boutons segmentes + divulgation "
+    "progressive en 3 strates (Essentiel / Personnalisation / Expert), groupement fractal <= 3-5 controles par carte, navigation chronologique "
+    "<= 5 entrees (icone+libelle), labels permanents (jamais placeholder seul), boutons Verbe+Objet sans jargon, 5 etats UI (vide, chargement, "
+    "partiel, ideal, erreur recuperable), cibles >= 44x44px, contrastes WCAG AA, auto-sauvegarde & Annuler, A >= 5 et zero bloat. "
     "Travaille uniquement dans ton scope autorise, JAMAIS dans src/ ni harvester/shared-db/. "
     "Phase 1 (Deduction): analyse la cause racine dans `diagnosis`. "
     "Phase 2 (Action): reponds UNIQUEMENT en JSON valide de la forme: "
@@ -321,21 +322,23 @@ def build_shared_prefix(workdir: Path, max_chars: int = 16000) -> str:
             culture_doc = alt_culture
 
     white_paper = _resolve_factory_doc(workdir, "WHITE_PAPER.md")
+    ux_guide = _resolve_factory_doc(workdir, "GUIDE_UX_UI_TDAH_ZERO_FRICTION.md")
     arch_doc = _resolve_factory_doc(workdir, "ARCHITECTURE.md")
     fixed_paths: list[tuple[Path, int]] = [
-        (white_paper, 4000),
-        (culture_doc, 4200),
-        (arch_doc, 4000),
-        (workdir / "docs" / "openapi.json", 4000),
-        (workdir / "backend" / "src" / "db" / "schema.ts", 3000),
+        (white_paper, 2400),
+        (culture_doc, 2600),
+        (ux_guide, 2600),
+        (arch_doc, 2400),
+        (workdir / "docs" / "openapi.json", 2600),
+        (workdir / "backend" / "src" / "db" / "schema.ts", 2200),
     ]
-    if not white_paper.exists():
+    if (workdir / "docs" / "00_sommaire.md").exists() or not white_paper.exists():
         fixed_paths.extend(
             [
-                (workdir / "docs" / "00_sommaire.md", 3200),
-                (workdir / "docs" / "02_regles_ia_pieges.md", 2800),
-                (workdir / "docs" / "13_plan_audit_phases.md", 2400),
-                (workdir / "docs" / "14_ux_tdah_zero_friction.md", 2400),
+                (workdir / "docs" / "00_sommaire.md", 2200),
+                (workdir / "docs" / "02_regles_ia_pieges.md", 2000),
+                (workdir / "docs" / "13_plan_audit_phases.md", 1600),
+                (workdir / "docs" / "14_ux_tdah_zero_friction.md", 1800),
             ]
         )
     parts = [API_CHEATSHEETS]

@@ -1,26 +1,29 @@
 # AI Hybrid Factory — Usine Logicielle IA Multi-Plateforme & Autonome
 
 > **[MESSAGE POUR TOUTE INTELLIGENCE ARTIFICIELLE SUPERVISEUR]**  
-> Avant toute installation, planification ou exécution de code, **lisez impérativement le document d'initialisation et de passation d'expertise** : [`ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md`](./ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md), puis parcourez les chapitres ordonnés **1 à 9** ci-dessous.
+> Avant toute installation, planification ou exécution de code :
+> 1. **Lisez [`ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md`](./ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md)** puis parcourez les chapitres **1 à 10** ci-dessous.
+> 2. **Ne présumez jamais que la doc correspond au projet ou au poste actuel :** exécutez `python3 ai-hybrid-factory/scripts/env_loader.py --workdir ai-hybrid-factory --preflight`. S'il manque des clés (`VAST_API_KEY`, clé SSH, crédit), demandez-les à l'humain ; si le projet cible ou son stade d'avancement a changé, **adaptez la documentation (`01`..`10`) et `.env`** avec bon sens avant de continuer.
 
-Une usine logicielle hybride **Multi-OS (Linux, macOS, Windows), Local-First & Multi-Agent** combinant la sécurité de votre poste hôte (**Podman rootless** ou **Docker Desktop**) et la puissance de calcul jetable de **GPU dédiés Vast.ai configurables** (ex. RTX 5090 / 4090 / 3090, ≥ 24 Go VRAM) pour développer et vérifier du code full-stack de manière itérative (« comme Akira ») pendant plusieurs heures en autonomie totale.
+Une usine logicielle hybride **Multi-OS (Linux, macOS, Windows), Local-First & Multi-Agent** combinant la sécurité de votre poste hôte (**Podman rootless** ou **Docker Desktop**) et la puissance de calcul jetable de **GPU dédiés Vast.ai configurables** (ex. RTX 5090 / 4090 / 3090, ≥ 24 Go VRAM) pour développer et vérifier du code full-stack de manière itérative (« comme Akira », tout en préservant l'harmonie UX/UI grâce à la doctrine Anti-Akira & TDAH-Friendly) pendant plusieurs heures en autonomie totale.
 
-> **Objectif d'ingénierie :** Maximiser le ratio **Code vérifié / Coût USD / Temps écoulé** en occupant pleinement chaque cycle GPU avec des chantiers massifs guidés par la culture [Chapitre 3 — Copier et Faire Mieux](./ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md), tout en restant 100 % cohérent avec le sujet du projet.
+> **Objectif d'ingénierie :** Maximiser le ratio **Code vérifié / Coût USD / Temps écoulé** en occupant pleinement chaque cycle GPU avec des chantiers massifs guidés par la culture [Chapitre 3 — Copier et Faire Mieux](./ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) et l'ergonomie [Chapitre 4 — UX/UI TDAH-Friendly](./ai-hybrid-factory/docs/04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md).
 
 ## Index Ordonné de la Documentation
 
 | Chapitre | Document | Rôle |
 | :---: | :--- | :--- |
-| **00** | [`ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md`](./ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md) | **À LIRE EN PREMIER PAR L'IA** — Initialisation, cible, clés/budget, GPU `RTX_5090` & pièges résolus |
+| **00** | [`ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md`](./ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md) | **À LIRE EN PREMIER PAR L'IA** — Phase 0 `--preflight`, gestion clés manquantes, adaptation multi-projets/stades & pièges résolus |
 | **01** | [`ai-hybrid-factory/docs/01_WHITE_PAPER.md`](./ai-hybrid-factory/docs/01_WHITE_PAPER.md) | Vision produit, principes non négociables & ADN |
 | **02** | [`ai-hybrid-factory/docs/02_CAHIER_DES_CHARGES_BOUCLE_IA.md`](./ai-hybrid-factory/docs/02_CAHIER_DES_CHARGES_BOUCLE_IA.md) | Cahier des charges de la boucle hybride Host ↔ GPU |
-| **03** | [`ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](./ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) | Protocole stratégique « Copier et Faire Mieux » ($S = \frac{I \times A}{E}$) |
-| **04** | [`ai-hybrid-factory/docs/04_ARCHITECTURE.md`](./ai-hybrid-factory/docs/04_ARCHITECTURE.md) | Architecture technique vivante (Multi-Agent, Contract Gate, QA) |
-| **05** | [`ai-hybrid-factory/docs/05_GUIDE_FACTORY_ET_SCRIPTS.md`](./ai-hybrid-factory/docs/05_GUIDE_FACTORY_ET_SCRIPTS.md) | Guide opérationnel multi-OS, `.env` & inventaire des scripts |
-| **06** | [`ai-hybrid-factory/docs/06_IMPROVEMENT_AUDIT.md`](./ai-hybrid-factory/docs/06_IMPROVEMENT_AUDIT.md) | Audit concurrentiel & backlog priorisé par score $S$ |
-| **07** | [`ai-hybrid-factory/docs/07_NEXT_SPRINT.md`](./ai-hybrid-factory/docs/07_NEXT_SPRINT.md) | Cahier des charges du prochain cycle GPU |
-| **08** | [`ai-hybrid-factory/docs/08_CYCLE_REPORT.md`](./ai-hybrid-factory/docs/08_CYCLE_REPORT.md) | Journal des cycles GPU & tests d'intégration réels |
-| **09** | [`ai-hybrid-factory/docs/09_VISUAL_DEFECTS_REPORT.md`](./ai-hybrid-factory/docs/09_VISUAL_DEFECTS_REPORT.md) | Rapport QA visuelle BrowserOS neo & localhost |
+| **03** | [`ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](./ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) | Protocole stratégique « Copier et Faire Mieux » ($S = \frac{I \times A}{E}$) & doctrine Anti-Akira |
+| **04** | [`ai-hybrid-factory/docs/04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md`](./ai-hybrid-factory/docs/04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md) | Guide technique UX/UI TDAH-Friendly & zéro friction (lois cognitives, 3 strates, 10 tests) |
+| **05** | [`ai-hybrid-factory/docs/05_ARCHITECTURE.md`](./ai-hybrid-factory/docs/05_ARCHITECTURE.md) | Architecture technique vivante (Multi-Agent, Contract Gate, QA) |
+| **06** | [`ai-hybrid-factory/docs/06_GUIDE_FACTORY_ET_SCRIPTS.md`](./ai-hybrid-factory/docs/06_GUIDE_FACTORY_ET_SCRIPTS.md) | Guide opérationnel multi-OS, `.env` & inventaire des scripts |
+| **07** | [`ai-hybrid-factory/docs/07_IMPROVEMENT_AUDIT.md`](./ai-hybrid-factory/docs/07_IMPROVEMENT_AUDIT.md) | Audit concurrentiel & backlog priorisé par score $S$ |
+| **08** | [`ai-hybrid-factory/docs/08_NEXT_SPRINT.md`](./ai-hybrid-factory/docs/08_NEXT_SPRINT.md) | Cahier des charges du prochain cycle GPU |
+| **09** | [`ai-hybrid-factory/docs/09_CYCLE_REPORT.md`](./ai-hybrid-factory/docs/09_CYCLE_REPORT.md) | Journal des cycles GPU & tests d'intégration réels |
+| **10** | [`ai-hybrid-factory/docs/10_VISUAL_DEFECTS_REPORT.md`](./ai-hybrid-factory/docs/10_VISUAL_DEFECTS_REPORT.md) | Rapport QA visuelle BrowserOS neo, 10 tests UX & localhost |
 
 ---
 
@@ -159,13 +162,13 @@ Dev/
 │   ├── compose.yaml                                   # Stack Podman / Docker (SELinux :z)
 │   ├── start.sh / stop.sh / start.ps1 / stop.ps1      # Démarrage / arrêt stricts ($# -eq 0)
 │   ├── config/factory.conf                            # Paramètres GPU, multi-agent, budget & QA
-│   ├── docs/                                          # 00_MESSAGE_INITIAL_IA.md, Chapitres 01..09 & openapi.json
+│   ├── docs/                                          # 00_MESSAGE_INITIAL_IA.md, Chapitres 01..10 & openapi.json
 │   ├── backend/                                       # API Hono, Drizzle/PostGIS, GeoHash-6, OpenAPI
 │   ├── harvester/                                     # Workers BullMQ, batching, spatial-buffer, shared-db
 │   ├── frontend/                                      # Expo Router, Atomic UI, Agent-First & Offline-First
 │   ├── scripts/                                       # Superviseur, GPU Multi-Agent, Repo Map, QA & OpenAPI
 │   └── tests/                                         # Tests unitaires protégés (SHA-256), mocks & intégration
-└── realstackCMS/                                      # Projet cible externe (gitignoré dans Dev/, TARGET_PROJECT_DIR="../realstackCMS")
+└── <projet-cible-externe>/                            # Projet externe optionnel (ex. realstackCMS, gitignoré dans Dev/, TARGET_PROJECT_DIR="../...")
 ```
 
 ---
@@ -173,6 +176,9 @@ Dev/
 ## 6. Démarrage Rapide
 
 ```bash
+# 0. Vérifier les clés, la cible, le stade d'avancement et la cohérence documentaire
+python3 ai-hybrid-factory/scripts/env_loader.py --workdir ai-hybrid-factory --preflight
+
 # 1. Installer les dépendances système (Linux / macOS / Windows Git Bash ; sous PowerShell: .\install.ps1)
 ./install.sh
 

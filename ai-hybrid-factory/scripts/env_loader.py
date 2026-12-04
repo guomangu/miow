@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
+import shutil
 import sys
 import urllib.parse
 from pathlib import Path
@@ -78,11 +80,13 @@ DOC_CHAPTER_MAP: dict[str, str] = {
     "WHITE_PAPER.md": "01_WHITE_PAPER.md",
     "CAHIER_DES_CHARGES_BOUCLE_IA.md": "02_CAHIER_DES_CHARGES_BOUCLE_IA.md",
     "CULTURE_COPIER_ET_FAIRE_MIEUX.md": "03_CULTURE_COPIER_ET_FAIRE_MIEUX.md",
-    "ARCHITECTURE.md": "04_ARCHITECTURE.md",
-    "IMPROVEMENT_AUDIT.md": "06_IMPROVEMENT_AUDIT.md",
-    "NEXT_SPRINT.md": "07_NEXT_SPRINT.md",
-    "CYCLE_REPORT.md": "08_CYCLE_REPORT.md",
-    "VISUAL_DEFECTS_REPORT.md": "09_VISUAL_DEFECTS_REPORT.md",
+    "GUIDE_UX_UI_TDAH_ZERO_FRICTION.md": "04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md",
+    "ARCHITECTURE.md": "05_ARCHITECTURE.md",
+    "GUIDE_FACTORY_ET_SCRIPTS.md": "06_GUIDE_FACTORY_ET_SCRIPTS.md",
+    "IMPROVEMENT_AUDIT.md": "07_IMPROVEMENT_AUDIT.md",
+    "NEXT_SPRINT.md": "08_NEXT_SPRINT.md",
+    "CYCLE_REPORT.md": "09_CYCLE_REPORT.md",
+    "VISUAL_DEFECTS_REPORT.md": "10_VISUAL_DEFECTS_REPORT.md",
 }
 
 
@@ -200,12 +204,126 @@ def validate_factory_env(env: dict[str, str]) -> list[str]:
     return errors
 
 
+def _detect_project_stage(target: Path) -> str:
+    """Estime le stade d'avancement du projet cible (missing, empty, scaffold, active_no_tests, mature)."""
+    if not target.exists() or not target.is_dir():
+        return "missing"
+    ignore = {".git", "node_modules", "__pycache__", "dist", "data", ".logs", "logs"}
+    code_count = 0
+    test_count = 0
+    for root, dirs, files in os.walk(target):
+        dirs[:] = [d for d in dirs if d not in ignore]
+        rel_root = Path(root).relative_to(target)
+        is_test_dir = any(p in {"tests", "test", "e2e", "__tests__"} for p in rel_root.parts)
+        for fname in files:
+            if fname.endswith((".ts", ".tsx", ".py", ".js", ".mjs", ".go", ".rs", ".php")):
+                if is_test_dir or ".test." in fname or fname.startswith("test_"):
+                    test_count += 1
+                else:
+                    code_count += 1
+    if code_count == 0 and test_count == 0:
+        return "empty"
+    if code_count <= 4 and test_count == 0:
+        return "scaffold"
+    if test_count == 0:
+        return "active_no_tests"
+    return "mature"
+
+
+def inspect_environment_preflight(factory_dir: Path, *, home_dir: Path | None = None) -> dict:
+    """Controle l'etat reel du poste, des cles, du projet cible et des incoherences documentaires."""
+    home = home_dir or Path.home()
+    env = load_factory_env(factory_dir)
+    target = resolve_target_project_dir(factory_dir, env)
+    is_external = target != factory_dir.resolve()
+    docs_dir = factory_dir / "docs"
+
+    vast_key = env.get("VAST_API_KEY", "").strip()
+    vast_set = bool(vast_key and not vast_key.startswith(("mock-", "REPLACE")))
+    vast_cli_cfg = (home / ".config" / "vastai" / "vast_api_key").is_file()
+    neo_key = env.get("NEO_API_KEY", "").strip()
+    neo_set = bool(neo_key and not neo_key.startswith(("mock-", "REPLACE")))
+    auth_set = bool(env.get("AUTH_SECRET", "").strip() and not env.get("AUTH_SECRET", "").startswith("mock-"))
+    ssh_pub = any((home / ".ssh").glob("id_*.pub")) if (home / ".ssh").is_dir() else False
+
+    stage = _detect_project_stage(target)
+    parent_gi = factory_dir.parent / ".gitignore"
+    external_ignored = True
+    if is_external and (factory_dir.parent / ".git").exists():
+        gi_txt = parent_gi.read_text(encoding="utf-8", errors="ignore") if parent_gi.exists() else ""
+        external_ignored = (target.name in gi_txt)
+
+    human_actions: list[str] = []
+    docs_to_adapt: list[str] = []
+
+    if not (factory_dir / ".env").exists():
+        docs_to_adapt.append(".env absent : copier .env.example vers .env (ou lancer ./install.sh)")
+    if not vast_set or not vast_cli_cfg:
+        human_actions.append(
+            "Cle VAST_API_KEY ou ~/.config/vastai/vast_api_key manquante : demander la cle a l'humain puis executer `vastai set api-key` et mettre a jour .env."
+        )
+    if not ssh_pub:
+        human_actions.append(
+            "Cle SSH publique (~/.ssh/id_*.pub) absente : generer une cle SSH ed25519 et l'enregistrer sur Vast.ai (`vastai create ssh-key \"$(cat ~/.ssh/id_ed25519.pub)\"`)."
+        )
+    if not target.exists():
+        human_actions.append(
+            f"TARGET_PROJECT_DIR introuvable ({target}) : verifier le dossier cible ou vider TARGET_PROJECT_DIR dans .env."
+        )
+    elif is_external and not external_ignored:
+        docs_to_adapt.append(f"Ajouter `/{target.name}/` dans `{parent_gi}` pour separer le depot dev du projet cible.")
+
+    sprint_doc = resolve_doc_file(docs_dir, "NEXT_SPRINT.md")
+    subject = env.get("PROJECT_SUBJECT", "").strip()
+    if target.exists() and is_external and sprint_doc.exists():
+        sprint_txt = sprint_doc.read_text(encoding="utf-8", errors="ignore").lower()
+        subj_head = next((w.lower() for w in re.findall(r"[A-Za-z0-9_-]{5,}", subject)), target.name.lower())
+        if target.name.lower() not in sprint_txt and subj_head not in sprint_txt:
+            docs_to_adapt.append(
+                f"{sprint_doc.name} et 01_WHITE_PAPER.md semblent dater d'un autre projet : adapter 01_WHITE_PAPER.md puis lancer `antigravity_hook.sh --improve --plan`."
+            )
+    if stage in {"empty", "scaffold"}:
+        docs_to_adapt.append(
+            f"Projet cible au stade '{stage}' : adapter 01_WHITE_PAPER.md / 08_NEXT_SPRINT.md pour demarrer par le schema, l'ossature et les tests initiaux."
+        )
+
+    return {
+        "env_file_exists": (factory_dir / ".env").exists(),
+        "keys": {
+            "vast_api_key": vast_set,
+            "vast_cli_config": vast_cli_cfg,
+            "neo_api_key": neo_set,
+            "auth_secret": auth_set,
+            "ssh_public_key": ssh_pub,
+        },
+        "target": {
+            "path": str(target),
+            "name": target.name,
+            "exists": target.exists(),
+            "is_external": is_external,
+            "has_git": (target / ".git").exists() if target.exists() else False,
+            "ignored_by_dev_gitignore": external_ignored,
+            "stage": stage,
+        },
+        "tools": {t: bool(shutil.which(t)) for t in ("vastai", "podman", "docker", "node", "npm", "python3", "rsync", "ssh")},
+        "config_errors": validate_factory_env(env),
+        "action_required_from_human": human_actions,
+        "docs_to_adapt": docs_to_adapt,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Validation de configuration factory.conf + .env")
+    parser = argparse.ArgumentParser(description="Validation et pre-vol de configuration factory.conf + .env")
     parser.add_argument("--workdir", default=".")
     parser.add_argument("--validate", action="store_true")
+    parser.add_argument("--preflight", action="store_true", help="Controle reel des cles, du projet cible et des ecarts documentaires")
     args = parser.parse_args(argv)
-    env = load_factory_env(Path(args.workdir).resolve())
+    workdir = Path(args.workdir).resolve()
+    env = load_factory_env(workdir)
+    if args.preflight:
+        report = inspect_environment_preflight(workdir)
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 1 if report["config_errors"] else 0
     if args.validate:
         errs = validate_factory_env(env)
         if errs:

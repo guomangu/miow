@@ -5,7 +5,7 @@ Validation multi-niveaux garantissant la boucle « Zéro Erreur ».
 ## Structure
 
 - `tests/unit/` : Tests exécutés sur GPU (`.env.mock` + mock `:3999`) et localement (`test_*.py` + `*.test.ts`). **Protégés contre toute altération par `GPU_PROTECT_TESTS=true` et contrôle SHA-256.**
-- `tests/integration/` : Tests réels sur Fedora 44 après `./stop.sh && ./start.sh` contre Podman rootless et `.env` local.
+- `tests/integration/` : Tests réels sur le poste hôte après `./stop.sh && ./start.sh` contre Podman/Docker et `.env` local.
 - `tests/mocks/external_api_server.mjs` : Serveur HTTP Node `:3999` servant `fixtures/<source>/sample_response.json`.
 
 ## Exécution Rapide

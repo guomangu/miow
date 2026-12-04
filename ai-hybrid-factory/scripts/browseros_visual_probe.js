@@ -135,6 +135,10 @@ for (const route of ROUTES.slice(0, 5)) {
       const emptyInteractives = [];
       const zeroBoxInteractives = [];
       const lowContrast = [];
+      const smallTouchTargets = [];
+      const vagueCtas = [];
+      const vagueCtaSet = new Set(["ok", "valider", "soumettre", "submit", "continuer"]);
+      const minTap = vw <= 600 ? 44 : 32;
       for (const el of document.querySelectorAll("a, button, input, select, textarea, [role='button']")) {
         const style = window.getComputedStyle(el);
         if (style.display === "none" || style.visibility === "hidden") continue;
@@ -143,14 +147,97 @@ for (const route of ROUTES.slice(0, 5)) {
           zeroBoxInteractives.push(el.tagName.toLowerCase());
           continue;
         }
+        if ((el.tagName === "BUTTON" || el.getAttribute("role") === "button" || el.hasAttribute("data-agent-action")) && (rect.width < minTap || rect.height < minTap)) {
+          smallTouchTargets.push(`${(el.innerText || el.getAttribute("data-agent-action") || el.tagName).trim().slice(0, 24)} (${Math.round(rect.width)}x${Math.round(rect.height)})`);
+        }
         if (style.color && style.backgroundColor && style.color === style.backgroundColor && !style.backgroundColor.includes("0)")) {
           lowContrast.push((el.innerText || el.tagName).trim().slice(0, 30));
         }
-        if (el.tagName === "A" || el.tagName === "BUTTON") {
+        if (el.tagName === "A" || el.tagName === "BUTTON" || el.getAttribute("role") === "button") {
           const label = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
           if (!label && !el.querySelector("img[alt], svg")) {
             emptyInteractives.push(el.tagName.toLowerCase());
           }
+          if (vagueCtaSet.has(label.toLowerCase())) {
+            vagueCtas.push(label);
+          }
+        }
+      }
+      if (smallTouchTargets.length > 0) {
+        defects.push({
+          type: "ux-touch-target",
+          severity: "medium",
+          detail: `Cibles cliquables < ${minTap}px (Loi de Fitts): ${smallTouchTargets.slice(0, 3).join(", ")}`,
+        });
+      }
+      if (vagueCtas.length > 0) {
+        defects.push({
+          type: "ux-cta-vague",
+          severity: "medium",
+          detail: `Libelles CTA generiques (utiliser Verbe + Objet): ${[...new Set(vagueCtas)].join(", ")}`,
+        });
+      }
+      for (const nav of document.querySelectorAll("nav, [role='tablist']")) {
+        const navItems = [...nav.querySelectorAll("a, button, [role='tab']")].filter((el) => {
+          const st = window.getComputedStyle(el);
+          return st.display !== "none" && st.visibility !== "hidden";
+        });
+        if (navItems.length > 5) {
+          defects.push({
+            type: "ux-nav-overload",
+            severity: "medium",
+            detail: `Navigation dense (${navItems.length} > 5 entrees principales, Loi de Hick)`,
+          });
+        }
+        const iconOnly = navItems.filter((el) => !(el.innerText || el.getAttribute("aria-label") || "").trim());
+        if (iconOnly.length > 0) {
+          defects.push({
+            type: "ux-nav-icon-only",
+            severity: "medium",
+            detail: `${iconOnly.length} entree(s) de navigation sans texte visible`,
+          });
+        }
+      }
+      const placeholderOnly = [];
+      for (const inp of document.querySelectorAll("input:not([type='hidden']):not([type='submit']):not([type='button']), select, textarea")) {
+        const st = window.getComputedStyle(inp);
+        if (st.display === "none" || st.visibility === "hidden") continue;
+        if (inp.getAttribute("placeholder")) {
+          const id = inp.getAttribute("id");
+          const hasFor = id ? Boolean(document.querySelector(`label[for="${CSS.escape(id)}"]`)) : false;
+          const wrapped = Boolean(inp.closest("label"));
+          const hasAria = Boolean((inp.getAttribute("aria-label") || inp.getAttribute("aria-labelledby") || "").trim());
+          if (!hasFor && !wrapped && !hasAria) {
+            placeholderOnly.push(inp.getAttribute("placeholder").slice(0, 24));
+          }
+        }
+      }
+      if (placeholderOnly.length > 0) {
+        defects.push({
+          type: "ux-memory-label",
+          severity: "medium",
+          detail: `Champs avec placeholder seul sans <label> permanent: ${placeholderOnly.slice(0, 3).join(", ")}`,
+        });
+      }
+      for (const form of document.querySelectorAll("form")) {
+        const controls = form.querySelectorAll("input:not([type='hidden']), select, textarea").length;
+        const groups = form.querySelectorAll("fieldset, section, [role='group'], [data-group]").length;
+        if (controls > 8 && groups === 0) {
+          defects.push({
+            type: "ux-form-wall",
+            severity: "medium",
+            detail: `Mur de ${controls} champs dans un formulaire sans groupement fractal en cartes/sections`,
+          });
+        }
+      }
+      if (document.body) {
+        const bodyStyle = window.getComputedStyle(document.body);
+        if (bodyStyle.color === "rgb(0, 0, 0)" && bodyStyle.backgroundColor === "rgb(255, 255, 255)") {
+          defects.push({
+            type: "ux-sensory-glare",
+            severity: "low",
+            detail: "Contraste dur noir pur #000 sur blanc pur #FFF : preferer gris anthracite sur fond casse",
+          });
         }
       }
       if (zeroBoxInteractives.length > 0) {

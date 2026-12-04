@@ -44,6 +44,18 @@ class _MockSiteHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == "/ux-issues":
+            inputs = "".join(f'<input type="text" placeholder="Champ {i}">' for i in range(9))
+            nav = "<nav>" + "".join(f'<a href="/p{i}">Tab {i}</a>' for i in range(6)) + '<a href="/icon"><svg></svg></a></nav>'
+            body = (
+                "<!doctype html><html><head><title>UX Test</title>"
+                '<meta name="viewport" content="width=device-width, initial-scale=1"></head>'
+                f"<body><h1>Form</h1>{nav}<form>{inputs}<button>Valider</button></form><marquee>Promo</marquee></body></html>"
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
         else:
             self.send_response(404)
             self.end_headers()
@@ -211,6 +223,15 @@ class VisualQaProbeTests(unittest.TestCase):
             self.assertIn("a11y-alt", cats)
             self.assertIn("template-leak", cats)
             self.assertIn("broken-asset", cats)
+
+            ux_bad = visual_qa_probe.audit_route(base_url, "/ux-issues")
+            ux_cats = {d.category for d in ux_bad.defects}
+            self.assertIn("ux-nav-overload", ux_cats)
+            self.assertIn("ux-nav-icon-only", ux_cats)
+            self.assertIn("ux-cta-vague", ux_cats)
+            self.assertIn("ux-memory-label", ux_cats)
+            self.assertIn("ux-form-wall", ux_cats)
+            self.assertIn("ux-sensory-motion", ux_cats)
 
             with tempfile.TemporaryDirectory() as tmp:
                 workdir = Path(tmp)
