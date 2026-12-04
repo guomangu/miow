@@ -9,9 +9,9 @@ if ! declare -F die >/dev/null 2>&1; then
   die() { printf '[deps] ERREUR: %s\n' "$*" >&2; exit 1; }
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_ENSURE_DEPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
-source "$SCRIPT_DIR/common.sh"
+source "$_ENSURE_DEPS_DIR/common.sh"
 
 run_root() {
   if [ "$(id -u 2>/dev/null || echo 1)" -eq 0 ]; then

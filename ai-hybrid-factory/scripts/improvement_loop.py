@@ -19,7 +19,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from env_loader import load_factory_env  # noqa: E402
+from env_loader import load_factory_env, resolve_doc_file  # noqa: E402
 
 PERMISSIVE_LICENSES = {"MIT", "BSD", "BSD-2-CLAUSE", "BSD-3-CLAUSE", "APACHE-2.0", "ISC", "UNLICENSE"}
 RESTRICTIVE_COPYLEFT = {"GPL", "GPL-2.0", "GPL-3.0", "AGPL", "AGPL-3.0", "SSPL"}
@@ -34,7 +34,7 @@ SEVERITY_SCORES = {
     "low": (4, 7, 1),
 }
 
-CODE_ROOTS = ("backend", "harvester", "frontend", "control-plane", "mcp-server", "bootstrap", "fossbilling")
+CODE_ROOTS = ("backend", "harvester", "frontend", "packages", "control-plane", "mcp-server", "bootstrap", "fossbilling")
 IGNORE_PARTS = {"node_modules", "dist", ".expo", "__pycache__", ".pytest_cache", ".venv", "shared-db", "migrations"}
 CODE_SUFFIXES = {".py", ".ts", ".tsx", ".mjs", ".php"}
 
@@ -150,12 +150,25 @@ def _collect_tested_targets(workdir: Path) -> tuple[set[str], set[str]]:
         r"""(?:from\s+['"]([^'"]+)['"]|import\s+([A-Za-z0-9_./-]+)|from\s+([A-Za-z0-9_.]+)\s+import|require\(\s*['"]([^'"]+)['"]\s*\))"""
     )
 
-    for sub in ("tests/unit", "tests/integration"):
-        tdir = workdir / sub
+    test_dirs = [
+        workdir / "tests" / "unit",
+        workdir / "tests" / "integration",
+        workdir / "backend" / "tests",
+        workdir / "harvester" / "tests",
+        workdir / "frontend" / "tests",
+        workdir / "e2e" / "specs",
+    ]
+    pkgs_dir = workdir / "packages"
+    if pkgs_dir.is_dir():
+        for pkg in pkgs_dir.iterdir():
+            if (pkg / "tests").is_dir():
+                test_dirs.append(pkg / "tests")
+
+    for tdir in test_dirs:
         if not tdir.exists():
             continue
         for p in tdir.rglob("*"):
-            if not p.is_file() or p.suffix not in {".py", ".ts", ".mts", ".mjs", ".js"}:
+            if not p.is_file() or p.suffix not in {".py", ".ts", ".tsx", ".mts", ".mjs", ".js"}:
                 continue
             text = p.read_text(encoding="utf-8", errors="ignore")
             for g1, g2, g3, g4 in import_re.findall(text):
@@ -280,9 +293,10 @@ def _detect_local_license(repo_dir: Path) -> str:
 def _extract_topic_keywords(workdir: Path, env: dict[str, str]) -> set[str]:
     """Extrait les mots-cles metier depuis PROJECT_SUBJECT et docs/WHITE_PAPER.md."""
     raw = env.get("PROJECT_SUBJECT", "")
-    wp = workdir / "docs" / "WHITE_PAPER.md"
-    if wp.exists():
-        raw += "\n" + wp.read_text(encoding="utf-8", errors="ignore")[:2500]
+    for rel in ("docs/01_WHITE_PAPER.md", "docs/WHITE_PAPER.md", "docs/00_sommaire.md", "README.md"):
+        doc = workdir / rel
+        if doc.exists():
+            raw += "\n" + doc.read_text(encoding="utf-8", errors="ignore")[:2500]
     stop = {"pour", "dans", "avec", "sans", "plus", "tout", "tous", "cette", "plateforme", "build", "using"}
     tokens = {t.lower() for t in re.findall(r"[A-Za-z0-9_-]{4,}", raw) if t.lower() not in stop}
     return tokens
@@ -333,7 +347,7 @@ def _analyze_local_competitor_axes(
                 2,
             )
         )
-    if _has_any(("docs/ARCHITECTURE.md", "CONTRIBUTING.md", "Makefile")):
+    if _has_any(("docs/04_ARCHITECTURE.md", "docs/ARCHITECTURE.md", "CONTRIBUTING.md", "Makefile")):
         findings.append(
             (
                 "dx",
@@ -377,7 +391,7 @@ def _analyze_local_competitor_axes(
                 3,
             )
         )
-    if _has_any(("openapi.json", "openapi.yaml", "schema.prisma", "src/domain", "src/models", "docs/WHITE_PAPER.md")):
+    if _has_any(("openapi.json", "openapi.yaml", "schema.prisma", "src/domain", "src/models", "docs/01_WHITE_PAPER.md", "docs/WHITE_PAPER.md")):
         findings.append(
             (
                 "concepts-features",
@@ -614,6 +628,7 @@ def append_sprint_priorities(sprint_path: Path, accepted: list[CandidateImprovem
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Boucle d'amelioration constante (Copier et Faire Mieux)")
     parser.add_argument("--workdir", default=os.environ.get("FACTORY_DIR", "."))
+    parser.add_argument("--factory-dir", default=None)
     parser.add_argument("--min-dna-align", type=int, default=None)
     parser.add_argument("--license", default=None)
     parser.add_argument("--sync", action="store_true", help="Synchronise docs/IMPROVEMENT_AUDIT.md")
@@ -624,7 +639,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     workdir = Path(args.workdir).resolve()
-    env = load_factory_env(workdir)
+    factory_dir = Path(args.factory_dir).resolve() if args.factory_dir else workdir
+    env = load_factory_env(factory_dir)
     min_dna_align = (
         args.min_dna_align
         if args.min_dna_align is not None
@@ -632,10 +648,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     project_license = args.license or env.get("PROJECT_LICENSE", "MIT")
 
-    qa_json = workdir / "logs" / "localhost_qa.json"
-    candidates_json = workdir / "config" / "improvement_candidates.json"
-    audit_md = workdir / "docs" / "IMPROVEMENT_AUDIT.md"
-    sprint_md = workdir / "docs" / "NEXT_SPRINT.md"
+    qa_json = factory_dir / "logs" / "localhost_qa.json"
+    candidates_json = factory_dir / "config" / "improvement_candidates.json"
+    audit_md = resolve_doc_file(factory_dir / "docs", "IMPROVEMENT_AUDIT.md", for_write=True)
+    sprint_md = resolve_doc_file(factory_dir / "docs", "NEXT_SPRINT.md", for_write=True)
 
     localhost_status = "Non execute"
     if qa_json.exists():

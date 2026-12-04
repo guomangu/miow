@@ -3,6 +3,11 @@
 
 LOG_PREFIX="${LOG_PREFIX:-factory}"
 
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) export PATH="$HOME/.local/bin:$PATH" ;;
+esac
+
 log() { printf '[%s] %s\n' "$LOG_PREFIX" "$*"; }
 warn() { printf '[%s] AVERTISSEMENT: %s\n' "$LOG_PREFIX" "$*" >&2; }
 die() { printf '[%s] ERREUR: %s\n' "$LOG_PREFIX" "$*" >&2; exit 1; }
@@ -97,6 +102,54 @@ load_factory_config() {
     fi
     export CYCLE_TIMEOUT_GPU="${gpu_min}m"
   fi
+  return 0
+}
+
+resolve_doc_path() {
+  local docs_dir="$1" name="$2"
+  local numbered=""
+  case "$name" in
+    WHITE_PAPER.md) numbered="01_WHITE_PAPER.md" ;;
+    CAHIER_DES_CHARGES_BOUCLE_IA.md) numbered="02_CAHIER_DES_CHARGES_BOUCLE_IA.md" ;;
+    CULTURE_COPIER_ET_FAIRE_MIEUX.md) numbered="03_CULTURE_COPIER_ET_FAIRE_MIEUX.md" ;;
+    ARCHITECTURE.md) numbered="04_ARCHITECTURE.md" ;;
+    IMPROVEMENT_AUDIT.md) numbered="06_IMPROVEMENT_AUDIT.md" ;;
+    NEXT_SPRINT.md) numbered="07_NEXT_SPRINT.md" ;;
+    CYCLE_REPORT.md) numbered="08_CYCLE_REPORT.md" ;;
+    VISUAL_DEFECTS_REPORT.md) numbered="09_VISUAL_DEFECTS_REPORT.md" ;;
+  esac
+  if [ -n "$numbered" ] && [ -f "$docs_dir/$numbered" ]; then
+    printf '%s\n' "$docs_dir/$numbered"
+    return 0
+  fi
+  if [ -f "$docs_dir/$name" ]; then
+    printf '%s\n' "$docs_dir/$name"
+    return 0
+  fi
+  if [ -n "$numbered" ] && [ -d "$docs_dir" ] && compgen -G "$docs_dir/0[0-9]_*.md" >/dev/null 2>&1; then
+    printf '%s\n' "$docs_dir/$numbered"
+    return 0
+  fi
+  printf '%s\n' "$docs_dir/$name"
+  return 0
+}
+
+resolve_target_project_dir() {
+  local factory_dir="$1"
+  local raw="${TARGET_PROJECT_DIR:-}"
+  if [ -z "$raw" ]; then
+    (cd "$factory_dir" && pwd)
+    return 0
+  fi
+  case "$raw" in
+    /*) ;;
+    *) raw="$factory_dir/$raw" ;;
+  esac
+  if [ -d "$raw" ]; then
+    (cd "$raw" && pwd)
+    return 0
+  fi
+  printf '%s\n' "$raw"
   return 0
 }
 

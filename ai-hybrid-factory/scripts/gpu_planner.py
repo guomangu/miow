@@ -8,10 +8,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from gpu_context import build_shared_prefix, chat_completion, load_gpu_memory
+from gpu_context import _resolve_factory_doc, build_shared_prefix, chat_completion, load_gpu_memory
 from gpu_runners import check_policy_guard
 
-MONOREPO_WORKERS = ("backend", "harvester", "frontend")
+MONOREPO_WORKERS = ("backend", "harvester", "frontend", "packages")
 ICMS_WORKERS = ("control-plane", "mcp-server", "bootstrap", "fossbilling", "containers", "templates")
 ROUTE_DECL_RE = re.compile(r"\b(?:app|router)\.(?:get|post|put|patch|delete)\(\s*['\"]([^'\"]+)['\"]")
 
@@ -56,7 +56,7 @@ def check_openapi_route_parity(workdir: Path) -> list[str]:
 def deterministic_sprint_plan(workdir: Path) -> dict[str, Any]:
     """Plan de repli deterministe decoupe par domaine quand le planner LLM est indisponible."""
     workers = _detect_available_workers(workdir)
-    sprint_txt = _read_bounded(workdir / "docs" / "NEXT_SPRINT.md", 2500)
+    sprint_txt = _read_bounded(_resolve_factory_doc(workdir, "NEXT_SPRINT.md"), 2500)
     tasks = [
         {
             "worker": w,
@@ -95,11 +95,11 @@ def plan_micro_sprint(
         [
             prefix,
             f"=== AVAILABLE_WORKERS ===\n{', '.join(available)}",
-            "=== NEXT_SPRINT ===\n" + _read_bounded(workdir / "docs" / "NEXT_SPRINT.md", 3500),
+            "=== NEXT_SPRINT ===\n" + _read_bounded(_resolve_factory_doc(workdir, "NEXT_SPRINT.md"), 3500),
             "=== QA_FEEDBACK ===\n" + _read_bounded(workdir / "logs" / "qa_feedback.md", 2000),
-            "=== CYCLE_REPORT ===\n" + _read_bounded(workdir / "docs" / "CYCLE_REPORT.md", 2000),
-            "=== VISUAL_DEFECTS ===\n" + _read_bounded(workdir / "docs" / "VISUAL_DEFECTS_REPORT.md", 2000),
-            "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(workdir / "docs" / "IMPROVEMENT_AUDIT.md", 2500),
+            "=== CYCLE_REPORT ===\n" + _read_bounded(_resolve_factory_doc(workdir, "CYCLE_REPORT.md"), 2000),
+            "=== VISUAL_DEFECTS ===\n" + _read_bounded(_resolve_factory_doc(workdir, "VISUAL_DEFECTS.md" if False else "VISUAL_DEFECTS_REPORT.md"), 2000),
+            "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(_resolve_factory_doc(workdir, "IMPROVEMENT_AUDIT.md"), 2500),
             "=== GPU_MEMORY ===\n" + json.dumps(memory, ensure_ascii=False)[:2500],
         ]
     )

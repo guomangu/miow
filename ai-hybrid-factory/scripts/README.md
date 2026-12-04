@@ -1,6 +1,8 @@
 # Scripts Factory & Runtime (`scripts/`)
 
-Orchestrateur hybride **Fedora 44 <-> Vast.ai GPU (RTX 3090/4090)**, QA BrowserOS et utilitaires de stack locale.
+> Documentation complète intégrée dans [Chapitre 5 — Guide Opérationnel & Scripts](../docs/05_GUIDE_FACTORY_ET_SCRIPTS.md) et message d'amorçage IA dans [`00_MESSAGE_INITIAL_IA.md`](../docs/00_MESSAGE_INITIAL_IA.md).
+
+Orchestrateur hybride **Multi-OS <-> Vast.ai GPU (`RTX_5090` / `RTX_4090` / `RTX_3090`)**, QA BrowserOS et utilitaires de stack locale.
 
 ## Modules Principaux
 

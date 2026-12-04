@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-trap 'echo "[ERR] ${BASH_SOURCE[0]}:${LINENO} : ${BASH_COMMAND}" >&2' ERR
+trap 'echo "[ERR] ${BASH_SOURCE[0]:-${0:-bash}}:${LINENO} : ${BASH_COMMAND}" >&2' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ "${SUPERVISOR_LIBRARY_ONLY:-0}" != "1" ] || [ -z "${FACTORY_DIR:-}" ]; then
@@ -12,6 +12,11 @@ LOG_PREFIX="supervisor"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
 load_factory_config "$FACTORY_DIR"
+PROJECT_DIR="$(resolve_target_project_dir "$FACTORY_DIR")"
+IS_EXTERNAL_PROJECT=0
+if [ "$PROJECT_DIR" != "$FACTORY_DIR" ]; then
+  IS_EXTERNAL_PROJECT=1
+fi
 
 CYCLE_FILE="$FACTORY_DIR/.CYCLE_COUNT"
 DONE_FILE="$FACTORY_DIR/.DONE"
@@ -19,7 +24,7 @@ BUDGET_FILE="$FACTORY_DIR/.BUDGET_SPENT_USD"
 STAGNATION_FILE="$FACTORY_DIR/.STAGNATION_COUNT"
 LAST_ERR_FILE="$FACTORY_DIR/.LAST_ERROR_HASH"
 ACTIVE_INST_FILE="$FACTORY_DIR/.ACTIVE_INSTANCE_ID"
-REPORT_FILE="$FACTORY_DIR/docs/CYCLE_REPORT.md"
+REPORT_FILE="$(resolve_doc_path "$FACTORY_DIR/docs" "CYCLE_REPORT.md")"
 HISTORY_DIR="$FACTORY_DIR/logs/history"
 BAD_OFFERS_FILE="$FACTORY_DIR/logs/.bad_vast_offers"
 LOCK_FILE="/tmp/ai-hybrid-factory.lock"
@@ -51,7 +56,10 @@ cleanup() {
   fi
   if [[ -n "${INSTANCE_ID:-}" ]]; then
     echo "[INFO] Destruction garantie de l'instance Vast.ai ${INSTANCE_ID}..."
-    vastai destroy instance "${INSTANCE_ID}" --force >/dev/null 2>&1 || vastai destroy instance "${INSTANCE_ID}" >/dev/null 2>&1 || true
+    vastai destroy instance "${INSTANCE_ID}" -y >/dev/null 2>&1 \
+      || vastai destroy instance "${INSTANCE_ID}" --force >/dev/null 2>&1 \
+      || vastai destroy instance "${INSTANCE_ID}" </dev/null >/dev/null 2>&1 \
+      || true
     INSTANCE_ID=""
     rm -f "$ACTIVE_INST_FILE"
   fi
@@ -77,7 +85,10 @@ cleanup_orphan_instances() {
     orphan="$(tr -d '[:space:]' < "$ACTIVE_INST_FILE" || true)"
     if [ -n "$orphan" ]; then
       warn "Instance Vast.ai orpheline detectee ($orphan) : destruction de securite"
-      vastai destroy instance "$orphan" --force >/dev/null 2>&1 || vastai destroy instance "$orphan" >/dev/null 2>&1 || true
+      vastai destroy instance "$orphan" -y >/dev/null 2>&1 \
+        || vastai destroy instance "$orphan" --force >/dev/null 2>&1 \
+        || vastai destroy instance "$orphan" </dev/null >/dev/null 2>&1 \
+        || true
     fi
     rm -f "$ACTIVE_INST_FILE"
   fi
@@ -158,7 +169,10 @@ check_guards() {
     die ".env.mock manquant"
   fi
   if [ ! -f "$FACTORY_DIR/.env" ]; then
-    die ".env manquant (copier .env.mock ou lancer ./start.sh)"
+    die ".env manquant (copier .env.example ou lancer ./start.sh)"
+  fi
+  if [ ! -d "$PROJECT_DIR" ]; then
+    die "Repertoire projet cible introuvable : $PROJECT_DIR"
   fi
   return 0
 }
@@ -172,14 +186,68 @@ mark_offer_bad() {
   return 0
 }
 
+ensure_vast_ssh_key() {
+  if [ -z "${VAST_API_KEY:-}" ] || [[ "${VAST_API_KEY}" == mock-* ]]; then
+    return 0
+  fi
+  local existing
+  existing="$(vastai show ssh-keys --raw 2>/dev/null || true)"
+  if python3 - "$existing" <<'PY' >/dev/null 2>&1
+import json, sys
+try:
+    keys = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(1)
+ok = isinstance(keys, list) and any(str(k.get("public_key", "")).strip().startswith("ssh-") for k in keys if isinstance(k, dict))
+sys.exit(0 if ok else 1)
+PY
+  then
+    return 0
+  fi
+  local pub_file=""
+  for cand in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_rsa.pub"; do
+    if [ -f "$cand" ]; then
+      pub_file="$cand"
+      break
+    fi
+  done
+  if [ -z "$pub_file" ] && command -v ssh-keygen >/dev/null 2>&1; then
+    mkdir -p "$HOME/.ssh"
+    chmod 700 "$HOME/.ssh"
+    ssh-keygen -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519" >/dev/null 2>&1 || true
+    if [ -f "$HOME/.ssh/id_ed25519.pub" ]; then
+      pub_file="$HOME/.ssh/id_ed25519.pub"
+    fi
+  fi
+  if [ -n "$pub_file" ]; then
+    local pub_val
+    pub_val="$(cat "$pub_file")"
+    vastai create ssh-key "$pub_val" >/dev/null 2>&1 || true
+    log "Cle SSH enregistree sur Vast.ai ($pub_file)"
+  fi
+  return 0
+}
+
 pick_offer() {
-  local raw parsed query
-  query="verified=true reliability>${MIN_RELIABILITY:-0.99} gpu_ram>=${VAST_MIN_VRAM_GB:-24} disk_space>=${VAST_MIN_DISK_GB:-60} inet_down>=${VAST_MIN_INET_DOWN:-800} dph<=${VAST_MAX_DPH:-0.20}"
+  local raw parsed query gpu_filter
+  gpu_filter="$(python3 - "${GPU_QUERY:-}" <<'PY'
+import re, sys
+tokens = [re.sub(r"[\s-]+", "_", t.strip()) for t in re.split(r"[\s,]+", sys.argv[1]) if t.strip()]
+if len(tokens) == 1:
+    print(f"gpu_name={tokens[0]}")
+elif len(tokens) > 1:
+    print("gpu_name in [" + ",".join(tokens) + "]")
+PY
+)"
+  query="verified=true reliability>${MIN_RELIABILITY:-0.99} num_gpus=1 rentable=true direct_port_count>=1 gpu_ram>=${VAST_MIN_VRAM_GB:-24} disk_space>=${VAST_MIN_DISK_GB:-60} inet_down>=${VAST_MIN_INET_DOWN:-800} dph<=${VAST_MAX_DPH:-0.20}"
+  if [ -n "$gpu_filter" ]; then
+    query="${query} ${gpu_filter}"
+  fi
   raw="$(vastai search offers "$query" -o 'dph+' --raw 2>/dev/null || true)"
   if [ -z "$raw" ]; then
     return 1
   fi
-  parsed="$(GPU_QUERY="${GPU_QUERY:-}" MAX_PRICE="${VAST_MAX_DPH:-0.20}" BAD_OFFERS_FILE="$BAD_OFFERS_FILE" python3 - "$raw" <<'PY'
+  parsed="$(GPU_QUERY="${GPU_QUERY:-}" VAST_STRICT_GPU="${VAST_STRICT_GPU:-false}" MAX_PRICE="${VAST_MAX_DPH:-0.20}" BAD_OFFERS_FILE="$BAD_OFFERS_FILE" python3 - "$raw" <<'PY'
 import json, os, re, sys
 from pathlib import Path
 try:
@@ -193,8 +261,12 @@ bad_ids = set()
 if bad_file.exists():
     bad_ids = {ln.strip() for ln in bad_file.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()}
 norm = lambda s: re.sub(r"[\s-]+", "_", str(s).strip()).upper()
-allowed = {norm(g) for g in re.split(r"[\s,]+", os.environ.get("GPU_QUERY", "")) if g.strip()}
+allowed_list = [norm(g) for g in re.split(r"[\s,]+", os.environ.get("GPU_QUERY", "")) if g.strip()]
+allowed = set(allowed_list)
+pref_rank = {g: i for i, g in enumerate(allowed_list)}
 maxp = float(os.environ.get("MAX_PRICE", "0.20"))
+strict_gpu = os.environ.get("VAST_STRICT_GPU", "false").strip().lower() == "true"
+excluded_fallback = ("CMP", "P40", "P100", "K80", "M40", "M60")
 cands = [
     o for o in offers
     if str(o.get("id", "")) not in bad_ids
@@ -202,9 +274,14 @@ cands = [
     and int(o.get("num_gpus", 1)) >= 1
     and (not allowed or norm(o.get("gpu_name", "")) in allowed)
 ]
-if not cands:
-    cands = [o for o in offers if str(o.get("id", "")) not in bad_ids and float(o.get("dph_total", 1e9)) <= maxp]
-cands.sort(key=lambda o: float(o.get("dph_total", 1e9)))
+if not cands and not strict_gpu:
+    cands = [
+        o for o in offers
+        if str(o.get("id", "")) not in bad_ids
+        and float(o.get("dph_total", 1e9)) <= maxp
+        and not any(bad_kw in norm(o.get("gpu_name", "")) for bad_kw in excluded_fallback)
+    ]
+cands.sort(key=lambda o: (pref_rank.get(norm(o.get("gpu_name", "")), 99), float(o.get("dph_total", 1e9))))
 if cands:
     print(f"{cands[0]['id']} {cands[0].get('dph_total', maxp)}")
 PY
@@ -220,11 +297,19 @@ PY
 }
 
 create_instance() {
-  local image="${VAST_IMAGE:-docker.io/pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime}"
+  ensure_vast_ssh_key
+  local image="${VAST_IMAGE:-docker.io/nvidia/cuda:12.8.2-runtime-ubuntu24.04}"
   local disk_gb="${VAST_MIN_DISK_GB:-60}"
   log "Creation de l'instance Vast.ai (image $image, disque ${disk_gb} Go)"
   local create_raw
   create_raw="$(vastai create instance "$OFFER_ID" \
+    --image "$image" \
+    --disk "$disk_gb" \
+    --ssh \
+    --direct \
+    --cancel-unavail \
+    --label "ai-hybrid-factory" \
+    --raw 2>/dev/null || vastai create instance "$OFFER_ID" \
     --image "$image" \
     --disk "$disk_gb" \
     --ssh \
@@ -281,12 +366,20 @@ try:
     d = json.loads(sys.argv[1])
     if isinstance(d, list) and d:
         d = d[0]
-    if d.get("actual_status") == "running" and d.get("ssh_host") and d.get("ssh_port"):
+    st = str(d.get("actual_status") or "").lower()
+    if st in {"exited", "offline", "unknown"}:
+        print(f"__DEAD__ {st}")
+        sys.exit(0)
+    if st == "running" and d.get("ssh_host") and d.get("ssh_port"):
         print(f"{d['ssh_host']} {d['ssh_port']}")
 except Exception:
     pass
 PY
 )"
+      if [[ "$parsed" == __DEAD__* ]]; then
+        warn "Instance $INSTANCE_ID en etat terminal (${parsed#__DEAD__ })"
+        return 1
+      fi
     fi
     if [ -z "$parsed" ]; then
       local url
@@ -387,35 +480,53 @@ sync_dir_pull() {
 }
 
 push_code() {
-  log "Synchronisation aller Hote -> Vast.ai (par repertoire cible, symlinks preserves)"
+  log "Synchronisation aller Hote -> Vast.ai (projet=${PROJECT_DIR}, symlinks preserves)"
   local remote_dir="${REMOTE_WORKDIR:-/workspace}"
-  ssh_cmd "mkdir -p '$remote_dir' '$remote_dir/docs'"
+  local docs_dst="${remote_dir}/docs"
+  if [ "$IS_EXTERNAL_PROJECT" -eq 1 ]; then
+    docs_dst="${remote_dir}/.factory-docs"
+    ssh_cmd "mkdir -p '$remote_dir' '$remote_dir/docs' '$remote_dir/.factory-scripts' '$remote_dir/.factory-docs'"
+  else
+    ssh_cmd "mkdir -p '$remote_dir' '$remote_dir/docs'"
+  fi
 
   local dir
-  for dir in frontend backend harvester infra containers bootstrap control-plane templates mcp-server fossbilling database deploy scripts tests fixtures config; do
-    if [[ -d "$FACTORY_DIR/$dir" ]]; then
-      sync_dir_push "$FACTORY_DIR/${dir}" "${remote_dir}/${dir}"
+  for dir in frontend backend harvester packages infra database e2e examples containers bootstrap control-plane templates mcp-server fossbilling deploy docs scripts tests fixtures config; do
+    if [ "$IS_EXTERNAL_PROJECT" -eq 1 ] && [ "$dir" = "scripts" ]; then
+      if [[ -d "$PROJECT_DIR/scripts" ]]; then
+        sync_dir_push "$PROJECT_DIR/scripts" "${remote_dir}/scripts"
+      fi
+      continue
+    fi
+    if [[ -d "$PROJECT_DIR/$dir" ]]; then
+      sync_dir_push "$PROJECT_DIR/${dir}" "${remote_dir}/${dir}"
     fi
   done
 
+  if [ "$IS_EXTERNAL_PROJECT" -eq 1 ]; then
+    sync_dir_push "$FACTORY_DIR/scripts" "${remote_dir}/.factory-scripts"
+  fi
+
   local file
-  for file in compose.yaml compose.prod.yaml package.json package-lock.json tsconfig.json pyproject.toml .env.example; do
-    if [[ -f "$FACTORY_DIR/$file" ]]; then
-      sync_file_push "$FACTORY_DIR/$file" "${remote_dir}/${file}"
+  for file in compose.yaml compose.prod.yaml compose.test.yaml package.json package-lock.json tsconfig.json pyproject.toml .env.example README.md CONTRIBUTING.md SECURITY.md LICENSE; do
+    if [[ -f "$PROJECT_DIR/$file" ]]; then
+      sync_file_push "$PROJECT_DIR/$file" "${remote_dir}/${file}"
     fi
   done
 
   local doc
-  for doc in WHITE_PAPER.md NEXT_SPRINT.md ARCHITECTURE.md VISUAL_DEFECTS_REPORT.md IMPROVEMENT_AUDIT.md openapi.json CULTURE_COPIER_ET_FAIRE_MIEUX.md; do
-    if [[ -f "$FACTORY_DIR/docs/$doc" ]]; then
-      sync_file_push "$FACTORY_DIR/docs/${doc}" "${remote_dir}/docs/${doc}"
+  for doc in "$FACTORY_DIR"/docs/*.md "$FACTORY_DIR/docs/openapi.json"; do
+    if [[ -f "$doc" ]]; then
+      sync_file_push "$doc" "${docs_dst}/$(basename "$doc")"
     fi
   done
 
-  if [[ -f "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" ]]; then
-    sync_file_push "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" "${remote_dir}/docs/CULTURE_COPIER_ET_FAIRE_MIEUX.md"
-  elif [[ -f "$FACTORY_DIR/culture_et_protocole_copier_et_faire_mieux.md" ]]; then
-    sync_file_push "$FACTORY_DIR/culture_et_protocole_copier_et_faire_mieux.md" "${remote_dir}/docs/CULTURE_COPIER_ET_FAIRE_MIEUX.md"
+  if [[ ! -f "$FACTORY_DIR/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md" ]] && [[ ! -f "$FACTORY_DIR/docs/CULTURE_COPIER_ET_FAIRE_MIEUX.md" ]]; then
+    if [[ -f "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" ]]; then
+      sync_file_push "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" "${docs_dst}/CULTURE_COPIER_ET_FAIRE_MIEUX.md"
+    elif [[ -f "$FACTORY_DIR/culture_et_protocole_copier_et_faire_mieux.md" ]]; then
+      sync_file_push "$FACTORY_DIR/culture_et_protocole_copier_et_faire_mieux.md" "${docs_dst}/CULTURE_COPIER_ET_FAIRE_MIEUX.md"
+    fi
   fi
 
   if [[ -f "$FACTORY_DIR/logs/gpu_memory.json" ]]; then
@@ -423,7 +534,26 @@ push_code() {
     sync_file_push "$FACTORY_DIR/logs/gpu_memory.json" "${remote_dir}/logs/gpu_memory.json" || true
   fi
 
-  sync_file_push "$FACTORY_DIR/.env.mock" "${remote_dir}/.env"
+  if [ "$IS_EXTERNAL_PROJECT" -eq 1 ]; then
+    local merged_mock="$FACTORY_DIR/logs/.vast_remote_app.env"
+    python3 - "$FACTORY_DIR/.env.mock" "$merged_mock" "$remote_dir" <<'PY'
+import sys
+from pathlib import Path
+base = Path(sys.argv[1]).read_text(encoding="utf-8") if Path(sys.argv[1]).exists() else ""
+remote_dir = sys.argv[3]
+extra = (
+    f"\nCMS_MEDIA_DIR={remote_dir}/data/media\n"
+    "CMS_STORAGE_DRIVER=local\n"
+    "EMBEDDING_PROVIDER=mock\n"
+    "ENABLED_PLUGINS=forms\n"
+    "CMS_BOOTSTRAP_ADMIN_TOKEN=rsk_ai_mock_gpu_bootstrap_token\n"
+)
+Path(sys.argv[2]).write_text(base.rstrip() + extra, encoding="utf-8")
+PY
+    sync_file_push "$merged_mock" "${remote_dir}/.env"
+  else
+    sync_file_push "$FACTORY_DIR/.env.mock" "${remote_dir}/.env"
+  fi
   return 0
 }
 
@@ -472,13 +602,18 @@ write_remote_env_file() {
   local remote_dir="$2"
   local model="$3"
   local timeout_gpu="$4"
-  python3 - "$out_file" "$remote_dir" "$model" "$timeout_gpu" <<'PY'
+  local docs_dir="${remote_dir}/docs"
+  if [ "${IS_EXTERNAL_PROJECT:-0}" -eq 1 ]; then
+    docs_dir="${remote_dir}/.factory-docs"
+  fi
+  python3 - "$out_file" "$remote_dir" "$model" "$timeout_gpu" "$docs_dir" <<'PY'
 import os, shlex, sys
 from pathlib import Path
 
-out_path, remote_dir, model, timeout_gpu = sys.argv[1:5]
+out_path, remote_dir, model, timeout_gpu, docs_dir = sys.argv[1:6]
 pairs = {
     "WORKDIR": remote_dir,
+    "FACTORY_DOCS_DIR": docs_dir,
     "TASK_MODE": os.environ.get("TASK_MODE", "code"),
     "CYCLE_TIMEOUT_GPU": timeout_gpu,
     "CYCLE_DURATION_MIN": os.environ.get("CYCLE_DURATION_MIN", "30"),
@@ -550,7 +685,12 @@ run_remote() {
   write_remote_env_file "$local_remote_env" "$remote_dir" "$model" "$timeout_gpu"
   sync_file_push "$local_remote_env" "${remote_dir}/.vast_remote_env"
 
-  if ssh_cmd "cd '${remote_dir}' && bash '${remote_dir}/scripts/run_gpu_task.sh'"; then
+  local remote_runner="${remote_dir}/scripts/run_gpu_task.sh"
+  if [ "${IS_EXTERNAL_PROJECT:-0}" -eq 1 ]; then
+    remote_runner="${remote_dir}/.factory-scripts/run_gpu_task.sh"
+  fi
+
+  if ssh_cmd "cd '${remote_dir}' && bash '${remote_runner}'"; then
     log "Tache GPU terminee normalement"
   else
     warn "Tache GPU terminee en erreur : rapatriement du code avant destruction"
@@ -572,24 +712,42 @@ run_remote() {
 }
 
 snapshot_pre_pull_tests() {
+  local target_root="${PROJECT_DIR:-$FACTORY_DIR}"
   local snap_dir="$FACTORY_DIR/logs/.pre_pull_tests"
   local manifest="$FACTORY_DIR/logs/.pre_pull_tests.sha256"
   rm -rf "$snap_dir" "$manifest"
   mkdir -p "$snap_dir"
-  if [ -d "$FACTORY_DIR/tests/unit" ]; then
-    cp -a "$FACTORY_DIR/tests/unit/." "$snap_dir/" 2>/dev/null || true
-    python3 - "$snap_dir" "$manifest" <<'PY'
-import hashlib, sys
+  python3 - "$target_root" "$snap_dir" "$manifest" <<'PY'
+import hashlib, shutil, sys
 from pathlib import Path
-snap, out = Path(sys.argv[1]), Path(sys.argv[2])
+
+root, snap, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+test_roots = [
+    root / "tests" / "unit",
+    root / "backend" / "tests",
+    root / "harvester" / "tests",
+    root / "frontend" / "tests",
+]
+pkgs = root / "packages"
+if pkgs.is_dir():
+    for pkg in sorted(pkgs.iterdir()):
+        if (pkg / "tests").is_dir():
+            test_roots.append(pkg / "tests")
+
 lines = []
-for p in sorted(snap.rglob("*")):
-    if p.is_file() and p.name != ".gitkeep":
-        digest = hashlib.sha256(p.read_bytes()).hexdigest()
-        lines.append(f"{digest} {p.relative_to(snap)}")
+for tdir in test_roots:
+    if not tdir.is_dir():
+        continue
+    for p in sorted(tdir.rglob("*")):
+        if p.is_file() and p.name != ".gitkeep":
+            rel = p.relative_to(root)
+            dst = snap / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, dst)
+            digest = hashlib.sha256(p.read_bytes()).hexdigest()
+            lines.append(f"{digest} {rel.as_posix()}")
 out.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 PY
-  fi
   return 0
 }
 
@@ -597,6 +755,7 @@ verify_no_test_tamper() {
   if [ "${AUTO_ROLLBACK_ON_TAMPER:-true}" != "true" ]; then
     return 0
   fi
+  local target_root="${PROJECT_DIR:-$FACTORY_DIR}"
   local snap_dir="$FACTORY_DIR/logs/.pre_pull_tests"
   local manifest="$FACTORY_DIR/logs/.pre_pull_tests.sha256"
   if [ ! -f "$manifest" ]; then
@@ -607,7 +766,7 @@ verify_no_test_tamper() {
     if [ -z "$rel" ]; then
       continue
     fi
-    cur_file="$FACTORY_DIR/tests/unit/$rel"
+    cur_file="$target_root/$rel"
     if [ ! -e "$cur_file" ]; then
       warn "Suppression de test preexistant detectee ($rel) : restauration"
       mkdir -p "$(dirname "$cur_file")"
@@ -629,14 +788,19 @@ verify_no_test_tamper() {
 }
 
 pull_back() {
-  log "Rapatriement cible Vast.ai -> Hote et verification des symlinks"
+  log "Rapatriement cible Vast.ai -> Hote (${PROJECT_DIR}) et verification des symlinks"
   local remote_dir="${REMOTE_WORKDIR:-/workspace}"
   snapshot_pre_pull_tests
 
+  local dirs=(frontend backend harvester packages infra database e2e examples docs containers bootstrap control-plane templates mcp-server fossbilling deploy tests)
+  if [ "${IS_EXTERNAL_PROJECT:-0}" -eq 0 ] || [ "${GPU_ALLOW_SCRIPTS_EDIT:-false}" = "true" ]; then
+    dirs+=(scripts)
+  fi
+
   local dir
-  for dir in frontend backend harvester infra containers bootstrap control-plane templates mcp-server fossbilling database deploy scripts tests; do
-    if [[ -d "$FACTORY_DIR/$dir" ]]; then
-      sync_dir_pull "${remote_dir}/${dir}" "$FACTORY_DIR/${dir}"
+  for dir in "${dirs[@]}"; do
+    if [[ -d "$PROJECT_DIR/$dir" ]]; then
+      sync_dir_pull "${remote_dir}/${dir}" "$PROJECT_DIR/${dir}"
     fi
   done
 
@@ -646,8 +810,8 @@ pull_back() {
     ssh_cmd "tar -C '${remote_dir}/logs' -cf - ." | tar -C "$FACTORY_DIR/logs" -xf - || true
   fi
 
-  if [[ -d "$FACTORY_DIR/harvester" ]] && [[ -d "$FACTORY_DIR/backend/src/db" ]]; then
-    ensure_symlink_or_copy "../backend/src/db" "$FACTORY_DIR/harvester/shared-db" "$FACTORY_DIR/backend/src/db"
+  if [[ -d "$PROJECT_DIR/harvester" ]] && [[ -d "$PROJECT_DIR/backend/src/db" ]]; then
+    ensure_symlink_or_copy "../backend/src/db" "$PROJECT_DIR/harvester/shared-db" "$PROJECT_DIR/backend/src/db"
   fi
 
   verify_no_test_tamper
@@ -670,7 +834,10 @@ flush_instance_cost() {
 destroy_instance() {
   if [ -n "${INSTANCE_ID:-}" ]; then
     log "Destruction immediate de l'instance Vast.ai $INSTANCE_ID"
-    vastai destroy instance "$INSTANCE_ID" --force >/dev/null 2>&1 || vastai destroy instance "$INSTANCE_ID" >/dev/null 2>&1 || true
+    vastai destroy instance "$INSTANCE_ID" -y >/dev/null 2>&1 \
+      || vastai destroy instance "$INSTANCE_ID" --force >/dev/null 2>&1 \
+      || vastai destroy instance "$INSTANCE_ID" </dev/null >/dev/null 2>&1 \
+      || true
     flush_instance_cost
     CYCLE_START_EPOCH=0
     WARM_CYCLE_USED=0
@@ -745,29 +912,29 @@ run_integration() {
   {
     echo "# Rapport de cycle $(date -u +%Y-%m-%dT%H:%M:%SZ) (cycle $cycle_num)"
     echo
-    echo "- Mode : \`$TASK_MODE\` | Modele GPU : \`${OLLAMA_MODEL:-qwen2.5-coder:32b}\` | Budget cumule : \`$(budget_spent) USD\`"
+    echo "- Projet cible : \`$PROJECT_DIR\` | Mode : \`$TASK_MODE\` | Modele GPU : \`${OLLAMA_MODEL:-qwen2.5-coder:32b}\` | Budget cumule : \`$(budget_spent) USD\`"
     echo
 
-    if [ -x "$FACTORY_DIR/stop.sh" ]; then
-      "$FACTORY_DIR/stop.sh" || true
-    elif [ -f "$FACTORY_DIR/compose.yaml" ] && [ -f "$SCRIPT_DIR/compose-lib.sh" ]; then
+    if [ -x "$PROJECT_DIR/stop.sh" ]; then
+      (cd "$PROJECT_DIR" && ./stop.sh) || true
+    elif [ -f "$PROJECT_DIR/compose.yaml" ] && [ -f "$SCRIPT_DIR/compose-lib.sh" ]; then
       # shellcheck source=compose-lib.sh
       source "$SCRIPT_DIR/compose-lib.sh"
-      compose_down || true
+      COMPOSE_FILE="$PROJECT_DIR/compose.yaml" compose_down || true
     fi
 
-    if [ -x "$FACTORY_DIR/start.sh" ]; then
-      if "$FACTORY_DIR/start.sh"; then
+    if [ -x "$PROJECT_DIR/start.sh" ]; then
+      if (cd "$PROJECT_DIR" && ./start.sh); then
         stack_started=1
         echo "- Stack locale Podman rootless (./start.sh) : demarree"
       else
         status="ECHEC"
         echo "- Stack locale Podman rootless (./start.sh) : ECHEC du demarrage"
       fi
-    elif [ -f "$FACTORY_DIR/compose.yaml" ] && [ -f "$SCRIPT_DIR/compose-lib.sh" ]; then
+    elif [ -f "$PROJECT_DIR/compose.yaml" ] && [ -f "$SCRIPT_DIR/compose-lib.sh" ]; then
       # shellcheck source=compose-lib.sh
       source "$SCRIPT_DIR/compose-lib.sh"
-      if compose_up; then
+      if COMPOSE_FILE="$PROJECT_DIR/compose.yaml" compose_up; then
         stack_started=1
         echo "- Stack locale Compose : demarree"
       else
@@ -778,58 +945,72 @@ run_integration() {
       echo "- Stack locale : aucune configuration compose.yaml/start.sh detectee"
     fi
 
-    if [ -f "$FACTORY_DIR/.env" ]; then
+    if [ -f "$PROJECT_DIR/.env" ]; then
       set -a
       # shellcheck disable=SC1091
-      source "$FACTORY_DIR/.env"
+      source "$PROJECT_DIR/.env"
       set +a
       echo "- Ports actifs recharges : API=${API_PORT:-3000}, HARVESTER=${HARVESTER_PORT:-3001}, DB=${DB_PORT:-5432}, REDIS=${REDIS_PORT:-6379}, WEB=${PORT:-8081}"
     fi
     echo
 
-    if [ -d "$FACTORY_DIR/tests/integration" ]; then
+    if [ -f "$PROJECT_DIR/scripts/ci-local.sh" ]; then
+      if (cd "$PROJECT_DIR" && bash scripts/ci-local.sh); then
+        echo "- Suite locale ci-local.sh : OK"
+      else
+        status="ECHEC"
+        echo "- Suite locale ci-local.sh : ECHEC"
+      fi
+    fi
+
+    if [ -f "$PROJECT_DIR/package.json" ] && grep -q '"test:integration"' "$PROJECT_DIR/package.json"; then
+      local pg_user="${POSTGRES_USER:-postgres}"
+      local pg_pass="${POSTGRES_PASSWORD:-postgres_password}"
+      local pg_db="${POSTGRES_DB:-universal_db}"
+      local host_db_url="postgres://${pg_user}:${pg_pass}@127.0.0.1:${DB_PORT:-5432}/${pg_db}"
+      local host_redis_url="redis://127.0.0.1:${REDIS_PORT:-6379}"
+      if (cd "$PROJECT_DIR" && DATABASE_URL="$host_db_url" REDIS_URL="$host_redis_url" npm run test:integration); then
+        echo "- Tests d'integration Node/TS (npm run test:integration) : OK"
+      else
+        status="ECHEC"
+        echo "- Tests d'integration Node/TS (npm run test:integration) : ECHEC"
+      fi
+    elif [ -d "$PROJECT_DIR/tests/integration" ]; then
       local ts_tests=()
       while IFS= read -r tf; do
         if [ -n "$tf" ]; then
           ts_tests+=("$tf")
         fi
-      done < <(find "$FACTORY_DIR/tests/integration" -type f \( -name '*.test.ts' -o -name '*.test.mts' -o -name '*.test.mjs' \) | sort)
+      done < <(find "$PROJECT_DIR/tests/integration" -type f \( -name '*.test.ts' -o -name '*.test.mts' -o -name '*.test.mjs' \) | sort)
 
-      if [ "${#ts_tests[@]}" -gt 0 ]; then
-        if [ -f "$FACTORY_DIR/package.json" ] && grep -q '"test:integration"' "$FACTORY_DIR/package.json"; then
-          if npm run test:integration; then
-            echo "- Tests d'integration Node/TS (npm run test:integration) : OK"
-          else
-            status="ECHEC"
-            echo "- Tests d'integration Node/TS (npm run test:integration) : ECHEC"
-          fi
-        elif command -v npx >/dev/null 2>&1; then
-          if npx tsx --test "${ts_tests[@]}"; then
-            echo "- Tests d'integration Node/TS (tsx --test) : OK"
-          else
-            status="ECHEC"
-            echo "- Tests d'integration Node/TS (tsx --test) : ECHEC"
-          fi
+      if [ "${#ts_tests[@]}" -gt 0 ] && command -v npx >/dev/null 2>&1; then
+        if (cd "$PROJECT_DIR" && npx tsx --test "${ts_tests[@]}"); then
+          echo "- Tests d'integration Node/TS (tsx --test) : OK"
+        else
+          status="ECHEC"
+          echo "- Tests d'integration Node/TS (tsx --test) : ECHEC"
         fi
       fi
+    fi
 
+    if [ -d "$PROJECT_DIR/tests/integration" ]; then
       local py_tests=()
       while IFS= read -r pf; do
         if [ -n "$pf" ]; then
           py_tests+=("$pf")
         fi
-      done < <(find "$FACTORY_DIR/tests/integration" -maxdepth 2 -name 'test_*.py' | sort)
+      done < <(find "$PROJECT_DIR/tests/integration" -maxdepth 2 -name 'test_*.py' | sort)
 
       if [ "${#py_tests[@]}" -gt 0 ]; then
         if python3 -c 'import pytest' >/dev/null 2>&1; then
-          if python3 -m pytest tests/integration -q; then
+          if (cd "$PROJECT_DIR" && python3 -m pytest tests/integration -q); then
             echo "- Tests d'integration Python (pytest) : OK"
           else
             status="ECHEC"
             echo "- Tests d'integration Python (pytest) : ECHEC"
           fi
         else
-          if python3 -m unittest discover -s tests/integration -p 'test_*.py' -q; then
+          if (cd "$PROJECT_DIR" && python3 -m unittest discover -s tests/integration -p 'test_*.py' -q); then
             echo "- Tests d'integration Python (unittest) : OK"
           else
             status="ECHEC"
@@ -840,38 +1021,44 @@ run_integration() {
     fi
 
     if [ -f "$SCRIPT_DIR/anonymize_fixtures.py" ]; then
-      FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/anonymize_fixtures.py" --workdir "$FACTORY_DIR"
+      FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/anonymize_fixtures.py" --workdir "$PROJECT_DIR"
     fi
 
     if [ "$TASK_MODE" = "code" ] && [ "${BROWSEROS_ENABLED:-auto}" != "false" ] && [ -f "$SCRIPT_DIR/localhost_browseros_qa.sh" ]; then
-      if LOCALHOST_URL="http://localhost:${PORT:-8081}" bash "$SCRIPT_DIR/localhost_browseros_qa.sh"; then
-        echo "- QA Localhost & BrowserOS : OK (voir docs/VISUAL_DEFECTS_REPORT.md)"
+      local vis_doc
+      vis_doc="$(basename "$(resolve_doc_path "$FACTORY_DIR/docs" "VISUAL_DEFECTS_REPORT.md")")"
+      if TARGET_PROJECT_DIR="$PROJECT_DIR" LOCALHOST_URL="http://localhost:${PORT:-8081}" bash "$SCRIPT_DIR/localhost_browseros_qa.sh"; then
+        echo "- QA Localhost & BrowserOS : OK (voir docs/$vis_doc)"
       else
         status="ECHEC"
-        echo "- QA Localhost & BrowserOS : ECHEC (voir docs/VISUAL_DEFECTS_REPORT.md)"
+        echo "- QA Localhost & BrowserOS : ECHEC (voir docs/$vis_doc)"
       fi
     fi
 
     if [ "${CONTINUOUS_IMPROVEMENT_ENABLED:-true}" = "true" ] && [ -f "$SCRIPT_DIR/improvement_loop.py" ]; then
-      if FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/improvement_loop.py" --workdir "$FACTORY_DIR" --sync; then
-        echo "- Boucle d'amelioration constante : synchronisee (docs/IMPROVEMENT_AUDIT.md)"
+      local audit_doc
+      audit_doc="$(basename "$(resolve_doc_path "$FACTORY_DIR/docs" "IMPROVEMENT_AUDIT.md")")"
+      if FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/improvement_loop.py" --workdir "$PROJECT_DIR" --factory-dir "$FACTORY_DIR" --sync; then
+        echo "- Boucle d'amelioration constante : synchronisee (docs/$audit_doc)"
       else
         echo "- Boucle d'amelioration constante : avertissement"
       fi
     fi
 
     if [ "${HOST_PLANNER_MODE:-auto}" != "off" ] && [ -f "$SCRIPT_DIR/neo_doc_planner.py" ]; then
-      FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/neo_doc_planner.py" --workdir "$FACTORY_DIR" || true
-      echo "- Concepteur documentaire Gemini Neon (${NEO_REASONING_EFFORT:-high}) : NEXT_SPRINT.md mis a jour"
+      local sprint_doc
+      sprint_doc="$(basename "$(resolve_doc_path "$FACTORY_DIR/docs" "NEXT_SPRINT.md")")"
+      FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/neo_doc_planner.py" --workdir "$PROJECT_DIR" --factory-dir "$FACTORY_DIR" || true
+      echo "- Concepteur documentaire Gemini Neon (${NEO_REASONING_EFFORT:-high}) : $sprint_doc mis a jour"
     fi
 
     if [ "$stack_started" -eq 1 ] && [ "${STOP_LOCALHOST_AFTER_QA:-true}" = "true" ]; then
-      if [ -x "$FACTORY_DIR/stop.sh" ]; then
-        "$FACTORY_DIR/stop.sh" >/dev/null 2>&1 || true
+      if [ -x "$PROJECT_DIR/stop.sh" ]; then
+        (cd "$PROJECT_DIR" && ./stop.sh) >/dev/null 2>&1 || true
       elif [ -f "$SCRIPT_DIR/compose-lib.sh" ]; then
         # shellcheck source=compose-lib.sh
         source "$SCRIPT_DIR/compose-lib.sh"
-        compose_down >/dev/null 2>&1 || true
+        COMPOSE_FILE="$PROJECT_DIR/compose.yaml" compose_down >/dev/null 2>&1 || true
       fi
       echo "- Stack locale : arretee proprement"
     fi
@@ -892,24 +1079,24 @@ auto_git_checkpoint() {
   if [ "${AUTO_GIT_COMMIT:-true}" != "true" ]; then
     return 0
   fi
-  if ! git -C "$FACTORY_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    warn "Aucun depot git dans $FACTORY_DIR : checkpoint ignore"
+  if ! git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    warn "Aucun depot git dans $PROJECT_DIR : checkpoint ignore"
     return 0
   fi
   local branch="${GIT_WORK_BRANCH:-ai-auto-improve}"
   if [ -n "$branch" ]; then
-    git -C "$FACTORY_DIR" checkout -B "$branch" -q || warn "Impossible de basculer sur la branche $branch"
+    git -C "$PROJECT_DIR" checkout -B "$branch" -q || warn "Impossible de basculer sur la branche $branch"
   fi
-  if [ -z "$(git -C "$FACTORY_DIR" config user.name || true)" ]; then
-    git -C "$FACTORY_DIR" config user.name "ai-hybrid-factory"
-    git -C "$FACTORY_DIR" config user.email "factory@localhost"
+  if [ -z "$(git -C "$PROJECT_DIR" config user.name || true)" ]; then
+    git -C "$PROJECT_DIR" config user.name "ai-hybrid-factory"
+    git -C "$PROJECT_DIR" config user.email "factory@localhost"
   fi
-  if git -C "$FACTORY_DIR" status --porcelain | grep -q .; then
-    git -C "$FACTORY_DIR" add -A
-    git -C "$FACTORY_DIR" commit -q -m "cycle $(current_cycle "$CYCLE_FILE"): auto-update (integration + QA)" || warn "git commit en echec"
+  if git -C "$PROJECT_DIR" status --porcelain | grep -q .; then
+    git -C "$PROJECT_DIR" add -A
+    git -C "$PROJECT_DIR" commit -q -m "cycle $(current_cycle "$CYCLE_FILE"): auto-update (integration + QA)" || warn "git commit en echec"
     if [ "${AUTO_GIT_PUSH:-false}" = "true" ] && [ -n "$branch" ]; then
-      if git -C "$FACTORY_DIR" remote get-url origin >/dev/null 2>&1; then
-        git -C "$FACTORY_DIR" push -u origin "$branch" -q || warn "git push echoue"
+      if git -C "$PROJECT_DIR" remote get-url origin >/dev/null 2>&1; then
+        git -C "$PROJECT_DIR" push -u origin "$branch" -q || warn "git push echoue"
       else
         warn "AUTO_GIT_PUSH=true mais aucun remote origin configure"
       fi
@@ -970,7 +1157,7 @@ run_single_cycle() {
   result="$(run_integration)"
   bump_cycle
   auto_git_checkpoint
-  log "Cycle termine (resultat : $result). Rapport : docs/CYCLE_REPORT.md"
+  log "Cycle termine (resultat : $result). Rapport : docs/$(basename "$REPORT_FILE")"
   return 0
 }
 
@@ -1037,6 +1224,6 @@ main() {
   return 0
 }
 
-if [ "${SUPERVISOR_LIBRARY_ONLY:-0}" != "1" ]; then
+if [ "${SUPERVISOR_LIBRARY_ONLY:-0}" != "1" ] && [ "${BASH_SOURCE[0]:-}" = "${0:-}" ]; then
   main "$@"
 fi

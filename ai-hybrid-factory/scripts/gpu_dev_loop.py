@@ -15,6 +15,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from env_loader import resolve_doc_file  # noqa: E402
 from gpu_context import (  # noqa: E402
     SHARED_SYSTEM_PREFIX,
     chat_completion,
@@ -62,7 +63,10 @@ ALLOWED_TOP_DIRS = (
     "frontend",
     "backend",
     "harvester",
+    "packages",
     "infra",
+    "database",
+    "e2e",
     "containers",
     "bootstrap",
     "control-plane",
@@ -143,7 +147,12 @@ def _step_sync_sql(env: dict[str, str]) -> tuple[bool, list[str]]:
     if (WORKDIR / "node_modules" / ".bin" / "drizzle-kit").exists() or (backend_dir / "node_modules" / ".bin" / "drizzle-kit").exists():
         cmd, cwd = ["npx", "--workspace=backend", "drizzle-kit", "push", "--force"], WORKDIR
     elif (backend_dir / "src" / "db" / "migrate.ts").exists():
-        cmd, cwd = ["npx", "tsx", "src/db/migrate.ts"], backend_dir
+        cmd, cwd = [
+            "npx",
+            "tsx",
+            "-e",
+            "import * as m from './src/db/migrate.ts'; import { closeDb } from './src/db/client.ts'; if (typeof m.runMigrations === 'function') { await m.runMigrations(); } if (typeof closeDb === 'function') { await closeDb(); }",
+        ], backend_dir
     else:
         return True, []
 
@@ -151,41 +160,67 @@ def _step_sync_sql(env: dict[str, str]) -> tuple[bool, list[str]]:
     return sql_ok, ([sql_out] if not sql_ok else [])
 
 
+def _has_npm_script(pkg_json: Path, script_name: str) -> bool:
+    if not pkg_json.exists():
+        return False
+    try:
+        data = json.loads(pkg_json.read_text(encoding="utf-8"))
+        return script_name in (data.get("scripts") or {})
+    except Exception:
+        return False
+
+
 def _step_unit_tests(env: dict[str, str]) -> tuple[bool, list[str]]:
     unit_dir = WORKDIR / "tests" / "unit"
-    if not unit_dir.exists():
-        return True, ["Aucun dossier tests/unit"]
-
     outputs: list[str] = []
     overall_ok = True
 
-    py_tests = sorted(p for p in unit_dir.glob("test_*.py") if p.is_file())
-    if py_tests:
-        if subprocess.run([sys.executable, "-c", "import pytest"], capture_output=True).returncode == 0:
-            py_cmd = [sys.executable, "-m", "pytest", "tests/unit", "-q"]
-        else:
-            py_cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests/unit", "-p", "test_*.py", "-v"]
-        py_ok, py_out = run_cmd(py_cmd, WORKDIR, env, CMD_TIMEOUT_SEC, "py-unit")
-        if py_out:
-            outputs.append(py_out)
-        if not py_ok:
-            overall_ok = False
-
-    ts_tests = sorted(list(unit_dir.rglob("*.test.ts")) + list(unit_dir.rglob("*.test.mts")) + list(unit_dir.rglob("*.test.mjs")))
-    if ts_tests and shutil.which("npx") and has_node_deps(WORKDIR, WORKDIR / "backend"):
-        ts_ok, ts_out = run_cmd(["npx", "tsx", "--test", *[str(p) for p in ts_tests]], WORKDIR, env, CMD_TIMEOUT_SEC, "ts-unit")
-        if ts_out:
-            outputs.append(ts_out)
-        if not ts_ok:
-            overall_ok = False
-
-    for item in sorted(unit_dir.iterdir()):
-        if item.is_file() and os.access(item, os.X_OK) and not item.name.endswith((".py", ".ts", ".mts", ".mjs")):
-            sh_ok, sh_out = run_cmd([str(item)], WORKDIR, env, CMD_TIMEOUT_SEC, f"bin:{item.name}")
-            if sh_out:
-                outputs.append(sh_out)
-            if not sh_ok:
+    if unit_dir.exists():
+        py_tests = sorted(p for p in unit_dir.glob("test_*.py") if p.is_file())
+        if py_tests:
+            if subprocess.run([sys.executable, "-c", "import pytest"], capture_output=True).returncode == 0:
+                py_cmd = [sys.executable, "-m", "pytest", "tests/unit", "-q"]
+            else:
+                py_cmd = [sys.executable, "-m", "unittest", "discover", "-s", "tests/unit", "-p", "test_*.py", "-v"]
+            py_ok, py_out = run_cmd(py_cmd, WORKDIR, env, CMD_TIMEOUT_SEC, "py-unit")
+            if py_out:
+                outputs.append(py_out)
+            if not py_ok:
                 overall_ok = False
+
+        ts_tests = sorted(list(unit_dir.rglob("*.test.ts")) + list(unit_dir.rglob("*.test.mts")) + list(unit_dir.rglob("*.test.mjs")))
+        if ts_tests and shutil.which("npx") and has_node_deps(WORKDIR, WORKDIR / "backend"):
+            ts_ok, ts_out = run_cmd(["npx", "tsx", "--test", *[str(p) for p in ts_tests]], WORKDIR, env, CMD_TIMEOUT_SEC, "ts-unit")
+            if ts_out:
+                outputs.append(ts_out)
+            if not ts_ok:
+                overall_ok = False
+
+        for item in sorted(unit_dir.iterdir()):
+            if item.is_file() and os.access(item, os.X_OK) and not item.name.endswith((".py", ".ts", ".mts", ".mjs")):
+                sh_ok, sh_out = run_cmd([str(item)], WORKDIR, env, CMD_TIMEOUT_SEC, f"bin:{item.name}")
+                if sh_out:
+                    outputs.append(sh_out)
+                if not sh_ok:
+                    overall_ok = False
+
+    if shutil.which("npm"):
+        for ws in ("backend", "harvester", "frontend"):
+            ws_dir = WORKDIR / ws
+            if (ws_dir / "tests").is_dir() and has_node_deps(WORKDIR, ws_dir) and _has_npm_script(ws_dir / "package.json", "test"):
+                ws_ok, ws_out = run_cmd(["npm", "test", "--workspace", ws], WORKDIR, env, CMD_TIMEOUT_SEC, f"test:{ws}")
+                if ws_out:
+                    outputs.append(ws_out)
+                if not ws_ok:
+                    overall_ok = False
+        root_pkg = WORKDIR / "package.json"
+        for extra_script in ("test:cli", "test:sdui"):
+            if _has_npm_script(root_pkg, extra_script) and has_node_deps(WORKDIR, WORKDIR):
+                ex_ok, ex_out = run_cmd(["npm", "run", extra_script], WORKDIR, env, CMD_TIMEOUT_SEC, extra_script)
+                if ex_out:
+                    outputs.append(ex_out)
+                if not ex_ok:
+                    overall_ok = False
 
     return overall_ok, [o for o in outputs if o] or ["Aucun test unitaire execute"]
 
@@ -298,13 +333,18 @@ def _is_safe_target(
     if top == "harvester" and len(norm.parts) >= 2 and norm.parts[1] == "shared-db":
         return False, f"Lien symbolique shared-db protege (editer backend/src/db/) : {rel_path}"
     roots = allowed_roots if allowed_roots is not None else ALLOWED_TOP_DIRS
-    if top in roots:
-        return True, ""
-    if len(norm.parts) >= 2 and norm.parts[0] == "tests" and norm.parts[1] == "unit":
+    is_test_path = (
+        (len(norm.parts) >= 2 and norm.parts[0] == "tests" and norm.parts[1] == "unit")
+        or (len(norm.parts) >= 2 and norm.parts[0] in {"backend", "harvester", "frontend"} and norm.parts[1] == "tests")
+        or (len(norm.parts) >= 3 and norm.parts[0] == "packages" and norm.parts[2] == "tests")
+    )
+    if is_test_path:
         if PROTECT_TESTS and str(norm) in existing_tests:
             return False, f"Modification de test preexistant bloquee (GPU_PROTECT_TESTS=true) : {rel_path}"
         if not ALLOW_NEW_TESTS and str(norm) not in existing_tests:
             return False, f"Creation de nouveau test bloquee : {rel_path}"
+        return True, ""
+    if top in roots:
         return True, ""
     return False, f"Repertoire cible interdit : {rel_path}"
 
@@ -439,12 +479,23 @@ def main() -> int:
     gpu_budget_sec = _parse_duration_sec(env_cfg.get("CYCLE_TIMEOUT_GPU", ""), max(cycle_min * 60 - 240, 120))
     soft_deadline = start_ts + max(gpu_budget_sec - margin_sec, 60)
 
-    unit_dir = WORKDIR / "tests" / "unit"
-    existing_tests = (
-        {str(p.relative_to(WORKDIR)) for p in unit_dir.rglob("*") if p.is_file() and p.name != ".gitkeep"}
-        if unit_dir.exists()
-        else set()
-    )
+    test_roots = [
+        WORKDIR / "tests" / "unit",
+        WORKDIR / "backend" / "tests",
+        WORKDIR / "harvester" / "tests",
+        WORKDIR / "frontend" / "tests",
+    ]
+    pkgs_dir = WORKDIR / "packages"
+    if pkgs_dir.is_dir():
+        for pkg in pkgs_dir.iterdir():
+            if (pkg / "tests").is_dir():
+                test_roots.append(pkg / "tests")
+    existing_tests: set[str] = set()
+    for tdir in test_roots:
+        if tdir.exists():
+            existing_tests.update(
+                str(p.relative_to(WORKDIR)) for p in tdir.rglob("*") if p.is_file() and p.name != ".gitkeep"
+            )
 
     active_domains = [d for d in ("backend", "harvester", "frontend", "control-plane", "mcp-server") if (WORKDIR / d).is_dir()]
     if MULTIAGENT_ENABLED and (FORCE_MULTIAGENT or len(active_domains) >= 2):
@@ -480,7 +531,8 @@ def main() -> int:
         ok, output = run_unit_tests()
         log(f"Iteration {iteration}/{MAX_LOOP_ITER} : verifications={'OK' if ok else 'ECHEC'}")
 
-        if ok and not (WORKDIR / "docs" / "NEXT_SPRINT.md").exists():
+        docs_env = Path(os.environ.get("FACTORY_DOCS_DIR", str(WORKDIR / "docs")))
+        if ok and not resolve_doc_file(WORKDIR / "docs", "NEXT_SPRINT.md").exists() and not resolve_doc_file(docs_env, "NEXT_SPRINT.md").exists():
             _write_summary("success", iteration, all_changed, "Verifications initiales OK")
             return 0
 

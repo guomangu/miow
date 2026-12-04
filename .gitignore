@@ -1,0 +1,15 @@
+# Projet cible a developper (depot Git independant, separe de la structure de dev)
+/realstackCMS/
+
+# Secrets & environnements locaux a la racine
+/.env
+/.env.*
+!/.env.example
+
+# Journaux & caches Python
+*.log
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/

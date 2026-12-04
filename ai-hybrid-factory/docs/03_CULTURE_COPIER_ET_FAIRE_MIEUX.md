@@ -1,4 +1,6 @@
-# PROTOCOLE STRATÉGIQUE : LA CULTURE DU « COPIER ET FAIRE MIEUX »
+# Chapitre 3 — Protocole Stratégique : La Culture du « Copier et Faire Mieux »
+
+> **Chapitre 3 sur 9** · [← Chapitre 2](./02_CAHIER_DES_CHARGES_BOUCLE_IA.md) · [Chapitre 4 →](./04_ARCHITECTURE.md) · [Message Initial IA](./00_MESSAGE_INITIAL_IA.md)
 
 > **Directive Système pour Agent de Développement Autonome**  
 > **Objectif :** Transformer un dépôt personnel en référence de sa niche par l'analyse systématique de projets concurrents **similaires (même niche / même sujet)**, l'extraction multi-facettes de leurs meilleures idées (concepts, UI, UX, catégories de fonctionnalités, connexions aux services tiers, workflows utilisateurs, architecture, robustesse, performance et qualité) et leur transmutation itérative (« style Akira ») sans jamais altérer l'ADN du projet initial.

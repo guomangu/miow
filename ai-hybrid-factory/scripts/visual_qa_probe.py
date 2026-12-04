@@ -23,7 +23,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from env_loader import load_factory_env  # noqa: E402
+from env_loader import load_factory_env, resolve_doc_file  # noqa: E402
 from gpu_context import urlopen_no_proxy  # noqa: E402
 
 TEMPLATE_LEAK_RE = re.compile(r"\{\{[^}]+\}\}")
@@ -648,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
     if rendered_probe:
         (logs_dir / "browseros_run_ready.js").write_text(rendered_probe, encoding="utf-8")
 
-    update_visual_report(docs_dir / "VISUAL_DEFECTS_REPORT.md", summary)
+    update_visual_report(resolve_doc_file(docs_dir, "VISUAL_DEFECTS_REPORT.md", for_write=True), summary)
 
     print(
         f"[visual-qa] {summary['localhost_status']} | routes={len(routes)} | defauts_auto={summary['total_defects']}"

@@ -633,6 +633,98 @@ printf '%s|%s' "$OFFER_ID" "$OLLAMA_FALLBACK_MODELS"
             self.assertEqual(p_git.returncode, 0)
             self.assertIn("Modifications locales non commitees", p_git.stderr)
 
+    def test_target_project_dir_and_strict_vast_filters(self) -> None:
+        supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            factory = root / "factory"
+            target = root / "external_proj"
+            (factory / "config").mkdir(parents=True)
+            (factory / "logs" / "history").mkdir(parents=True)
+            (target / "backend" / "tests").mkdir(parents=True)
+            (factory / "config" / "factory.conf").write_text('TARGET_PROJECT_DIR="../external_proj"\nGPU_QUERY="RTX_5090"\nVAST_STRICT_GPU="true"\nVAST_MAX_DPH="0.75"\n', encoding="utf-8")
+            (factory / ".env").write_text("", encoding="utf-8")
+
+            resolved = env_loader.resolve_target_project_dir(factory)
+            self.assertEqual(resolved, target.resolve())
+
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            offers_json = json.dumps([
+                {"id": 10, "dph_total": 0.17, "num_gpus": 1, "gpu_name": "RTX 3090"},
+                {"id": 20, "dph_total": 0.55, "num_gpus": 1, "gpu_name": "RTX 5090"},
+            ])
+            query_log = root / "vast_queries.txt"
+            (bin_dir / "vastai").write_text(
+                f"#!/usr/bin/env bash\n"
+                f"echo \"$*\" >> '{query_log}'\n"
+                f"if [ \"$1\" = \"search\" ]; then printf '%s\\n' '{offers_json}'; exit 0; fi\n"
+                f"if [ \"$1\" = \"show\" ] && [ \"$2\" = \"instance\" ]; then echo '{{\"actual_status\":\"exited\"}}'; exit 0; fi\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "vastai").chmod(0o755)
+            cmd = f"""
+export PATH="{bin_dir}:$PATH"
+export SUPERVISOR_LIBRARY_ONLY=1
+export FACTORY_DIR="{factory}"
+source "{supervisor_path}"
+pick_offer
+printf 'PROJECT=%s|OFFER=%s\n' "$PROJECT_DIR" "$OFFER_ID"
+INSTANCE_ID=999
+SSH_TIMEOUT_SEC=30
+if wait_for_ssh; then echo "SHOULD_FAIL_FAST"; exit 1; fi
+INSTANCE_ID=""
+echo "FAIL_FAST_OK"
+"""
+            proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            self.assertIn(f"PROJECT={target.resolve()}|OFFER=20", proc.stdout)
+            self.assertIn("FAIL_FAST_OK", proc.stdout)
+            self.assertIn("gpu_name=RTX_5090", query_log.read_text(encoding="utf-8"))
+
+    def test_numbered_doc_chapters_resolution_python_and_bash(self) -> None:
+        import improvement_loop
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = root / "docs"
+            docs.mkdir()
+            (root / "config").mkdir()
+            (root / "logs").mkdir()
+            (root / "backend").mkdir()
+            (root / "backend" / "app.ts").write_text("export const v = 1\n", encoding="utf-8")
+            (root / "config" / "factory.conf").write_text("", encoding="utf-8")
+            (root / ".env").write_text("HOST_PLANNER_MODE=deterministic\n", encoding="utf-8")
+
+            # Sans chapitres numerotes -> repli legacy
+            self.assertEqual(env_loader.resolve_doc_file(docs, "NEXT_SPRINT.md", for_write=True).name, "NEXT_SPRINT.md")
+
+            # Avec chapitres numerotes 00..09 -> resolution sur les chapitres
+            (docs / "00_MESSAGE_INITIAL_IA.md").write_text("# Init IA\n", encoding="utf-8")
+            (docs / "01_WHITE_PAPER.md").write_text("# Ch1\n", encoding="utf-8")
+            (docs / "03_CULTURE_COPIER_ET_FAIRE_MIEUX.md").write_text("# Ch3\nS=(I*A)/E\n", encoding="utf-8")
+            (docs / "04_ARCHITECTURE.md").write_text("# Ch4\n", encoding="utf-8")
+
+            self.assertEqual(env_loader.resolve_doc_file(docs, "WHITE_PAPER.md").name, "01_WHITE_PAPER.md")
+            self.assertEqual(env_loader.resolve_doc_file(docs, "NEXT_SPRINT.md", for_write=True).name, "07_NEXT_SPRINT.md")
+
+            self.assertEqual(neo_doc_planner.main(["--workdir", str(root)]), 0)
+            self.assertTrue((docs / "07_NEXT_SPRINT.md").exists())
+            self.assertFalse((docs / "NEXT_SPRINT.md").exists())
+            self.assertIn("CULTURE_COPIER_ET_FAIRE_MIEUX", (root / "logs" / "neo_planner_context.txt").read_text(encoding="utf-8"))
+
+            self.assertEqual(improvement_loop.main(["--workdir", str(root), "--sync", "--update-sprint"]), 0)
+            self.assertTrue((docs / "06_IMPROVEMENT_AUDIT.md").exists())
+            self.assertFalse((docs / "IMPROVEMENT_AUDIT.md").exists())
+
+            common_sh = SCRIPTS_DIR / "common.sh"
+            bash_res = subprocess.run(
+                ["bash", "-c", f'source "{common_sh}"; basename "$(resolve_doc_path "{docs}" "CYCLE_REPORT.md")"'],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(bash_res.stdout.strip(), "08_CYCLE_REPORT.md")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

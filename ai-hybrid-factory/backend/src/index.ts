@@ -7,7 +7,23 @@ import { closeQueues } from './lib/queue.js'
 
 const port = parsePort(process.env.API_PORT, 3000)
 
-const applied = await runMigrations()
+async function runMigrationsWithRetry(maxAttempts = 30, delayMs = 1000): Promise<string[]> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await runMigrations()
+    } catch (error) {
+      const code = (error as { code?: string })?.code
+      const transient = code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === '57P03' || code === 'EAI_AGAIN'
+      if (!transient || attempt >= maxAttempts) throw error
+      if (attempt === 1) {
+        console.warn(`[backend] En attente de PostgreSQL (${code}) avant migrations...`)
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs))
+    }
+  }
+}
+
+const applied = await runMigrationsWithRetry()
 if (applied.length > 0) {
   console.log(`[backend] Migrations appliquees : ${applied.join(', ')}`)
 }

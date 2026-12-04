@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import os
 import shutil
 import subprocess
 import tempfile
@@ -71,7 +72,7 @@ def _create_shadow_sandbox(workdir: Path, sandbox: Path, scope: tuple[str, ...])
             if lnk.exists():
                 shutil.rmtree(lnk, ignore_errors=True)
             lnk.symlink_to("../backend/src/db")
-    for fname in ("package.json", "tsconfig.json", ".env"):
+    for fname in ("package.json", "package-lock.json", "tsconfig.json", ".env"):
         src_f = workdir / fname
         if src_f.exists():
             shutil.copy2(src_f, sandbox / fname)
@@ -280,7 +281,11 @@ def run_multiagent_session(
                     try:
                         import improvement_loop  # noqa: E402
 
-                        improvement_loop.main(["--workdir", str(workdir), "--sync", "--update-sprint"])
+                        docs_env = os.environ.get("FACTORY_DOCS_DIR", "").strip()
+                        imp_args = ["--workdir", str(workdir), "--sync", "--update-sprint"]
+                        if docs_env:
+                            imp_args.extend(["--factory-dir", str(Path(docs_env).parent)])
+                        improvement_loop.main(imp_args)
                     except Exception:
                         pass
                     exp_sprint = plan_micro_sprint(

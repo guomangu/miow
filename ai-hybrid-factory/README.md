@@ -1,8 +1,10 @@
 # ai-hybrid-factory
 
-Architecture unifiee de boucle de developpement IA hybride (**Hote Multi-OS Linux/macOS/Windows <-> GPU dedie Vast.ai configurable <-> Git**), integree nativement au monorepo **Expo / Hono / Harvester** et compatible avec la stack VPS **`iCMSVPS` / `cms-host-platform`**.
+> **[POUR TOUTE INTELLIGENCE ARTIFICIELLE]** : Avant toute action, lisez d'abord [`docs/00_MESSAGE_INITIAL_IA.md`](docs/00_MESSAGE_INITIAL_IA.md), puis suivez les chapitres ordonnés [`01`](./docs/01_WHITE_PAPER.md) à [`09`](./docs/09_VISUAL_DEFECTS_REPORT.md) dans [`docs/`](./docs/).
 
-> Voir le manifeste complet du stack optimal (Qualite / Prix / Temps) dans [../README.md](../README.md), le modele d'environnement dans [.env.example](.env.example) et la reference technique dans [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Architecture unifiee de boucle de developpement IA hybride (**Hote Multi-OS Linux/macOS/Windows <-> GPU dedie Vast.ai configurable <-> Git**), integree nativement au monorepo **Expo / Hono / Harvester** et compatible avec la stack externe **`realstackCMS` (`TARGET_PROJECT_DIR`)** et **`iCMSVPS`**.
+
+> Voir le sommaire général dans [../README.md](../README.md), le modele d'environnement dans [.env.example](.env.example), le guide scripts dans [docs/05_GUIDE_FACTORY_ET_SCRIPTS.md](docs/05_GUIDE_FACTORY_ET_SCRIPTS.md) et la reference technique dans [docs/04_ARCHITECTURE.md](docs/04_ARCHITECTURE.md).
 
 ## Architecture des Roles IA & Services
 
@@ -35,7 +37,7 @@ ai-hybrid-factory/
 ├── start.ps1 / stop.ps1          # Wrappers natifs Windows PowerShell
 ├── package.json                  # Workspaces Node (frontend, backend, harvester)
 ├── config/factory.conf           # Valeurs par defaut surchargeables par .env
-├── docs/                         # WHITE_PAPER.md, ARCHITECTURE.md, NEXT_SPRINT.md, openapi.json, rapports
+├── docs/                         # 00_MESSAGE_INITIAL_IA.md, Chapitres 01..09 & openapi.json
 ├── fixtures/example/             # sample_response.json anonymise
 ├── frontend/                     # Expo ~57, Theme, AtomicActionCard, agentProps/CustomEvent, offline-queue DLQ
 ├── backend/                      # Hono ^4.13, Zod ^4.6, Drizzle ^0.45, GeoHash-6, security/rate-limit, /openapi.json
@@ -60,9 +62,10 @@ cd ai-hybrid-factory
 ./stop.sh
 
 # 3. Generer/verifier le contrat OpenAPI & lancer les tests unitaires
-node scripts/generate_openapi.mjs --check
+npm run typecheck
+npm run test:unit
 python3 -m unittest discover -s tests/unit -p 'test_*.py' -v
-node --experimental-strip-types --test tests/unit/contracts.test.ts
+node scripts/generate_openapi.mjs --check
 
 # 4. Boucle hybride Multi-OS <-> Vast.ai (1 cycle ou mode autonome multi-heures)
 scripts/vast_supervisor.sh
@@ -71,7 +74,7 @@ scripts/antigravity_hook.sh --qa          # QA localhost + BrowserOS + audit Cop
 node scripts/reset_project.mjs --dry-run  # Previsualiser la reinitialisation d'etat runtime
 ```
 
-## Garanties Critiques (Voir `docs/ARCHITECTURE.md`)
+## Garanties Critiques (Voir `docs/04_ARCHITECTURE.md` et `docs/00_MESSAGE_INITIAL_IA.md`)
 
 - **Zero-Secret on GPU :** jamais de `.env` local, de `data/` ou de secrets dans `EXPO_PUBLIC_*`.
 - **Symlink `harvester/shared-db` :** preserve par `rsync -az` (sans `-L`), verifie apres rapatriement et monte en lecture seule (`./backend/src/db:/app/shared-db:ro,z`) dans `compose.yaml`.

@@ -1,0 +1,75 @@
+# Chapitre 5 — Guide Opérationnel de la Factory & Référence des Scripts
+
+> **Chapitre 5 sur 9** — Vue pratique complète de [`ai-hybrid-factory/`](../) : installation multi-OS, variables `.env`, commandes quotidiennes, cycle autonome GPU et inventaire détaillé de [`scripts/`](../scripts/).  
+> Références précédentes : [Chapitre 1 (`01_WHITE_PAPER.md`)](./01_WHITE_PAPER.md) · [Chapitre 4 (`04_ARCHITECTURE.md`)](./04_ARCHITECTURE.md).
+
+---
+
+## 1. Architecture des Rôles & Services
+
+- **Hôte Multi-OS (Linux Fedora/Debian, macOS, Windows -> Secrets, Intégration & QA BrowserOS) :**
+  - Détient exclusivement les secrets et paramètres globaux dans `.env` (`TARGET_PROJECT_DIR`, temps de cycle, durée totale, GPU cible, clés API).
+  - Exécute la stack conteneurisée Podman rootless ou Docker Desktop ([`compose.yaml`](../compose.yaml), `./start.sh` / `.\start.ps1`, `./stop.sh` / `.\stop.ps1`) avec réallocation automatique des ports (`scripts/select-ports.sh`) et contournement des ports privilégiés `< 1024`.
+  - Exécute les tests d'intégration réels, anonymise `fixtures/`, pilote la QA **BrowserOS neo** et génère des cahiers des charges massifs ([`improvement_loop.py`](../scripts/improvement_loop.py), [`neo_doc_planner.py`](../scripts/neo_doc_planner.py)).
+- **Worker GPU Vast.ai (`GPU_QUERY` — Multi-Agent Itératif « Akira ») :**
+  - Reçoit uniquement le code non sensible, les documents de pilotage (`00..09`) et `.env.mock` (jamais `.env`), démarre **PostgreSQL 16 + PostGIS** (+ `pgvector` si requis) et **Redis 7** nativement ([`run_gpu_task.sh`](../scripts/run_gpu_task.sh)).
+  - Maintient **un modèle unique résident en VRAM** (`OLLAMA_NUM_PARALLEL=3` ou vLLM) pour exécuter :
+    1. `GPU Sprint Planner` ([`gpu_planner.py`](../scripts/gpu_planner.py)) : découpe en micro-sprints et active l'expansion itérative tant qu'il reste du budget temps cycle.
+    2. `Contract Gate` + Workers parallèles ([`gpu_multiagent.py`](../scripts/gpu_multiagent.py), [`gpu_transactions.py`](../scripts/gpu_transactions.py)) : verrouille le schéma et OpenAPI puis travaille par sandboxes disjointes avec préfixe KV-cache partagé et isolation DB/Redis TCP.
+    3. Boucle *Zéro Erreur* + `QA & Security Auditor` ([`gpu_runners.py`](../scripts/gpu_runners.py)) : arrêt propre `os.killpg`, captures runtime, `PolicyGuard`, `apply_flexible_edit`, `StuckDetector`, merge transactionnel et re-audit QA (`logs/qa_feedback.md`).
+
+---
+
+## 2. Configuration Principale ([`.env.example`](../.env.example))
+
+| Catégorie | Variables clés | Rôle |
+| :--- | :--- | :--- |
+| **Cible externe** | `TARGET_PROJECT_DIR` | Chemin du projet cible (ex. `../realstackCMS`), vide = monorepo intégré |
+| **Cycle & durée** | `CYCLE_DURATION_MIN`, `CYCLE_GPU_MARGIN_MIN`, `CYCLE_TIMEOUT_GPU`, `AUTONOMOUS_MAX_HOURS`, `MAX_CYCLES`, `MAX_BUDGET_USD` | Calibre les tranches GPU et l'enveloppe budgétaire/horaire |
+| **GPU & LLM** | `GPU_QUERY`, `VAST_STRICT_GPU`, `VAST_MIN_VRAM_GB`, `VAST_MAX_DPH`, `VAST_MIN_DISK_GB`, `VAST_MIN_INET_DOWN`, `VAST_IMAGE`, `OLLAMA_MODEL` | Sélection matérielle Vast.ai stricte et modèle résident VRAM |
+| **Session chaude** | `GPU_REUSE_WARM_INSTANCE`, `GPU_MAX_WARM_CYCLES`, `GPU_CHECKPOINT_INTERVAL_SEC` | Réutilisation d'instance entre cycles + checkpoints périodiques |
+| **Clés & sujet** | `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `PROJECT_SUBJECT`, `COMPETITOR_REPOS` | Identifiants hôte uniquement + cadrage produit |
+
+---
+
+## 3. Commandes Essentielles
+
+```bash
+# 1. Installation et validation multi-OS (Windows PowerShell : .\install.ps1)
+cd /home/gamo/Bureau/Dev
+./install.sh
+
+# 2. Démarrer / arrêter la stack locale de la factory (Windows : .\start.ps1 / .\stop.ps1)
+cd /home/gamo/Bureau/Dev/ai-hybrid-factory
+./start.sh
+./stop.sh
+
+# 3. Vérifications statiques, OpenAPI et tests unitaires de la factory
+npm run typecheck
+npm run test:unit
+python3 -m unittest discover -s tests/unit -p 'test_*.py' -v
+node scripts/generate_openapi.mjs --check
+
+# 4. Planification, QA BrowserOS & supervision Vast.ai
+bash scripts/antigravity_hook.sh --qa        # QA localhost + audit Copier et Faire Mieux
+bash scripts/antigravity_hook.sh --improve   # Actualise 06_IMPROVEMENT_AUDIT.md
+bash scripts/antigravity_hook.sh --plan      # Régénère 07_NEXT_SPRINT.md
+bash scripts/vast_supervisor.sh              # Exécute 1 cycle GPU
+bash scripts/vast_supervisor.sh --autonomous # Exécute toute l'enveloppe AUTONOMOUS_MAX_HOURS
+node scripts/reset_project.mjs --dry-run     # Prévisualiser la réinitialisation pour un nouveau projet
+```
+
+---
+
+## 4. Inventaire des Scripts ([`scripts/`](../scripts/))
+
+- **Supervision Hôte :** `vast_supervisor.sh`, `antigravity_hook.sh`, `neo_doc_planner.py`, `improvement_loop.py`, `anonymize_fixtures.py`, `reset_project.mjs`.
+- **Exécution GPU Multi-Agent :** `run_gpu_task.sh`, `gpu_dev_loop.py`, `gpu_multiagent.py`, `gpu_transactions.py`, `gpu_planner.py`, `gpu_context.py`, `gpu_runners.py`, `repo_map.py`.
+- **QA & Contrats :** `localhost_browseros_qa.sh`, `visual_qa_probe.py`, `browseros_visual_probe.js`, `generate_openapi.mjs`.
+- **Cycle de vie App & Socle partagé :** `common.sh`, `env_loader.py`, `ensure-dependencies.sh`, `prepare-environment.sh`, `select-ports.sh`, `sync-urls.sh`, `compose-lib.sh`, `wait-up.sh`, `git-update.sh`, `serve-static.mjs`.
+
+## 5. Règles Bash Impératives (`set -euo pipefail`)
+
+- Toujours écrire `${BASH_SOURCE[0]:-${0:-bash}}` dans les `trap ... ERR`.
+- Jamais de `| head` dans un pipeline (piège `#30`, SIGPIPE `141`) ni de `A && B` en dernière ligne de fonction (piège `#31`, `errexit`).
+- Éviter les collisions de variables globales (`SCRIPT_DIR` vs `FACTORY_ROOT` / `_ENSURE_DEPS_DIR`) dans les scripts sourcés.

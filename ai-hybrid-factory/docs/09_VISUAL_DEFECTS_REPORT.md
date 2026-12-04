@@ -1,4 +1,6 @@
-# Rapport des Defauts Visuels & QA BrowserOS (Localhost)
+# Chapitre 9 — Rapport des Défauts Visuels & QA BrowserOS (Localhost)
+
+> **Chapitre 9 sur 9** · [← Chapitre 8](./08_CYCLE_REPORT.md) · [Message Initial IA](./00_MESSAGE_INITIAL_IA.md)
 
 Document vivant recensant les essais interactifs du frontend Expo Web (`scripts/serve-static.mjs` / `./start.sh`) sur `localhost` avec **BrowserOS neo**.
 

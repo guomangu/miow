@@ -10,6 +10,7 @@ LOG_PREFIX="browseros-qa"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
 load_factory_config "$FACTORY_DIR"
+PROJECT_DIR="$(resolve_target_project_dir "$FACTORY_DIR")"
 
 BROWSEROS_ENABLED="${BROWSEROS_ENABLED:-auto}"
 LOCALHOST_URL="${LOCALHOST_URL:-http://localhost:${PORT:-8081}}"
@@ -32,12 +33,12 @@ cleanup_localhost() {
     rm -f "$PID_FILE"
   fi
   if [ "$STOP_LOCALHOST_AFTER_QA" = "true" ] && [ "$STARTED_COMPOSE" -eq 1 ]; then
-    if [ -x "$FACTORY_DIR/stop.sh" ]; then
-      "$FACTORY_DIR/stop.sh" >/dev/null 2>&1 || true
+    if [ -x "$PROJECT_DIR/stop.sh" ]; then
+      (cd "$PROJECT_DIR" && ./stop.sh) >/dev/null 2>&1 || true
     elif [ -f "$SCRIPT_DIR/compose-lib.sh" ]; then
       # shellcheck source=compose-lib.sh
       source "$SCRIPT_DIR/compose-lib.sh"
-      compose_down >/dev/null 2>&1 || true
+      COMPOSE_FILE="$PROJECT_DIR/compose.yaml" compose_down >/dev/null 2>&1 || true
     fi
   fi
   return 0
@@ -62,7 +63,7 @@ has_web_target() {
   if [ -n "$LOCALHOST_START_CMD" ]; then
     return 0
   fi
-  if [ -f "$FACTORY_DIR/compose.yaml" ] || [ -f "$FACTORY_DIR/frontend/package.json" ] || [ -f "$FACTORY_DIR/frontend/dist/index.html" ] || [ -f "$SCRIPT_DIR/serve-static.mjs" ]; then
+  if [ -f "$PROJECT_DIR/compose.yaml" ] || [ -f "$PROJECT_DIR/frontend/package.json" ] || [ -f "$PROJECT_DIR/frontend/dist/index.html" ] || [ -f "$SCRIPT_DIR/serve-static.mjs" ]; then
     return 0
   fi
   if is_localhost_up; then
@@ -95,14 +96,14 @@ start_localhost_stack() {
     return 0
   fi
 
-  if [ -x "$FACTORY_DIR/start.sh" ] && [ -f "$FACTORY_DIR/compose.yaml" ]; then
-    log "Demarrage de la stack via ./start.sh pour QA BrowserOS"
-    if "$FACTORY_DIR/start.sh"; then
+  if [ -x "$PROJECT_DIR/start.sh" ] && [ -f "$PROJECT_DIR/compose.yaml" ]; then
+    log "Demarrage de la stack via ./start.sh pour QA BrowserOS ($PROJECT_DIR)"
+    if (cd "$PROJECT_DIR" && ./start.sh); then
       STARTED_COMPOSE=1
-      if [ -f "$FACTORY_DIR/.env" ]; then
+      if [ -f "$PROJECT_DIR/.env" ]; then
         set -a
         # shellcheck disable=SC1091
-        source "$FACTORY_DIR/.env"
+        source "$PROJECT_DIR/.env"
         set +a
         LOCALHOST_URL="http://localhost:${PORT:-8081}"
       fi
@@ -114,7 +115,7 @@ start_localhost_stack() {
     local port
     port="$(python3 -c 'import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.port or 8081)' "$LOCALHOST_URL")"
     log "Serveur statique Node sur $LOCALHOST_URL (scripts/serve-static.mjs)"
-    PORT="$port" RS_API_BASE_URL="${RS_API_BASE_URL:-http://localhost:${API_PORT:-3000}}" node "$SCRIPT_DIR/serve-static.mjs" >/dev/null 2>&1 &
+    PORT="$port" FRONTEND_DIST_DIR="$PROJECT_DIR/frontend/dist" RS_API_BASE_URL="${RS_API_BASE_URL:-http://localhost:${API_PORT:-3000}}" node "$SCRIPT_DIR/serve-static.mjs" >/dev/null 2>&1 &
     STARTED_BG_PID=$!
     printf '%s\n' "$STARTED_BG_PID" > "$PID_FILE"
     return 0
@@ -164,7 +165,9 @@ main() {
       fi
     fi
     log "Sonde localhost OK. Manifeste BrowserOS pret : logs/browseros_audit_manifest.json"
-    log "Rapport visuel mis a jour : docs/VISUAL_DEFECTS_REPORT.md"
+    local vis_doc
+    vis_doc="$(basename "$(resolve_doc_path "$FACTORY_DIR/docs" "VISUAL_DEFECTS_REPORT.md")")"
+    log "Rapport visuel mis a jour : docs/$vis_doc"
     return 0
   else
     log "Serveur localhost indisponible sur $LOCALHOST_URL"

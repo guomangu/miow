@@ -18,7 +18,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from env_loader import load_factory_env  # noqa: E402
+from env_loader import load_factory_env, resolve_doc_file  # noqa: E402
 from gpu_context import urlopen_no_proxy  # noqa: E402
 
 GEMINI_DEFAULT_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -41,6 +41,7 @@ SYSTEM_PROMPT = (
 
 def _find_culture_doc(workdir: Path) -> Path | None:
     for cand in (
+        resolve_doc_file(workdir / "docs", "CULTURE_COPIER_ET_FAIRE_MIEUX.md"),
         workdir / "docs" / "CULTURE_COPIER_ET_FAIRE_MIEUX.md",
         workdir / "culture_et_protocole_copier_et_faire_mieux.md",
         workdir.parent / "culture_et_protocole_copier_et_faire_mieux.md",
@@ -81,7 +82,7 @@ def _has_real_files(directory: Path) -> bool:
 
 
 def _has_codebase_files(workdir: Path) -> bool:
-    for sub in ("backend", "harvester", "frontend", "control-plane", "bootstrap", "mcp-server", "containers"):
+    for sub in ("backend", "harvester", "frontend", "packages", "control-plane", "bootstrap", "mcp-server", "containers"):
         if _has_real_files(workdir / sub):
             return True
     return False
@@ -216,16 +217,22 @@ def call_neo_cli(env: dict[str, str], context_file: Path) -> dict | None:
     return None
 
 
-def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
+def build_deterministic_plan(workdir: Path, env: dict[str, str], factory_dir: Path | None = None) -> dict:
     """Genere un NEXT_SPRINT.md propre et exploitable sans API distante."""
-    cycle_report = _read_bounded(workdir / "docs" / "CYCLE_REPORT.md", 3000)
-    qa_json_path = workdir / "logs" / "localhost_qa.json"
-    qa_fb_path = workdir / "logs" / "qa_feedback.md"
-    gpu_summary_path = workdir / "logs" / "gpu_cycle_summary.json"
-    audit_path = workdir / "docs" / "IMPROVEMENT_AUDIT.md"
+    fdir = factory_dir or workdir
+    cycle_report = _read_bounded(resolve_doc_file(fdir / "docs", "CYCLE_REPORT.md"), 3000)
+    qa_json_path = fdir / "logs" / "localhost_qa.json"
+    qa_fb_path = fdir / "logs" / "qa_feedback.md"
+    gpu_summary_path = fdir / "logs" / "gpu_cycle_summary.json"
+    audit_path = resolve_doc_file(fdir / "docs", "IMPROVEMENT_AUDIT.md")
 
     has_code = _has_codebase_files(workdir)
-    has_tests = _has_real_files(workdir / "tests" / "unit")
+    has_tests = (
+        _has_real_files(workdir / "tests" / "unit")
+        or _has_real_files(workdir / "backend" / "tests")
+        or _has_real_files(workdir / "frontend" / "tests")
+        or _has_real_files(workdir / "harvester" / "tests")
+    )
 
     defects: list[str] = []
     if qa_json_path.exists():
@@ -356,15 +363,17 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str]) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Concepteur documentaire Gemini Neon High (hote)")
     parser.add_argument("--workdir", default=os.environ.get("FACTORY_DIR", "."))
+    parser.add_argument("--factory-dir", default=None)
     args = parser.parse_args(argv)
 
     workdir = Path(args.workdir).resolve()
-    env = load_factory_env(workdir)
+    factory_dir = Path(args.factory_dir).resolve() if args.factory_dir else workdir
+    env = load_factory_env(factory_dir)
     planner_mode = env.get("HOST_PLANNER_MODE", "auto").lower()
     neo_model = env.get("NEO_MODEL", "gemini-neon")
     effort = env.get("NEO_REASONING_EFFORT", "high")
 
-    culture_path = _find_culture_doc(workdir)
+    culture_path = _find_culture_doc(factory_dir) or _find_culture_doc(workdir)
     culture_text = _read_bounded(culture_path, 7500) if culture_path else "(protocole Copier et Faire Mieux absent)"
     runtime_cfg = (
         f"CYCLE_DURATION_MIN={env.get('CYCLE_DURATION_MIN', '30')}\n"
@@ -375,23 +384,38 @@ def main(argv: list[str] | None = None) -> int:
         f"COMPETITOR_REPOS={env.get('COMPETITOR_REPOS', '')}"
     )
 
+    wp_path = resolve_doc_file(workdir / "docs", "WHITE_PAPER.md")
+    if not wp_path.exists():
+        wp_path = resolve_doc_file(factory_dir / "docs", "WHITE_PAPER.md")
+    proj_overview = _read_bounded(wp_path, 3500)
+    if proj_overview == "(absent)" or (workdir / "docs" / "00_sommaire.md").exists():
+        extra_docs = "\n\n".join(
+            _read_bounded(workdir / "docs" / rel, 2500)
+            for rel in ("00_sommaire.md", "07_avancement_tests.md", "13_plan_audit_phases.md")
+            if (workdir / "docs" / rel).exists()
+        )
+        if extra_docs:
+            proj_overview = extra_docs
+
+    init_doc = factory_dir / "docs" / "00_MESSAGE_INITIAL_IA.md"
     context_blob = "\n\n".join(
         [
             "=== ENV_TIMING_AND_SUBJECT ===\n" + runtime_cfg,
+            "=== MESSAGE_INITIAL_IA ===\n" + _read_bounded(init_doc, 2500),
             "=== CULTURE_COPIER_ET_FAIRE_MIEUX ===\n" + culture_text,
-            "=== WHITE_PAPER ===\n" + _read_bounded(workdir / "docs" / "WHITE_PAPER.md", 3500),
+            "=== WHITE_PAPER ===\n" + proj_overview,
             "=== OPENAPI_CONTRACT ===\n" + _read_bounded(workdir / "docs" / "openapi.json", 3000),
-            "=== GPU_MEMORY ===\n" + _read_bounded(workdir / "logs" / "gpu_memory.json", 2500),
-            "=== CYCLE_REPORT ===\n" + _read_bounded(workdir / "docs" / "CYCLE_REPORT.md", 3500),
-            "=== QA_FEEDBACK ===\n" + _read_bounded(workdir / "logs" / "qa_feedback.md", 2500),
-            "=== GPU_CYCLE_SUMMARY ===\n" + _read_bounded(workdir / "logs" / "gpu_cycle_summary.json", 1500),
-            "=== VISUAL_DEFECTS_REPORT ===\n" + _read_bounded(workdir / "docs" / "VISUAL_DEFECTS_REPORT.md", 3500),
-            "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(workdir / "docs" / "IMPROVEMENT_AUDIT.md", 3500),
-            "=== ARCHITECTURE ===\n" + _read_bounded(workdir / "docs" / "ARCHITECTURE.md", 3500),
+            "=== GPU_MEMORY ===\n" + _read_bounded(factory_dir / "logs" / "gpu_memory.json", 2500),
+            "=== CYCLE_REPORT ===\n" + _read_bounded(resolve_doc_file(factory_dir / "docs", "CYCLE_REPORT.md"), 3500),
+            "=== QA_FEEDBACK ===\n" + _read_bounded(factory_dir / "logs" / "qa_feedback.md", 2500),
+            "=== GPU_CYCLE_SUMMARY ===\n" + _read_bounded(factory_dir / "logs" / "gpu_cycle_summary.json", 1500),
+            "=== VISUAL_DEFECTS_REPORT ===\n" + _read_bounded(resolve_doc_file(factory_dir / "docs", "VISUAL_DEFECTS_REPORT.md"), 3500),
+            "=== IMPROVEMENT_AUDIT ===\n" + _read_bounded(resolve_doc_file(factory_dir / "docs", "IMPROVEMENT_AUDIT.md"), 3500),
+            "=== ARCHITECTURE ===\n" + _read_bounded(resolve_doc_file(factory_dir / "docs", "ARCHITECTURE.md"), 3500),
             "=== GIT ===\n" + _git_recent_diff(workdir),
         ]
     )
-    logs_dir = workdir / "logs"
+    logs_dir = factory_dir / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     ctx_file = logs_dir / "neo_planner_context.txt"
     ctx_file.write_text(context_blob, encoding="utf-8")
@@ -415,16 +439,17 @@ def main(argv: list[str] | None = None) -> int:
                 plan = None
 
     if plan is None:
-        plan = build_deterministic_plan(workdir, env)
+        plan = build_deterministic_plan(workdir, env, factory_dir=factory_dir)
         used_mode = plan.get("mode", "deterministic-fallback")
 
     sprint_md = str(plan.get("next_sprint_md", "")).strip()
     if sprint_md:
-        (workdir / "docs" / "NEXT_SPRINT.md").write_text(sprint_md + "\n", encoding="utf-8")
+        (factory_dir / "docs").mkdir(parents=True, exist_ok=True)
+        resolve_doc_file(factory_dir / "docs", "NEXT_SPRINT.md", for_write=True).write_text(sprint_md + "\n", encoding="utf-8")
 
     arch_note = str(plan.get("architecture_note", "")).strip()
     if arch_note:
-        arch_path = workdir / "docs" / "ARCHITECTURE.md"
+        arch_path = resolve_doc_file(factory_dir / "docs", "ARCHITECTURE.md", for_write=True)
         existing = arch_path.read_text(encoding="utf-8") if arch_path.exists() else "# Architecture vivante\n"
         arch_path.write_text(
             existing.rstrip() + f"\n\n### Mise a jour Gemini Neon ({time.strftime('%Y-%m-%d %H:%M')})\n{arch_note}\n",
@@ -433,7 +458,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if plan.get("done") and env.get("AUTO_MARK_DONE", "false").lower() == "true":
         reason = str(plan.get("done_reason", "Objectifs atteints")).strip()
-        (workdir / ".DONE").write_text(reason + "\n", encoding="utf-8")
+        (factory_dir / ".DONE").write_text(reason + "\n", encoding="utf-8")
         print(f"[neo-planner] Marqueur .DONE cree : {reason}")
 
     (logs_dir / "neo_planner_last_run.json").write_text(

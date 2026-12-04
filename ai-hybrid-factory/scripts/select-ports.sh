@@ -19,7 +19,7 @@ select_ports() {
 
   local updates
   updates="$(python3 - "$env_file" <<'PY'
-import re, socket, sys
+import os, re, socket, sys
 from pathlib import Path
 
 env_path = Path(sys.argv[1])
@@ -40,7 +40,21 @@ defaults = [
     ("PORT", 8081),
 ]
 
+def unpriv_min_port() -> int:
+    if os.geteuid() == 0:
+        return 1
+    p = Path("/proc/sys/net/ipv4/ip_unprivileged_port_start")
+    try:
+        if p.exists():
+            return max(1, int(p.read_text(encoding="utf-8").strip()))
+    except Exception:
+        pass
+    return 1024
+
+
 def is_free(port: int) -> bool:
+    if port < unpriv_min_port():
+        return False
     for host in ("127.0.0.1", "0.0.0.0"):
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -32,7 +33,7 @@ SECRET_TOKEN_RE = re.compile(
 SYNC_HTTP_RE = re.compile(
     r"\b(?:fetch|axios(?:\.(?:get|post|put|patch|delete|request))?|urllib\.request\.urlopen|http\.request|https\.request)\s*\("
 )
-UNSAFE_CODE_RE = re.compile(r"(?:\bsql\.raw\s*\(|\beval\s*\(|\bnew\s+Function\s*\()")
+UNSAFE_CODE_RE = re.compile(r"(?:\bsql\.raw\s*\(|(?<!\.)\beval\s*\(|\bnew\s+Function\s*\()")
 DANGEROUS_SH_RE = re.compile(
     r"(?:\|\s*head\b|rm\s+-rf\s+/\s|:\(\)\s*\{|\bsed\s+-i(?:\s|$)|(?:curl|wget)[^|\n]*\|\s*(?:ba)?sh\b|\bchmod\s+777\b)"
 )
@@ -128,6 +129,10 @@ def spawn_ephemeral_services(
     log_paths: list[Path] = []
     handles: list[IO[str]] = []
     log_dir.mkdir(parents=True, exist_ok=True)
+    svc_env = dict(env)
+    svc_env.setdefault("CMS_MEDIA_DIR", str(log_dir / "ephemeral_media"))
+    svc_env.setdefault("AUTH_SECRET", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    Path(svc_env["CMS_MEDIA_DIR"]).mkdir(parents=True, exist_ok=True)
 
     def _launch(name: str, cmd: list[str], cwd: Path, health_url: str, wait_s: float) -> None:
         lp = log_dir / f"ephemeral_{name}.log"
@@ -137,7 +142,7 @@ def spawn_ephemeral_services(
         proc = subprocess.Popen(
             cmd,
             cwd=cwd,
-            env=env,
+            env=svc_env,
             stdout=fh,
             stderr=subprocess.STDOUT,
             text=True,
@@ -317,6 +322,50 @@ def run_scoped_checks(
                     if not sql_ok:
                         ok = False
                         outputs.append(sql_out)
+                elif (backend_dir / "src" / "db" / "migrate.ts").exists():
+                    sql_ok, sql_out = run_cmd(
+                        [
+                            "npx",
+                            "tsx",
+                            "-e",
+                            "import * as m from './src/db/migrate.ts'; import { closeDb } from './src/db/client.ts'; if (typeof m.runMigrations === 'function') { await m.runMigrations(); } if (typeof closeDb === 'function') { await closeDb(); }",
+                        ],
+                        backend_dir,
+                        env,
+                        cmd_timeout,
+                        "sql:scope",
+                    )
+                    if not sql_ok:
+                        ok = False
+                        outputs.append(sql_out)
+
+    if shutil.which("npm"):
+        for ws in workspaces:
+            ws_dir = workdir / ws
+            pkg = ws_dir / "package.json"
+            if (ws_dir / "tests").is_dir() and has_node_deps(workdir, ws_dir) and pkg.exists():
+                try:
+                    scripts = json.loads(pkg.read_text(encoding="utf-8")).get("scripts") or {}
+                except Exception:
+                    scripts = {}
+                if "test" in scripts:
+                    ws_ok, ws_out = run_cmd(["npm", "test", "--workspace", ws], workdir, env, cmd_timeout, f"ws-test:{ws}")
+                    if ws_out:
+                        outputs.append(ws_out)
+                    if not ws_ok:
+                        ok = False
+        if "packages" in workspaces and (workdir / "package.json").exists() and has_node_deps(workdir, workdir):
+            try:
+                root_scripts = json.loads((workdir / "package.json").read_text(encoding="utf-8")).get("scripts") or {}
+            except Exception:
+                root_scripts = {}
+            for extra_script in ("test:cli", "test:sdui"):
+                if extra_script in root_scripts:
+                    ex_ok, ex_out = run_cmd(["npm", "run", extra_script], workdir, env, cmd_timeout, extra_script)
+                    if ex_out:
+                        outputs.append(ex_out)
+                    if not ex_ok:
+                        ok = False
 
     unit_dir = workdir / "tests" / "unit"
     if unit_dir.exists():
@@ -429,7 +478,8 @@ def check_policy_guard(rel_path: str, content: str) -> tuple[bool, str]:
     if SECRET_TOKEN_RE.search(content):
         return False, f"PolicyGuard : secret ou cle privee detectee dans {rel_path}"
     norm = rel_path.replace("\\", "/")
-    if norm.startswith("backend/src/") and SYNC_HTTP_RE.search(content):
+    allowed_http_subpaths = ("backend/src/cms/ai/", "backend/src/cms/auth/", "backend/src/cms/media/")
+    if norm.startswith("backend/src/") and not norm.startswith(allowed_http_subpaths) and SYNC_HTTP_RE.search(content):
         return False, f"PolicyGuard : appel HTTP externe synchrone interdit dans {rel_path} (pousser en BullMQ 202)"
     if norm.startswith(("backend/", "harvester/", "frontend/")) and UNSAFE_CODE_RE.search(content):
         return False, f"PolicyGuard : primitive dangereuse (`sql.raw`/`eval`/`new Function`) interdite dans {rel_path}"

@@ -1,4 +1,6 @@
-# Architecture vivante — `ai-hybrid-factory` (Monorepo Expo / Hono / Harvester & iCMSVPS)
+# Chapitre 4 — Architecture Vivante (`ai-hybrid-factory`)
+
+> **Chapitre 4 sur 9** · [← Chapitre 3](./03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) · [Chapitre 5 →](./05_GUIDE_FACTORY_ET_SCRIPTS.md) · [Message Initial IA](./00_MESSAGE_INITIAL_IA.md)
 
 Document de reference maintenu automatiquement a chaque cycle valide en conditions reelles sur **Fedora 44 (Podman 5+ rootless, SELinux `:z`)** et orchestre avec les workers GPU ephemeres **Vast.ai (RTX 3090/4090)**.
 

@@ -2,6 +2,7 @@
 set -euo pipefail
 trap 'echo "[ERR] ${BASH_SOURCE[0]}:${LINENO} : ${BASH_COMMAND}" >&2' ERR
 
+SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKDIR="${WORKDIR:-/workspace}"
 cd "$WORKDIR"
 mkdir -p logs output
@@ -104,8 +105,14 @@ ensure_native_tools() {
     if ! command -v sqlite3 >/dev/null 2>&1; then
       pkgs+=(sqlite3)
     fi
+    if ! command -v git >/dev/null 2>&1; then
+      pkgs+=(git)
+    fi
     if ! command -v shellcheck >/dev/null 2>&1; then
       pkgs+=(shellcheck)
+    fi
+    if [ -f "$WORKDIR/backend/package.json" ] && grep -q '"argon2"' "$WORKDIR/backend/package.json"; then
+      command -v g++ >/dev/null 2>&1 || pkgs+=(build-essential python3)
     fi
     if [ "${#pkgs[@]}" -gt 0 ]; then
       log "Installation des outils natifs (${pkgs[*]})..."
@@ -115,7 +122,8 @@ ensure_native_tools() {
         local pg_ver
         pg_ver="$(pg_lsclusters -h | awk '{print $1; exit}' || true)"
         if [ -n "$pg_ver" ]; then
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "postgresql-${pg_ver}-postgis-3" || true
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "postgresql-${pg_ver}-postgis-3" "postgresql-${pg_ver}-pgvector" || \
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "postgresql-${pg_ver}-postgis-3" || true
         fi
       fi
     fi
@@ -274,7 +282,8 @@ setup_monorepo_deps_and_schema() {
     if [ -x "$WORKDIR/node_modules/.bin/drizzle-kit" ] || [ -x "$WORKDIR/backend/node_modules/.bin/drizzle-kit" ]; then
       npx --workspace=backend drizzle-kit push --force >/dev/null 2>&1 || true
     elif [ -f "$WORKDIR/backend/src/db/migrate.ts" ]; then
-      npm run db:migrate -w backend >/dev/null 2>&1 || true
+      (cd "$WORKDIR/backend" && npx tsx -e "import * as m from './src/db/migrate.ts'; import { closeDb } from './src/db/client.ts'; if (typeof m.runMigrations === 'function') { await m.runMigrations(); } if (typeof closeDb === 'function') { await closeDb(); }") >/dev/null 2>&1 \
+        || npm run db:migrate -w backend >/dev/null 2>&1 || true
     fi
   fi
   if [ -f "$WORKDIR/scripts/generate_openapi.mjs" ] && command -v node >/dev/null 2>&1; then
@@ -382,7 +391,8 @@ run_code_mode() {
   PROJECT_LICENSE="${PROJECT_LICENSE:-MIT}" \
   PROJECT_SUBJECT="${PROJECT_SUBJECT:-}" \
   COMPETITOR_REPOS="${COMPETITOR_REPOS:-}" \
-    timeout "${CYCLE_TIMEOUT_GPU}" python3 "$WORKDIR/scripts/gpu_dev_loop.py"
+  FACTORY_DOCS_DIR="${FACTORY_DOCS_DIR:-$WORKDIR/docs}" \
+    timeout "${CYCLE_TIMEOUT_GPU}" python3 "$SCRIPTS_DIR/gpu_dev_loop.py"
   return 0
 }
 
@@ -391,8 +401,12 @@ run_media_mode() {
   start_ollama
   mkdir -p "$WORKDIR/output"
   if command -v ollama >/dev/null 2>&1; then
+    local sprint_hint="docs/NEXT_SPRINT.md"
+    if [ -f "${FACTORY_DOCS_DIR:-$WORKDIR/docs}/07_NEXT_SPRINT.md" ]; then
+      sprint_hint="docs/07_NEXT_SPRINT.md"
+    fi
     timeout "${CYCLE_TIMEOUT_GPU}" ollama run "$OLLAMA_MODEL" \
-      "Genere un manifeste JSON des taches media decrites dans docs/NEXT_SPRINT.md" \
+      "Genere un manifeste JSON des taches media decrites dans $sprint_hint" \
       > "$WORKDIR/output/media_manifest.json" 2>/dev/null || true
   fi
   printf 'media task done\n' > "$WORKDIR/output/.ready"

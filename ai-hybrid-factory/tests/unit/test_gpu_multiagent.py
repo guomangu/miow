@@ -334,6 +334,9 @@ class GpuMultiAgentTests(unittest.TestCase):
         # PolicyGuard: blocks secret, sync fetch in backend/src/routes/, and | head in .sh
         self.assertFalse(gpu_runners.check_policy_guard("backend/a.ts", 'const s = "ghp_1234567890123456789012345"')[0])
         self.assertFalse(gpu_runners.check_policy_guard("backend/src/routes/foo.ts", "await fetch('https://x.test')")[0])
+        self.assertTrue(gpu_runners.check_policy_guard("backend/src/cms/ai/embeddings.ts", "await fetch('http://127.0.0.1:11434/api/embed')")[0])
+        self.assertTrue(gpu_runners.check_policy_guard("backend/src/lib/rate-limit.ts", "await redis.eval(SCRIPT, 1)")[0])
+        self.assertFalse(gpu_runners.check_policy_guard("backend/src/lib/bad.ts", "eval('1+1')")[0])
         self.assertFalse(gpu_runners.check_policy_guard("scripts/a.sh", "ls | head -n 5")[0])
         self.assertTrue(gpu_runners.check_policy_guard("harvester/src/http.ts", "await fetch('https://x.test')")[0])
 

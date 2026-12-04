@@ -1,4 +1,6 @@
-# White Paper Produit & Contrat IA — `ai-hybrid-factory`
+# Chapitre 1 — White Paper Produit & Contrat IA (`ai-hybrid-factory`)
+
+> **Chapitre 1 sur 9** · [← Retour au Message Initial IA](./00_MESSAGE_INITIAL_IA.md) · [Chapitre 2 →](./02_CAHIER_DES_CHARGES_BOUCLE_IA.md)
 
 Document d'ancrage fonctionnel et architectural lu en permanence par le **GPU Sprint Planner**, les workers autonomes (`backend`, `harvester`, `frontend`) et le concepteur hôte (`neo_doc_planner.py`) afin de maintenir une cohérence métier totale sur plusieurs heures d'exécution autonome sans dérive.
 

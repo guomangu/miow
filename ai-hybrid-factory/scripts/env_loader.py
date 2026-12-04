@@ -74,6 +74,43 @@ def load_factory_env(factory_dir: Path, apply_to_environ: bool = False) -> dict[
     return merged
 
 
+DOC_CHAPTER_MAP: dict[str, str] = {
+    "WHITE_PAPER.md": "01_WHITE_PAPER.md",
+    "CAHIER_DES_CHARGES_BOUCLE_IA.md": "02_CAHIER_DES_CHARGES_BOUCLE_IA.md",
+    "CULTURE_COPIER_ET_FAIRE_MIEUX.md": "03_CULTURE_COPIER_ET_FAIRE_MIEUX.md",
+    "ARCHITECTURE.md": "04_ARCHITECTURE.md",
+    "IMPROVEMENT_AUDIT.md": "06_IMPROVEMENT_AUDIT.md",
+    "NEXT_SPRINT.md": "07_NEXT_SPRINT.md",
+    "CYCLE_REPORT.md": "08_CYCLE_REPORT.md",
+    "VISUAL_DEFECTS_REPORT.md": "09_VISUAL_DEFECTS_REPORT.md",
+}
+
+
+def resolve_doc_file(docs_dir: Path, filename: str, *, for_write: bool = False) -> Path:
+    """Resout un document vers son chapitre numerote (`01_...`) ou son nom historique."""
+    numbered = DOC_CHAPTER_MAP.get(filename)
+    if numbered and (docs_dir / numbered).exists():
+        return docs_dir / numbered
+    legacy = docs_dir / filename
+    if legacy.exists():
+        return legacy
+    if for_write and numbered and docs_dir.is_dir() and any(docs_dir.glob("0[0-9]_*.md")):
+        return docs_dir / numbered
+    return legacy
+
+
+def resolve_target_project_dir(factory_dir: Path, env: dict[str, str] | None = None) -> Path:
+    """Resout TARGET_PROJECT_DIR (relatif a factory_dir ou absolu), sinon factory_dir."""
+    cfg = env if env is not None else load_factory_env(factory_dir)
+    raw = (cfg.get("TARGET_PROJECT_DIR") or "").strip()
+    if not raw:
+        return factory_dir.resolve()
+    cand = Path(raw)
+    if not cand.is_absolute():
+        cand = factory_dir / cand
+    return cand.resolve()
+
+
 def validate_factory_env(env: dict[str, str]) -> list[str]:
     """Valide les types, bornes et valeurs critiques de configuration."""
     errors: list[str] = []

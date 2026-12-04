@@ -1,8 +1,26 @@
 # AI Hybrid Factory — Usine Logicielle IA Multi-Plateforme & Autonome
 
-Une usine logicielle hybride **Multi-OS (Linux, macOS, Windows), Local-First & Multi-Agent** combinant la sécurité de votre poste hôte (**Podman rootless** ou **Docker Desktop**) et la puissance de calcul jetable de **GPU dédiés Vast.ai configurables** (ex. RTX 3090 / 4090, ≥ 24 Go VRAM) pour développer et vérifier du code full-stack de manière itérative (« comme Akira ») pendant plusieurs heures en autonomie totale.
+> **[MESSAGE POUR TOUTE INTELLIGENCE ARTIFICIELLE SUPERVISEUR]**  
+> Avant toute installation, planification ou exécution de code, **lisez impérativement le document d'initialisation et de passation d'expertise** : [`ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md`](./ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md), puis parcourez les chapitres ordonnés **1 à 9** ci-dessous.
 
-> **Objectif d'ingénierie :** Maximiser le ratio **Code vérifié / Coût USD / Temps écoulé** en occupant pleinement chaque cycle GPU avec des chantiers massifs guidés par la culture [Copier et Faire Mieux](./culture_et_protocole_copier_et_faire_mieux.md), tout en restant 100 % cohérent avec le sujet du projet.
+Une usine logicielle hybride **Multi-OS (Linux, macOS, Windows), Local-First & Multi-Agent** combinant la sécurité de votre poste hôte (**Podman rootless** ou **Docker Desktop**) et la puissance de calcul jetable de **GPU dédiés Vast.ai configurables** (ex. RTX 5090 / 4090 / 3090, ≥ 24 Go VRAM) pour développer et vérifier du code full-stack de manière itérative (« comme Akira ») pendant plusieurs heures en autonomie totale.
+
+> **Objectif d'ingénierie :** Maximiser le ratio **Code vérifié / Coût USD / Temps écoulé** en occupant pleinement chaque cycle GPU avec des chantiers massifs guidés par la culture [Chapitre 3 — Copier et Faire Mieux](./ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md), tout en restant 100 % cohérent avec le sujet du projet.
+
+## Index Ordonné de la Documentation
+
+| Chapitre | Document | Rôle |
+| :---: | :--- | :--- |
+| **00** | [`ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md`](./ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md) | **À LIRE EN PREMIER PAR L'IA** — Initialisation, cible, clés/budget, GPU `RTX_5090` & pièges résolus |
+| **01** | [`ai-hybrid-factory/docs/01_WHITE_PAPER.md`](./ai-hybrid-factory/docs/01_WHITE_PAPER.md) | Vision produit, principes non négociables & ADN |
+| **02** | [`ai-hybrid-factory/docs/02_CAHIER_DES_CHARGES_BOUCLE_IA.md`](./ai-hybrid-factory/docs/02_CAHIER_DES_CHARGES_BOUCLE_IA.md) | Cahier des charges de la boucle hybride Host ↔ GPU |
+| **03** | [`ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](./ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) | Protocole stratégique « Copier et Faire Mieux » ($S = \frac{I \times A}{E}$) |
+| **04** | [`ai-hybrid-factory/docs/04_ARCHITECTURE.md`](./ai-hybrid-factory/docs/04_ARCHITECTURE.md) | Architecture technique vivante (Multi-Agent, Contract Gate, QA) |
+| **05** | [`ai-hybrid-factory/docs/05_GUIDE_FACTORY_ET_SCRIPTS.md`](./ai-hybrid-factory/docs/05_GUIDE_FACTORY_ET_SCRIPTS.md) | Guide opérationnel multi-OS, `.env` & inventaire des scripts |
+| **06** | [`ai-hybrid-factory/docs/06_IMPROVEMENT_AUDIT.md`](./ai-hybrid-factory/docs/06_IMPROVEMENT_AUDIT.md) | Audit concurrentiel & backlog priorisé par score $S$ |
+| **07** | [`ai-hybrid-factory/docs/07_NEXT_SPRINT.md`](./ai-hybrid-factory/docs/07_NEXT_SPRINT.md) | Cahier des charges du prochain cycle GPU |
+| **08** | [`ai-hybrid-factory/docs/08_CYCLE_REPORT.md`](./ai-hybrid-factory/docs/08_CYCLE_REPORT.md) | Journal des cycles GPU & tests d'intégration réels |
+| **09** | [`ai-hybrid-factory/docs/09_VISUAL_DEFECTS_REPORT.md`](./ai-hybrid-factory/docs/09_VISUAL_DEFECTS_REPORT.md) | Rapport QA visuelle BrowserOS neo & localhost |
 
 ---
 
@@ -101,7 +119,7 @@ Inspirés des meilleurs frameworks open source d'agents (`Aider` Apache-2.0, `Op
   - File locale de mutations **Offline-First** (`frontend/src/lib/offline-queue.ts`) avec *dead-letter queue* anti « poison pill » sur erreurs `4xx` permanentes ou retries épuisés.
 
 ### E. Protocole « Copier et Faire Mieux » & Évolution Itérative (« Akira »)
-Formalisé dans [culture_et_protocole_copier_et_faire_mieux.md](./culture_et_protocole_copier_et_faire_mieux.md), synchronisé vers le GPU (`docs/CULTURE_COPIER_ET_FAIRE_MIEUX.md`) et automatisé dans [improvement_loop.py](./ai-hybrid-factory/scripts/improvement_loop.py) via le score $S = \frac{I \times A}{E}$ (rejet automatique si alignement ADN $A < 5$, cohérence stricte avec `PROJECT_SUBJECT` / `WHITE_PAPER.md`, vérification des licences open source).  
+Formalisé dans [`ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](./ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) et automatisé dans [improvement_loop.py](./ai-hybrid-factory/scripts/improvement_loop.py) via le score $S = \frac{I \times A}{E}$ (rejet automatique si alignement ADN $A < 5$, cohérence stricte avec `PROJECT_SUBJECT` / `01_WHITE_PAPER.md`, vérification des licences open source).
 - **Ordres massifs d'Antigravity Neon (`neo_doc_planner.py`) :** génère des plans multi-chantiers calibrés sur `CYCLE_DURATION_MIN` et `AUTONOMOUS_MAX_HOURS`.
 - **Expansion itérative sur GPU (`GPU_ITERATIVE_EXPANSION=true`) :** tant qu'il reste du budget temps dans le cycle GPU, l'orchestrateur ré-audite le dépôt, puise dans les améliorations concurrentes du même sujet et étend le système de manière organique et testée.
 *Choix assumés (« No Bloat ») :* zéro CrewAI/LangChain sur GPU (0 surcharge token, 0 fragilité Python 3.14), zéro script monolithique `build_project.sh`, et pas de chargement multi-modèles concurrent sur 24 Go VRAM.
@@ -134,21 +152,20 @@ Chaque OS dispose d'alternatives automatiques sans dépendance bloquante :
 
 ```text
 Dev/
-├── README.md                                          # Concept complet du stack IA (Qualité / Prix / Temps)
+├── README.md                                          # Point d'entrée & sommaire général
 ├── install.sh / install.ps1                           # Bootstrap multi-OS (Fedora, Debian, macOS, Windows)
-├── architecture_cahier_des_charges_boucle_ia_hybride.md
-├── culture_et_protocole_copier_et_faire_mieux.md      # Protocole stratégique S = (I × A) / E
-└── ai-hybrid-factory/                                 # Monorepo portable & usine autonome
-    ├── README.md                                      # Guide opérationnel de la factory
-    ├── compose.yaml                                   # Stack Podman / Docker (SELinux :z)
-    ├── start.sh / stop.sh / start.ps1 / stop.ps1      # Démarrage / arrêt stricts ($# -eq 0)
-    ├── config/factory.conf                            # Paramètres GPU, multi-agent, budget & QA
-    ├── docs/                                          # WHITE_PAPER.md, ARCHITECTURE.md, openapi.json, rapports
-    ├── backend/                                       # API Hono, Drizzle/PostGIS, GeoHash-6, OpenAPI
-    ├── harvester/                                     # Workers BullMQ, batching, spatial-buffer, shared-db
-    ├── frontend/                                      # Expo Router, Atomic UI, Agent-First & Offline-First
-    ├── scripts/                                       # Superviseur, GPU Multi-Agent, Repo Map, QA & OpenAPI
-    └── tests/                                         # Tests unitaires protégés (SHA-256), mocks & intégration
+├── ai-hybrid-factory/                                 # Usine autonome & monorepo de secours
+│   ├── README.md                                      # Guide opérationnel de la factory
+│   ├── compose.yaml                                   # Stack Podman / Docker (SELinux :z)
+│   ├── start.sh / stop.sh / start.ps1 / stop.ps1      # Démarrage / arrêt stricts ($# -eq 0)
+│   ├── config/factory.conf                            # Paramètres GPU, multi-agent, budget & QA
+│   ├── docs/                                          # 00_MESSAGE_INITIAL_IA.md, Chapitres 01..09 & openapi.json
+│   ├── backend/                                       # API Hono, Drizzle/PostGIS, GeoHash-6, OpenAPI
+│   ├── harvester/                                     # Workers BullMQ, batching, spatial-buffer, shared-db
+│   ├── frontend/                                      # Expo Router, Atomic UI, Agent-First & Offline-First
+│   ├── scripts/                                       # Superviseur, GPU Multi-Agent, Repo Map, QA & OpenAPI
+│   └── tests/                                         # Tests unitaires protégés (SHA-256), mocks & intégration
+└── realstackCMS/                                      # Projet cible externe (gitignoré dans Dev/, TARGET_PROJECT_DIR="../realstackCMS")
 ```
 
 ---
@@ -169,7 +186,8 @@ scripts/vast_supervisor.sh
 scripts/vast_supervisor.sh --autonomous
 
 # 4. Lancer les vérifications unitaires & contrats
+npm run typecheck
+npm run test:unit
 python3 -m unittest discover -s tests/unit -p 'test_*.py' -v
-node --experimental-strip-types --test tests/unit/contracts.test.ts
-node scripts/generate_openapi.mjs
+node scripts/generate_openapi.mjs --check
 ```

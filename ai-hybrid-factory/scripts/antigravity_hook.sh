@@ -10,6 +10,7 @@ LOG_PREFIX="hook"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
 load_factory_config "$FACTORY_DIR"
+PROJECT_DIR="$(resolve_target_project_dir "$FACTORY_DIR")"
 
 CYCLE_FILE="$FACTORY_DIR/.CYCLE_COUNT"
 DONE_FILE="$FACTORY_DIR/.DONE"
@@ -39,14 +40,14 @@ should_run() {
 
 case "${1:-hook}" in
   --qa)
-    bash "$SCRIPT_DIR/localhost_browseros_qa.sh"
-    FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/improvement_loop.py" --workdir "$FACTORY_DIR" --sync
+    TARGET_PROJECT_DIR="$PROJECT_DIR" bash "$SCRIPT_DIR/localhost_browseros_qa.sh"
+    FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/improvement_loop.py" --workdir "$PROJECT_DIR" --factory-dir "$FACTORY_DIR" --sync
     ;;
   --improve)
-    FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/improvement_loop.py" --workdir "$FACTORY_DIR" --sync --update-sprint
+    FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/improvement_loop.py" --workdir "$PROJECT_DIR" --factory-dir "$FACTORY_DIR" --sync --update-sprint
     ;;
   --plan)
-    FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/neo_doc_planner.py" --workdir "$FACTORY_DIR"
+    FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/neo_doc_planner.py" --workdir "$PROJECT_DIR" --factory-dir "$FACTORY_DIR"
     ;;
   --autonomous)
     if should_run; then

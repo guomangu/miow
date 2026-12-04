@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 import urllib.error
@@ -15,7 +16,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from repo_map import build_repo_map, resolve_related_files
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from env_loader import resolve_doc_file  # noqa: E402
+from repo_map import build_repo_map, resolve_related_files  # noqa: E402
 
 _MEMORY_LOCK = threading.Lock()
 
@@ -297,21 +303,41 @@ def _extract_error_paths(workdir: Path, text: str) -> list[Path]:
     return hits
 
 
+def _resolve_factory_doc(workdir: Path, filename: str) -> Path:
+    docs_env = os.environ.get("FACTORY_DOCS_DIR", "").strip()
+    if docs_env:
+        cand = resolve_doc_file(Path(docs_env), filename)
+        if cand.exists() and cand.is_file():
+            return cand
+    return resolve_doc_file(workdir / "docs", filename)
+
+
 def build_shared_prefix(workdir: Path, max_chars: int = 16000) -> str:
     """Prefixe commun deterministe et immuable (optimise pour le KV-cache prefixe entre workers)."""
-    culture_doc = workdir / "docs" / "CULTURE_COPIER_ET_FAIRE_MIEUX.md"
+    culture_doc = _resolve_factory_doc(workdir, "CULTURE_COPIER_ET_FAIRE_MIEUX.md")
     if not culture_doc.exists():
         alt_culture = workdir.parent / "culture_et_protocole_copier_et_faire_mieux.md"
         if alt_culture.exists():
             culture_doc = alt_culture
 
+    white_paper = _resolve_factory_doc(workdir, "WHITE_PAPER.md")
+    arch_doc = _resolve_factory_doc(workdir, "ARCHITECTURE.md")
     fixed_paths: list[tuple[Path, int]] = [
-        (workdir / "docs" / "WHITE_PAPER.md", 4000),
+        (white_paper, 4000),
         (culture_doc, 4200),
-        (workdir / "docs" / "ARCHITECTURE.md", 4000),
+        (arch_doc, 4000),
         (workdir / "docs" / "openapi.json", 4000),
         (workdir / "backend" / "src" / "db" / "schema.ts", 3000),
     ]
+    if not white_paper.exists():
+        fixed_paths.extend(
+            [
+                (workdir / "docs" / "00_sommaire.md", 3200),
+                (workdir / "docs" / "02_regles_ia_pieges.md", 2800),
+                (workdir / "docs" / "13_plan_audit_phases.md", 2400),
+                (workdir / "docs" / "14_ux_tdah_zero_friction.md", 2400),
+            ]
+        )
     parts = [API_CHEATSHEETS]
     subject = os.environ.get("PROJECT_SUBJECT", "").strip()
     if subject:
@@ -435,7 +461,7 @@ def collect_scoped_context(
     mem_block = "=== GPU_MEMORY ===\n" + json.dumps(mem, ensure_ascii=False)[:3000] + "\n"
     header = "=== REPO_FILES ===\n" + ("\n".join(inventory) if inventory else "(vide)") + "\n"
 
-    sprint_path = workdir / "docs" / "NEXT_SPRINT.md"
+    sprint_path = _resolve_factory_doc(workdir, "NEXT_SPRINT.md")
     sprint_txt = sprint_path.read_text(encoding="utf-8", errors="ignore") if sprint_path.exists() else ""
     error_seeds = _extract_error_paths(workdir, last_error)
     sprint_seeds = _extract_error_paths(workdir, sprint_txt)
@@ -443,7 +469,7 @@ def collect_scoped_context(
 
     priority_files = [
         sprint_path,
-        workdir / "docs" / "VISUAL_DEFECTS_REPORT.md",
+        _resolve_factory_doc(workdir, "VISUAL_DEFECTS_REPORT.md"),
         *error_seeds,
         *related,
         *sprint_seeds,

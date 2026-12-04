@@ -1,4 +1,6 @@
-# Architecture & Spécifications : Boucle de Développement IA Hybride (Fedora + Vast.ai + Git)
+# Chapitre 2 — Architecture & Cahier des Charges : Boucle de Développement IA Hybride
+
+> **Chapitre 2 sur 9** · [← Chapitre 1](./01_WHITE_PAPER.md) · [Chapitre 3 →](./03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) · [Message Initial IA](./00_MESSAGE_INITIAL_IA.md)
 
 ## 1. Objectif du Projet
 Créer un **dossier portable, reproductible et agnostique** permettant d'automatiser le développement logiciel (sites web, APIs, conteneurs) et le traitement massif de médias (génération vidéo/image) en combinant :
