@@ -1792,6 +1792,7 @@ ensure_warm_instance() {
     GPU_PORT="${SSH_PORT:-$GPU_PORT}"
   fi
   if [ -n "${INSTANCE_ID:-}" ] && [ -n "${SSH_HOST:-}" ] && ssh_cmd "true" >/dev/null 2>&1; then
+    refresh_instance_rate || warn "Tarif de facturation Vast.ai non disponible pour l’instance chaude; conservation du tarif enregistre ($INSTANCE_DPH \$/h)"
     # Reprend l'horodatage sauvegarde : la periode chaude/inactive est facturee.
     local resumed_epoch="${WARM_SAVED_EPOCH:-0}"
     local now_ep

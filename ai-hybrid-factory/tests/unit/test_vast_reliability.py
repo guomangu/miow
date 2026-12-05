@@ -429,6 +429,38 @@ printf 'rate=%s\\nstatus=%s\\n' "$INSTANCE_DPH" "$status"'''
                 self.assertEqual(values["rate"], expected_rate)
                 self.assertEqual(values["status"], expected_status)
 
+    def test_warm_instance_refreshes_rate_before_accounting_idle_time(self) -> None:
+        script = ROOT / "scripts" / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".WARM_INSTANCE_META").write_text(
+                "INSTANCE_ID=instance-1\nOFFER_ID=offer-1\nSSH_HOST=host.example\n"
+                "SSH_PORT=2222\nGPU_PORT=2222\nINSTANCE_DPH=0.2414\n"
+                "WARM_CYCLE_USED=0\nWARM_SAVED_EPOCH=1\n",
+                encoding="utf-8",
+            )
+            bindir = root / "bin"
+            bindir.mkdir()
+            vastai = bindir / "vastai"
+            vastai.write_text(
+                "#!/bin/sh\n"
+                "[ \"$1\" = show ] && [ \"$2\" = instance ] || exit 2\n"
+                "printf '{\\\"id\\\":\\\"%s\\\",\\\"dph_total\\\":0.2566666667}\\n' \"$3\"\n",
+                encoding="utf-8",
+            )
+            vastai.chmod(0o755)
+            cmd = f'''export SUPERVISOR_LIBRARY_ONLY=1 FACTORY_DIR="{root}"
+source "{script}"
+ssh_cmd() {{ return 0; }}
+preflight_remote_instance() {{ return 0; }}
+record_vast_cycle_event() {{ :; }}
+ensure_warm_instance >/dev/null
+printf 'rate=%s\\n' "$INSTANCE_DPH"'''
+            env = dict(os.environ, PATH=f"{bindir}:{os.environ.get('PATH', '')}")
+            result = subprocess.run(["bash", "-c", cmd], env=env, capture_output=True, text=True, check=True)
+            values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+            self.assertEqual(values["rate"], "0.2566666667")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
