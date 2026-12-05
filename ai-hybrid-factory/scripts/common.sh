@@ -256,14 +256,18 @@ kill_process_tree() {
 }
 
 PORTABLE_LOCK_DIR=""
+PORTABLE_LOCK_FD=""
 
 acquire_portable_lock() {
   local lock_file="$1"
   if command -v flock >/dev/null 2>&1; then
-    exec 9>"$lock_file"
-    if ! flock -n 9; then
+    # Verrou descripteur noyau : libere automatiquement par le noyau, meme sur kill -9.
+    exec 200>"$lock_file"
+    if ! flock -n 200; then
+      exec 200>&-
       return 1
     fi
+    PORTABLE_LOCK_FD=200
     return 0
   fi
   local lock_dir="${lock_file}.d"
@@ -288,6 +292,10 @@ acquire_portable_lock() {
 }
 
 release_portable_lock() {
+  if [ -n "${PORTABLE_LOCK_FD:-}" ]; then
+    eval "exec ${PORTABLE_LOCK_FD}>&-" 2>/dev/null || true
+    PORTABLE_LOCK_FD=""
+  fi
   if [ -n "${PORTABLE_LOCK_DIR:-}" ] && [ -d "$PORTABLE_LOCK_DIR" ]; then
     rm -rf "$PORTABLE_LOCK_DIR"
     PORTABLE_LOCK_DIR=""

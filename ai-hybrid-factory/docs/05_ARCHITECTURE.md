@@ -41,3 +41,20 @@ Document d'architecture synchronisé sur le projet cible réel **`../realstackCM
    - Labels permanents visibles au-dessus de chaque `TextInput` (jamais de placeholder seul).
    - Zéro secret dans `EXPO_PUBLIC_*`, zéro crash Web/RN (gardes `Platform.OS === 'web'`).
 5. **Tests & Non-Régression :** Toute modification ou nouvelle fonctionnalité ajoute ou étend des tests dans `backend/tests/`, `harvester/tests/`, `frontend/tests/` ou `packages/*/tests/` sans altérer les tests préexistants protégés par SHA-256.
+
+---
+
+## Pipeline durci P0-P2 (2026-12-05)
+
+| Couche | Mécanisme | Fichiers |
+| :--- | :--- | :--- |
+| **Contrat LLM** | Schéma strict transmis en `format` (Ollama) ou `response_format.json_schema` strict (vLLM) : `WORKER_ENGINE_JSON_SCHEMA` (superset inspection + Full-File Rewrite/Search-Replace) validé en mode édition par `WORKER_PLAN_JSON_SCHEMA` (`minItems:1`). Dump `logs/bad_json/*.raw.txt` et **1 micro-retry** avec l'erreur exacte. | `scripts/gpu_context.py` |
+| **Schéma partagé** | `PROTECTED_PATHS` (`packages/shared-db`, `harvester/src/db`, `backend/src/db/schema*`, `package-lock.json`) bloqués par `allowed_paths` + `chmod a-w` dans la sandbox. Contrat d'exports `SHARED_DB_REQUIRED_EXPORTS`. | `gpu_dev_loop.py`, `gpu_runners.py` |
+| **Sandbox hermétique** | `PATH` déterministe (`node_modules/.bin`), binaires vérifiés, `verify_sandbox_baseline` avant tout appel LLM (`INFRA_ERROR`, 0 token). | `gpu_runners.py`, `gpu_multiagent.py` |
+| **Diagnostics** | Parseurs `tsc --pretty false` (fichier/ligne/code) et `vitest --reporter=json` ; artefacts JSON `logs/worker_error_<sprint>_<worker>_*.json` ; 1 tour de réparation chirurgical avec contexte de 10 lignes et signatures exportées référencées. | `gpu_runners.py`, `gpu_multiagent.py` |
+| **Transactions** | `git worktree` par worker, commits `verified/<sprint>/<worker>`, tags et `.factory_artifacts/verified/*.patch` hors rollback ; merge incrémental et revert du seul worker fautif (`logs/global_fail_*.json`). | `gpu_transactions.py`, `gpu_multiagent.py` |
+| **Supervision** | Verrou noyau `flock` (fd 200), `trap cleanup`, SSH keepalive mono-flux, rapatriement `git bundle` non destructif (jamais de `rsync --delete` au retour), `--help`. | `vast_supervisor.sh`, `common.sh` |
+| **Inférence** | `INFERENCE_ENGINE=ollama\|vllm`, continuous batching, prefix caching, n-gram speculative decoding, fallback Ollama borné. | `run_gpu_task.sh`, `config/factory.conf` |
+| **QA fermée** | QA BrowserOS incrémentale et `logs/qa_defects_latest.json` (P0/P1) réinjecté en tête du planner avec `allowed_paths`. | `vast_supervisor.sh`, `visual_qa_probe.py`, `gpu_planner.py` |
+
+**Invariant de retour :** le rapatriement ne supprime jamais un fichier local ; seuls les artefacts `verified/*` et les branches `sprint/*` sont importés, puis fusionnés explicitement.

@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Gestion transactionnelle sans .git : snapshots, detection de conflits et rollback multi-agent."""
+"""Transactions sans .git (snapshots/rollback) et merge Git incremental par worker."""
 
 from __future__ import annotations
 
 import difflib
+import json
+import os
+import shutil
+import subprocess
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 SNAPSHOT_DIRS = (
     "backend",
@@ -15,7 +20,9 @@ SNAPSHOT_DIRS = (
     "infra",
     "database",
     "e2e",
-    "tests/unit",
+    "tests",
+    "docs",
+    "fixtures",
     "control-plane",
     "mcp-server",
     "bootstrap",
@@ -37,6 +44,8 @@ IGNORED_PARTS = {
     ".venv",
     "shared-db",
 }
+
+MERGE_ORDER = ("shared-db", "backend", "harvester", "frontend", "packages")
 
 
 def snapshot_workspace(workdir: Path, dirs: tuple[str, ...] = SNAPSHOT_DIRS) -> dict[str, str]:
@@ -93,10 +102,7 @@ def merge_worker_outputs_transactional(
             owners.setdefault(rel, []).append(worker_name)
 
     conflicting_paths = {rel for rel, ws in owners.items() if len(ws) > 1}
-    collisions = [
-        f"{rel} (conflit entre {', '.join(owners[rel])})"
-        for rel in sorted(conflicting_paths)
-    ]
+    collisions = [f"{rel} (conflit entre {', '.join(owners[rel])})" for rel in sorted(conflicting_paths)]
 
     merged: list[str] = []
     root = workdir.resolve()
@@ -146,3 +152,272 @@ def rollback_workspace(workdir: Path, pre_snap: dict[str, str], touched_files: l
             target.unlink(missing_ok=True)
             restored.append(f"removed:{rel}")
     return restored
+
+
+def _git(workdir: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(workdir), *args],
+        capture_output=True,
+        text=True,
+        check=check,
+    )
+
+
+def is_git_worktree(workdir: Path) -> bool:
+    try:
+        return _git(workdir, "rev-parse", "--is-inside-work-tree", check=False).returncode == 0
+    except Exception:
+        return False
+
+
+def git_transactions_enabled(workdir: Path) -> bool:
+    if os.environ.get("GPU_GIT_WORKTREES", "auto").strip().lower() in {"0", "false", "off"}:
+        return False
+    return is_git_worktree(workdir)
+
+
+def has_uncommitted_changes(workdir: Path) -> bool:
+    if not is_git_worktree(workdir):
+        return False
+    status = _git(workdir, "status", "--porcelain", check=False)
+    return bool(status.stdout.strip())
+
+
+def ensure_sprint_branch(workdir: Path, sprint_id: str) -> str:
+    """Cree (ou reutilise) la branche d'integration sprint/<id> sans perdre le travail local."""
+    branch = f"sprint/{sprint_id}"
+    exists = _git(workdir, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0
+    if not exists:
+        _git(workdir, "branch", branch, "HEAD")
+    return branch
+
+
+def _workers_ordered(workers: list[str]) -> list[str]:
+    known = [w for w in MERGE_ORDER if w in workers]
+    return known + sorted(w for w in workers if w not in known)
+
+
+def _write_global_fail(log_dir: Path, sprint_id: str, worker: str, error: str) -> Path:
+    log_dir.mkdir(parents=True, exist_ok=True)
+    path = log_dir / f"global_fail_{sprint_id}_{worker}.json"
+    path.write_text(
+        json.dumps(
+            {
+                "sprint": sprint_id,
+                "worker": worker,
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "error": error[-8000:],
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _export_verified_patch(workdir: Path, artifacts_dir: Path, sprint_id: str, worker: str) -> Path:
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    patch_path = artifacts_dir / f"{stamp}_{sprint_id}_{worker}.patch"
+    proc = _git(workdir, "format-patch", "-1", "HEAD", "--stdout", check=False)
+    patch_path.write_text(proc.stdout or "", encoding="utf-8")
+    return patch_path
+
+
+def _export_working_patch(workdir: Path, artifacts_dir: Path, sprint_id: str, worker: str) -> Path:
+    """Archive le diff du worker AVANT validation globale (conserve meme si revert)."""
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    patch_path = artifacts_dir / f"{stamp}_{sprint_id}_{worker}_worktree.patch"
+    _git(
+        workdir,
+        "add",
+        "-N",
+        "-A",
+        "--",
+        ".",
+        ":!.env",
+        ":!.vast_remote_env",
+        ":!logs",
+        ":!.factory_artifacts",
+        check=False,
+    )
+    try:
+        proc = _git(workdir, "diff", "--binary", check=False)
+        patch_path.write_text(proc.stdout or "", encoding="utf-8")
+    finally:
+        _git(workdir, "reset", "-q", check=False)
+    return patch_path
+
+
+def commit_verified_worker(
+    workdir: Path,
+    sprint_id: str,
+    worker: str,
+    summary: str = "",
+    artifacts_dir: Path | None = None,
+) -> dict[str, str] | None:
+    """Commit atomique + tag verified/<sprint>/<worker> + export .patch hors rollback."""
+    if not is_git_worktree(workdir):
+        return None
+    status = _git(workdir, "status", "--porcelain", check=False)
+    if status.returncode != 0 or not status.stdout.strip():
+        return None
+    if _git(workdir, "config", "user.name", check=False).stdout.strip() == "":
+        _git(workdir, "config", "user.name", "ai-hybrid-factory", check=False)
+    if _git(workdir, "config", "user.email", check=False).stdout.strip() == "":
+        _git(workdir, "config", "user.email", "factory@localhost", check=False)
+    _git(
+        workdir,
+        "add",
+        "-A",
+        "--",
+        ".",
+        ":!.env",
+        ":!.vast_remote_env",
+        ":!logs",
+        ":!.factory_artifacts",
+        check=False,
+    )
+    msg = f"feat(worker-{worker}): {(summary or 'verified increment').strip()[:120]} [sprint-{sprint_id} verified]"
+    commit = _git(workdir, "commit", "-q", "-m", msg, check=False)
+    if commit.returncode != 0 and "nothing to commit" not in (commit.stdout + commit.stderr).lower():
+        return None
+    tag = f"verified/{sprint_id}/{worker}"
+    _git(workdir, "tag", "-f", tag, "HEAD", check=False)
+    artifacts = artifacts_dir or (workdir / ".factory_artifacts" / "verified")
+    patch = _export_verified_patch(workdir, artifacts, sprint_id, worker)
+    head = _git(workdir, "rev-parse", "HEAD", check=False).stdout.strip()
+    return {"worker": worker, "tag": tag, "patch": str(patch), "commit": head}
+
+
+def merge_worker_outputs_incremental(
+    workdir: Path,
+    sprint_id: str,
+    worker_results: list[dict[str, Any]],
+    validate_fn: Callable[[], tuple[bool, str]],
+    log_dir: Path | None = None,
+    summary: str = "",
+) -> dict[str, Any]:
+    """Merge worker par worker : si la suite globale casse, revert chirurgical du seul fautif.
+
+    Le tag verified/<sprint>/<worker> et le .patch sont conserves meme en cas de revert.
+    """
+    log_path = log_dir or (workdir / "logs")
+    passing = [r for r in worker_results if r.get("passed") and r.get("staged_files")]
+    workers = _workers_ordered([str(r.get("worker", "unknown")) for r in passing])
+    by_worker = {str(r.get("worker", "unknown")): r for r in passing}
+    merged_workers: list[str] = []
+    failed_workers: list[str] = []
+    merged_files: list[str] = []
+    failures: list[dict[str, str]] = []
+
+    if not git_transactions_enabled(workdir):
+        merged, collisions, rejected = merge_worker_outputs_transactional(workdir, worker_results)
+        ok, out = validate_fn()
+        if not ok:
+            rollback_workspace(workdir, snapshot_workspace(workdir), merged)
+            collisions = [*collisions, f"global verification failed: {out[-1000:]}"]
+        return {
+            "merged": merged,
+            "merged_workers": [] if not ok else sorted(by_worker),
+            "failed_workers": [] if ok else sorted(by_worker),
+            "failures": [] if ok else [{"worker": "*", "error": out}],
+            "collisions": collisions,
+            "rejected": rejected,
+        }
+
+    ensure_sprint_branch(workdir, sprint_id)
+    _git(workdir, "checkout", f"sprint/{sprint_id}", check=False)
+    for worker in workers:
+        res = by_worker[worker]
+        pre_snap = snapshot_workspace(workdir)
+        staged = res.get("staged_files", {})
+        touched: list[str] = []
+        for rel, content in staged.items():
+            if Path(rel).is_absolute() or ".." in Path(rel).parts:
+                continue
+            dest = (workdir / rel).resolve()
+            try:
+                dest.relative_to(workdir.resolve())
+            except ValueError:
+                continue
+            if content is None:
+                dest.unlink(missing_ok=True)
+                touched.append(f"deleted:{rel}")
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(content, encoding="utf-8")
+                touched.append(rel)
+        artifacts_dir = workdir / ".factory_artifacts" / "verified"
+        _export_working_patch(workdir, artifacts_dir, sprint_id, worker)
+        ok, out = validate_fn()
+        if ok:
+            checkpoint = commit_verified_worker(workdir, sprint_id, worker, summary or res.get("last_error", ""))
+            merged_workers.append(worker)
+            merged_files.extend(touched)
+            if checkpoint is None:
+                failures.append({"worker": worker, "error": "commit verified impossible (aucun changement Git)"})
+            continue
+
+        _write_global_fail(log_path, sprint_id, worker, out)
+        rollback_workspace(workdir, pre_snap, touched)
+        failed_workers.append(worker)
+        failures.append({"worker": worker, "error": out[-4000:]})
+
+    return {
+        "merged": sorted(set(merged_files)),
+        "merged_workers": merged_workers,
+        "failed_workers": failed_workers,
+        "failures": failures,
+        "collisions": [],
+        "rejected": [str(r.get("worker")) for r in worker_results if not r.get("passed")],
+    }
+
+
+def worktrees_root(workdir: Path) -> Path:
+    return Path(os.environ.get("FACTORY_WORKTREES_DIR", "/tmp/factory_worktrees"))
+
+
+def create_worker_worktree(workdir: Path, sprint_id: str, worker: str) -> Path:
+    """Cree un git worktree isole pour un worker sur la branche worker/<sprint>/<worker>."""
+    branch = f"worker/{sprint_id}/{worker}"
+    path = worktrees_root(workdir) / f"{sprint_id}_{worker}"
+    prune_worktrees(workdir)
+    if path.exists():
+        shutil.rmtree(path, ignore_errors=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _git(workdir, "worktree", "add", "-f", "-B", branch, str(path), f"sprint/{sprint_id}")
+    shared = path / "harvester" / "shared-db"
+    if (path / "harvester" / "src" / "db").exists() and not shared.exists():
+        shared.parent.mkdir(parents=True, exist_ok=True)
+        shared.symlink_to("../backend/src/db")
+    return path
+
+
+def link_node_modules(workdir: Path, worktree: Path, scope: tuple[str, ...] = ()) -> None:
+    """Lie les node_modules en lecture seule pour demarrer sans npm ci."""
+    for rel in (Path("."), *(Path(s) for s in scope)):
+        src = workdir / rel / "node_modules"
+        if not src.exists():
+            continue
+        dest = worktree / rel / "node_modules"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not dest.exists():
+            dest.symlink_to(src.resolve())
+
+
+def remove_worker_worktree(workdir: Path, worktree: Path) -> None:
+    _git(workdir, "worktree", "remove", "--force", str(worktree), check=False)
+    shutil.rmtree(worktree, ignore_errors=True)
+
+
+def prune_worktrees(workdir: Path) -> None:
+    _git(workdir, "worktree", "prune", check=False)
+
+
+def list_worktrees(workdir: Path) -> list[str]:
+    proc = _git(workdir, "worktree", "list", "--porcelain", check=False)
+    return [line.removeprefix("worktree ") for line in proc.stdout.splitlines() if line.startswith("worktree ")]

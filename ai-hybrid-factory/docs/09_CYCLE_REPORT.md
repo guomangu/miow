@@ -1,3 +1,18 @@
+# Durcissement Pipeline P0-P2 — Preuves du 2026-12-05
+
+- **Statut :** PASS (validation locale, GPU non requis)
+- **Moteur d'inférence :** `INFERENCE_ENGINE` configurable (`ollama` par défaut, `vllm` OpenAI-compatible avec prefix caching + n-gram speculative decoding). `structured_output=json_schema` pour les deux moteurs ; fallback Ollama si vLLM indisponible.
+- **Tests Python factory :** `47 passed` (`python3 -m unittest discover -s tests/unit -p 'test_*.py'`).
+- **Tests TypeScript :** `14 passed` (`npm run test`) + `3 passed` (`npm --workspace harvester run test`).
+- **Typecheck :** `npm run typecheck` et `npm --workspace harvester run typecheck` → 0 erreur.
+- **Lint contractuel :** `npm run lint` → 0 violation (fichiers applicatifs `<= 100` lignes).
+- **Zero-Secret on GPU :** inchangé ; `.env.mock` seul synchronisé, `protected_paths` en lecture seule dans les sandboxes workers.
+- **Rollback :** merge incrémental Git, tags `verified/<sprint>/<worker>` et patches `.factory_artifacts/verified/` conservés ; aucun `rsync --delete` au retour.
+- **QA BrowserOS :** `logs/qa_defects_latest.json` normé (P0/P1) et réinjecté en tête de `gpu_planner.py` avec `allowed_paths`.
+- **Limite :** le cycle réel Vast.ai `--keep-warm` n'a pas été exécuté dans cet environnement (pas de clé/crédit GPU) ; le dry-run `--help` et les tests locaux sont verts.
+
+---
+
 # Rapport de cycle 2026-12-04T23:24:18Z (cycle 0)
 
 - Projet cible : `/home/gamo/Bureau/Dev/realstackCMS` | Mode : `code` | Modele GPU : `qwen2.5-coder:32b` | Budget cumule : `0.5093 USD`

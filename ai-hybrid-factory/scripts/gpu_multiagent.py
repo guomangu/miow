@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -26,12 +28,25 @@ from gpu_planner import audit_diff_with_qa, plan_micro_sprint
 from gpu_runners import (
     StuckDetector,
     cleanup_isolated_worker_env,
+    format_structured_errors,
+    lock_protected_paths,
+    parse_tsc_errors,
     prepare_isolated_worker_env,
     run_scoped_checks,
+    unlock_protected_paths,
+    verify_sandbox_baseline,
 )
 from gpu_transactions import (
     compute_workspace_diff,
+    create_worker_worktree,
+    ensure_sprint_branch,
+    git_transactions_enabled,
+    has_uncommitted_changes,
+    link_node_modules,
+    merge_worker_outputs_incremental,
     merge_worker_outputs_transactional,
+    prune_worktrees,
+    remove_worker_worktree,
     rollback_workspace,
     snapshot_workspace,
 )
@@ -51,13 +66,134 @@ COPY_IGNORE = shutil.ignore_patterns(
 
 SCOPE_HINTS = {
     "backend": "backend/src/cms/ai/openapi-paths.ts (première édition obligatoire), backend/src/lib/env.ts, backend/tests/",
-    "harvester": "harvester/src/core/job-backoff.ts (nouveau, première édition obligatoire), harvester/src/core/webhook-delivery.ts, harvester/tests/",
+    "harvester": "harvester/src/core/job-backoff.ts (nouveau, première édition obligatoire), harvester/src/core/webhook-delivery.ts, harvester/tests/ ; imports DB: utiliser `../db/schema.js` tel quel et ne jamais modifier `harvester/src/db/schema.ts`.",
     "frontend": "frontend/src/cms/studio/advanced-section.tsx (nouveau, première édition obligatoire, <=60 lignes), frontend/src/cms/studio/form-field.tsx, frontend/src/cms/studio/confirm-action.ts, frontend/tests/",
     "packages": "packages/cli/ (première édition obligatoire), packages/expo-sdui/",
 }
 
 # Alias retrocompatibles
 _snapshot_files = snapshot_workspace
+
+
+TARGET_FILE_RE = re.compile(r"`?((?:backend|harvester|frontend|packages)/[A-Za-z0-9_./\-]+\.(?:ts|tsx|js|mjs|json|css|md|sql))`?")
+
+
+def _extract_target_files(goal: str, scope: tuple[str, ...], limit: int = 4) -> list[str]:
+    hits: list[str] = []
+    for match in TARGET_FILE_RE.findall(goal or ""):
+        rel = match.strip().lstrip("./")
+        if any(rel == s or rel.startswith(s + "/") for s in scope) and rel not in hits:
+            hits.append(rel)
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def _derive_allowed_paths(task: dict[str, Any], scope: tuple[str, ...]) -> list[str]:
+    explicit = task.get("allowed_paths")
+    if isinstance(explicit, list) and explicit:
+        return [str(p) for p in explicit if str(p).strip()]
+    return [f"{s}/**" for s in scope]
+
+
+def _preinject_target_files(workdir: Path, target_files: list[str], max_chars: int = 12000) -> str:
+    chunks: list[str] = []
+    used = 0
+    for rel in target_files:
+        p = workdir / rel
+        if not p.exists() or not p.is_file():
+            continue
+        text = p.read_text(encoding="utf-8", errors="ignore")[:6000]
+        block = f"=== TARGET_FILE: {rel} (contenu integral pre-injecte) ===\n{text}\n"
+        if used + len(block) > max_chars:
+            break
+        chunks.append(block)
+        used += len(block)
+    return "\n".join(chunks)
+
+
+def _dump_worker_error(
+    workdir: Path,
+    sprint_id: str,
+    worker: str,
+    stage: str,
+    output: str,
+) -> Path:
+    """Artefact JSON structure pour toute erreur de compilation/test/application."""
+    out_dir = workdir / "logs"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    path = out_dir / f"worker_error_{sprint_id}_{worker}_{stamp}.json"
+    tsc_errors = parse_tsc_errors(output)
+    payload = {
+        "sprint": sprint_id,
+        "worker": worker,
+        "stage": stage,
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "tsc_errors": tsc_errors,
+        "vitest_errors": [],
+        "raw_output": (output or "")[-12000:],
+    }
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return path
+
+
+def _repair_payload(sandbox: Path, check_output: str) -> str:
+    tsc_errors = parse_tsc_errors(check_output)
+    lines: list[str] = ["=== REPAIR_PAYLOAD (1 tour unique) ==="]
+    for err in tsc_errors:
+        rel = str(err.get("file", ""))
+        line_no = int(err.get("line", 1) or 1)
+        p = sandbox / rel
+        ctx = ""
+        if p.exists() and p.is_file():
+            src = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+            start = max(1, line_no - 10)
+            end = min(len(src), line_no + 10)
+            ctx = "\n".join(f"{i}: {src[i - 1]}" for i in range(start, end + 1))
+        lines.append(f"- {rel}:{line_no} {err.get('code')} {err.get('message')}\n{ctx}")
+    if not tsc_errors:
+        lines.extend((check_output or "").splitlines()[:30])
+    symbols = set(re.findall(r"'([A-Za-z_][A-Za-z0-9_]*)'", check_output or ""))
+    symbols.update(
+        re.findall(r"\b(?:type|interface|const|function|class)\s+([A-Za-z_][A-Za-z0-9_]*)", check_output or "")
+    )
+    signatures: list[str] = []
+    for p in sorted(sandbox.rglob("*.ts")):
+        if any(part in {"node_modules", "dist", ".git"} for part in p.parts):
+            continue
+        try:
+            for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.lstrip().startswith("export") and any(sym in line for sym in symbols):
+                    signatures.append(f"{p.relative_to(sandbox)}: {line.strip()[:180]}")
+                    if len(signatures) >= 20:
+                        break
+        except Exception:
+            continue
+        if len(signatures) >= 20:
+            break
+    if signatures:
+        lines.append("=== SIGNATURES EXPORTEES REFERENCEES ===")
+        lines.extend(signatures)
+    return "\n".join(lines)
+
+
+def _effective_changes(sandbox: Path, workdir: Path, changed: list[str]) -> list[str]:
+    """Filtre les ecritures identiques a la source (violation du contrat Write-First)."""
+    effective: list[str] = []
+    for rel in changed:
+        clean = rel.removeprefix("deleted:")
+        src = sandbox / clean
+        orig = workdir / clean
+        if rel.startswith("deleted:"):
+            effective.append(rel)
+            continue
+        if not src.exists():
+            continue
+        if orig.exists() and src.is_file() and orig.read_bytes() == src.read_bytes():
+            continue
+        effective.append(rel)
+    return effective
 
 
 def _merge_worker_outputs(workdir: Path, worker_results: list[dict[str, Any]]) -> list[str]:
@@ -83,6 +219,17 @@ def _create_shadow_sandbox(workdir: Path, sandbox: Path, scope: tuple[str, ...])
         src_f = workdir / fname
         if src_f.exists():
             shutil.copy2(src_f, sandbox / fname)
+    pkg_json = sandbox / "package.json"
+    if pkg_json.exists():
+        try:
+            workspaces = json.loads(pkg_json.read_text(encoding="utf-8")).get("workspaces") or []
+            for ws in workspaces:
+                ws_str = str(ws).strip()
+                if not ws_str or any(ch in ws_str for ch in "*?["):
+                    continue
+                (sandbox / ws_str).mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
     for nm_parent in (workdir, *(workdir / s for s in scope)):
         nm = nm_parent / "node_modules"
         if nm.exists():
@@ -112,13 +259,18 @@ def build_worker_messages(
     iteration: int,
     max_iter: int,
     inspection_notes: str = "",
+    preinjected: str = "",
 ) -> list[dict[str, str]]:
     """Construit un prompt KV-cache-first : prefixe immuable en tete, tache variable en fin."""
     tail_parts = [
         f"=== ACTIVE_TASK ===",
         f"Worker `{worker_name}` | Scope exclusif: {', '.join(scope)} | Iteration {iteration}/{max_iter}",
         f"Objectif: {goal}",
+        "Contrat Write-First : au moins une edition reelle et differente du contenu source.",
+        "Fichiers <= 150 lignes : reecriture complete (`edits[].mode=replace_file/create_file`).",
     ]
+    if preinjected:
+        tail_parts.append(preinjected)
     if inspection_notes:
         tail_parts.append(inspection_notes[-6000:])
     tail_parts.append(f"=== FEEDBACK_AND_ERRORS ===\n{last_error[-3000:]}")
@@ -148,6 +300,7 @@ def _run_worker_task(
     num_ctx: int = 16384,
     timeout_sec: int = 180,
     cmd_timeout: int = 90,
+    sprint_id: str = "sprint",
 ) -> dict[str, Any]:
     worker_name = str(task["worker"])
     scope = tuple(task["scope"])
@@ -155,17 +308,52 @@ def _run_worker_task(
     hint = SCOPE_HINTS.get(worker_name)
     if hint:
         goal = f"{goal}\nFichiers cibles prioritaires (chemins exacts) : {hint}"
+    target_files = [str(p) for p in (task.get("target_files") or []) if str(p).strip()]
+    if not target_files:
+        target_files = _extract_target_files(goal, scope)
+    if worker_name == "frontend":
+        target_files = target_files[:2]
+    allowed_paths = _derive_allowed_paths(task, scope)
+    if worker_name == "frontend":
+        explicit = [p for p in allowed_paths if not any(ch in p for ch in "*?[")]
+        test_globs = [p for p in allowed_paths if p.startswith("frontend/tests/") or p.startswith("tests/unit/")]
+        if explicit:
+            allowed_paths = explicit[:2] + test_globs
+    llm_calls = 0
 
     with tempfile.TemporaryDirectory(prefix=f"gpu_wt_{worker_name}_") as tmp:
-        sandbox = Path(tmp)
-        _create_shadow_sandbox(workdir, sandbox, scope)
-        worker_env = prepare_isolated_worker_env(base_env, worker_name, worker_idx)
+        external_sandbox = str(task.get("worktree_path") or "").strip()
+        sandbox = Path(external_sandbox) if external_sandbox else Path(tmp)
+        if external_sandbox:
+            sandbox.mkdir(parents=True, exist_ok=True)
+            if (workdir / ".env").exists() and not (sandbox / ".env").exists():
+                shutil.copy2(workdir / ".env", sandbox / ".env")
+        else:
+            _create_shadow_sandbox(workdir, sandbox, scope)
+        worker_env = prepare_isolated_worker_env(base_env, worker_name, worker_idx, sandbox_root=sandbox)
+        baseline = verify_sandbox_baseline(sandbox, worker_name, worker_env)
+        if not baseline.ok:
+            _dump_worker_error(workdir, sprint_id, worker_name, "infra_baseline", baseline.output or baseline.reason)
+            cleanup_isolated_worker_env(worker_env)
+            return {
+                "worker": worker_name,
+                "scope": scope,
+                "passed": False,
+                "status": "INFRA_ERROR",
+                "changed": [],
+                "staged_files": {},
+                "last_error": f"Pre-Flight Baseline KO : {baseline.reason}\n{baseline.output[-1200:]}",
+                "llm_calls": 0,
+            }
+        locked = lock_protected_paths(sandbox)
         last_error = f"Objectif worker `{worker_name}` : {goal}"
         inspection_notes = ""
         inspect_used = 0
         changed_all: list[str] = []
         passed = False
+        repair_used = False
         detector = StuckDetector(limit=3)
+        preinjected = _preinject_target_files(sandbox, target_files)
 
         try:
             for it in range(1, max_iter + 1):
@@ -179,7 +367,9 @@ def _run_worker_task(
                     iteration=it,
                     max_iter=max_iter,
                     inspection_notes=inspection_notes,
+                    preinjected=preinjected,
                 )
+                llm_calls += 1
                 plan = chat_completion(
                     api_url=api_url,
                     model=model,
@@ -189,13 +379,18 @@ def _run_worker_task(
                     timeout_sec=timeout_sec,
                     style=style,
                     usage_workdir=workdir,
-                    max_tokens=2048,
+                    max_tokens=4096,
+                    write_required=it > 1,
+                    allow_inspection=it == 1,
+                    allow_empty_write=True,
+                    worker_name=worker_name,
+                    sprint_id=sprint_id,
                 )
                 if not plan:
                     last_error = "Reponse LLM invalide ou timeout."
                     continue
 
-                has_edits = bool(plan.get("edits") or plan.get("files") or plan.get("delete"))
+                has_edits = bool(plan.get("edits") or plan.get("files") or plan.get("deletes") or plan.get("delete"))
                 if not has_edits and (plan.get("read_files") or plan.get("grep")) and inspect_used < 1:
                     insp = inspect_requested_context(sandbox, plan, allowed_dirs=("tests/unit", *scope), max_chars=12000)
                     if insp:
@@ -203,26 +398,88 @@ def _run_worker_task(
                         inspection_notes = insp
                         continue
 
-                ok_apply, changed, note = apply_fn(plan, existing_tests, target_workdir=sandbox, allowed_roots=scope)
+                ok_apply, changed, note = apply_fn(
+                    plan,
+                    existing_tests,
+                    target_workdir=sandbox,
+                    allowed_roots=scope,
+                    allowed_paths=allowed_paths,
+                    allow_protected=(worker_name == "contract"),
+                )
                 if not ok_apply:
+                    _dump_worker_error(workdir, sprint_id, worker_name, "apply", note)
                     stuck, reason, hint = detector.observe(sandbox, [], False, note)
                     last_error = f"{hint}\n{note}".strip()
                     if stuck:
                         last_error = f"{reason}: {last_error}"
                         break
                     continue
-                changed_all.extend(changed)
+                effective = _effective_changes(sandbox, workdir, changed)
+                if changed and not effective:
+                    last_error = (
+                        "Contrat Write-First viole : le contenu produit est identique au fichier source. "
+                        "Tu dois implementer l'evolution attendue (pas de diff vide)."
+                    )
+                    detector.observe(sandbox, [], False, last_error)
+                    continue
+                changed_all.extend(effective)
 
                 chk_ok, chk_out = run_scoped_checks(sandbox, scope, worker_env, cmd_timeout=cmd_timeout)
-                if chk_ok and (plan.get("done") or changed):
+                if not chk_ok:
+                    _dump_worker_error(workdir, sprint_id, worker_name, "scoped_checks", chk_out)
+                if chk_ok and (plan.get("done") or effective):
                     passed = True
                     break
-                stuck, reason, hint = detector.observe(sandbox, changed, chk_ok, chk_out)
+
+                if effective and not repair_used:
+                    repair_used = True
+                    repair_payload = _repair_payload(sandbox, chk_out)
+                    llm_calls += 1
+                    repair_plan = chat_completion(
+                        api_url=api_url,
+                        model=model,
+                        messages=[
+                            {"role": "system", "content": SHARED_SYSTEM_PREFIX},
+                            {"role": "user", "content": repair_payload},
+                        ],
+                        temperature=0.05,
+                        num_ctx=num_ctx,
+                        timeout_sec=timeout_sec,
+                        style=style,
+                        usage_workdir=workdir,
+                        max_tokens=4096,
+                        write_required=True,
+                        allow_inspection=False,
+                        worker_name=worker_name,
+                        sprint_id=sprint_id,
+                    )
+                    if repair_plan:
+                        rep_ok, rep_changed, rep_note = apply_fn(
+                            repair_plan,
+                            existing_tests,
+                            target_workdir=sandbox,
+                            allowed_roots=scope,
+                            allowed_paths=allowed_paths,
+                            allow_protected=(worker_name == "contract"),
+                        )
+                        if rep_ok:
+                            rep_effective = _effective_changes(sandbox, workdir, rep_changed)
+                            changed_all.extend(rep_effective)
+                            re_ok, re_out = run_scoped_checks(sandbox, scope, worker_env, cmd_timeout=cmd_timeout)
+                            if re_ok:
+                                passed = True
+                                break
+                            chk_out = re_out
+                        else:
+                            chk_out = f"{rep_note}\n{chk_out}"
+
+                stuck, reason, hint = detector.observe(sandbox, effective, chk_ok, chk_out)
                 last_error = "\n".join(p for p in (hint, note, chk_out) if p).strip()
                 if stuck:
                     last_error = f"{reason}: {last_error}"
                     break
         finally:
+            unlock_protected_paths(locked)
             cleanup_isolated_worker_env(worker_env)
 
         staged_files: dict[str, str | None] = {}
@@ -239,9 +496,11 @@ def _run_worker_task(
             "worker": worker_name,
             "scope": scope,
             "passed": passed,
+            "status": "VERIFIED" if passed else "FAILED",
             "changed": sorted(set(changed_all)),
             "staged_files": staged_files,
             "last_error": last_error[-1200:],
+            "llm_calls": llm_calls,
         }
 
 
@@ -342,6 +601,7 @@ def run_multiagent_session(
 
         pre_snap = snapshot_workspace(workdir)
         sprint_changed: list[str] = []
+        incremental: dict[str, Any] | None = None
 
         if sprint.get("contract_goal"):
             c_res = _run_worker_task(
@@ -358,6 +618,7 @@ def run_multiagent_session(
                 num_ctx=num_ctx,
                 timeout_sec=llm_timeout,
                 cmd_timeout=cmd_timeout,
+                sprint_id=f"sprint{sprint_idx}",
             )
             if not c_res["passed"]:
                 record_gpu_memory(workdir, failed_attempt=f"Sprint {sprint_idx} Contract Gate echec: {c_res['last_error'][-220:]}")
@@ -376,6 +637,30 @@ def run_multiagent_session(
                     continue
 
         tasks = sprint.get("tasks", [])[:max_workers]
+        worktree_paths: dict[str, Path] = {}
+        if (
+            tasks
+            and git_transactions_enabled(workdir)
+            and not has_uncommitted_changes(workdir)
+            and base_env.get("GPU_GIT_WORKTREE_ISOLATION", "auto") != "false"
+        ):
+            try:
+                ensure_sprint_branch(workdir, str(sprint_idx))
+                for task in tasks:
+                    worker = str(task["worker"])
+                    wt = create_worker_worktree(workdir, str(sprint_idx), worker)
+                    link_node_modules(workdir, wt, tuple(task.get("scope") or (worker,)))
+                    task["worktree_path"] = str(wt)
+                    worktree_paths[worker] = wt
+                log_fn(f"[Sprint {sprint_idx}] Worktrees isoles : {', '.join(sorted(worktree_paths))}")
+            except Exception as exc:
+                log_fn(f"[Sprint {sprint_idx}] Worktrees indisponibles ({exc}) : fallback sandbox copie")
+                for wt in worktree_paths.values():
+                    remove_worker_worktree(workdir, wt)
+                worktree_paths.clear()
+                for task in tasks:
+                    task.pop("worktree_path", None)
+                prune_worktrees(workdir)
         if tasks:
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(tasks), max_workers)) as pool:
                 futures = [
@@ -394,16 +679,48 @@ def run_multiagent_session(
                         num_ctx=num_ctx,
                         timeout_sec=llm_timeout,
                         cmd_timeout=cmd_timeout,
+                        sprint_id=f"sprint{sprint_idx}",
                     )
                     for idx, t in enumerate(tasks)
                 ]
-                worker_results = [f.result() for f in futures]
+                try:
+                    worker_results = [f.result() for f in futures]
+                finally:
+                    for wt in worktree_paths.values():
+                        remove_worker_worktree(workdir, wt)
+                    if worktree_paths:
+                        prune_worktrees(workdir)
+                    worktree_paths.clear()
 
-            merged, collisions, rejected = merge_worker_outputs_transactional(workdir, worker_results)
+            if git_transactions_enabled(workdir) and not has_uncommitted_changes(workdir):
+                incremental = merge_worker_outputs_incremental(
+                    workdir,
+                    str(sprint_idx),
+                    worker_results,
+                    validate_fn=full_verify_fn,
+                    log_dir=workdir / "logs",
+                    summary=str(sprint.get("sprint_title", "")),
+                )
+                merged = incremental["merged"]
+                collisions = incremental["collisions"]
+                rejected = incremental["rejected"]
+                for failure in incremental.get("failures", []):
+                    log_fn(
+                        f"[Sprint {sprint_idx}] Revert chirurgical `{failure.get('worker')}` "
+                        f"(tag + patch conserves) : {str(failure.get('error', ''))[:500]}"
+                    )
+                log_fn(
+                    f"[Sprint {sprint_idx}] Merge incremental : "
+                    f"merges={incremental.get('merged_workers', [])} reverts={incremental.get('failed_workers', [])}"
+                )
+            else:
+                merged, collisions, rejected = merge_worker_outputs_transactional(workdir, worker_results)
             for res in worker_results:
                 if not res.get("passed"):
                     err_lines = str(res.get("last_error") or "").strip().splitlines()
-                    err_snip = err_lines[:4] + (["…"] if len(err_lines) > 9 else []) + err_lines[-5:]
+                    keys = ("FAIL", "Error", "error", "not found", "✗", "×", "TS", "error TS")
+                    interesting = [ln for ln in err_lines if any(k in ln for k in keys)][:6]
+                    err_snip = interesting or (err_lines[:4] + (["…"] if len(err_lines) > 9 else []) + err_lines[-5:])
                     log_fn(f"[Sprint {sprint_idx}] Worker `{res.get('worker')}` echec (changed={len(res.get('changed', []))}): {' | '.join(err_snip)[:900]}")
             if rejected:
                 log_fn(f"[Sprint {sprint_idx}] Workers en echec ecartes du merge : {', '.join(rejected)}")
@@ -417,8 +734,17 @@ def run_multiagent_session(
             last_note = "Aucune modification valide produite"
             continue
 
-        ok_full, full_out = full_verify_fn()
-        if not ok_full:
+        if incremental is not None:
+            ok_full = not incremental.get("failed_workers")
+            full_out = ""
+            if not ok_full:
+                record_gpu_memory(
+                    workdir,
+                    failed_attempt=f"Sprint {sprint_idx} revert chirurgical: {incremental.get('failed_workers')}",
+                )
+        else:
+            ok_full, full_out = full_verify_fn()
+        if not ok_full and incremental is None:
             rollback_workspace(workdir, pre_snap, sprint_changed)
             record_gpu_memory(workdir, failed_attempt=f"Sprint {sprint_idx} rollback echec verification: {full_out[-240:]}")
             last_note = full_out[-500:]
@@ -470,6 +796,7 @@ def run_multiagent_session(
                                     num_ctx=num_ctx,
                                     timeout_sec=llm_timeout,
                                     cmd_timeout=cmd_timeout,
+                                    sprint_id=f"sprint{sprint_idx}",
                                 )
                                 for i, ft in enumerate(fix_tasks)
                             ]

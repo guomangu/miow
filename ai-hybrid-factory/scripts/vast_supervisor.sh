@@ -56,6 +56,15 @@ cleanup() {
     kill "${CKPT_SYNC_PID}" 2>/dev/null || true
     CKPT_SYNC_PID=""
   fi
+  if [ "${KEEP_WARM_ON_EXIT:-0}" -ne 1 ] && [ -n "${SSH_HOST:-}" ] && [ -n "${GPU_PORT:-}" ]; then
+    ssh -p "$GPU_PORT" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o ControlMaster=auto -o ControlPath=/tmp/vast_ssh_%r@%h:%p -o ConnectTimeout=5 \
+      -O exit "$SSH_HOST" >/dev/null 2>&1 || true
+  fi
+  mkdir -p "$FACTORY_DIR/logs"
+  printf '[%s] supervisor cleanup exit=%s cycle=%s instance=%s keep_warm=%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$exit_code" "${CYCLE_START_EPOCH:-0}" "${INSTANCE_ID:-}" "${KEEP_WARM_ON_EXIT:-0}" \
+    >> "$FACTORY_DIR/logs/supervisor_cycle.log" 2>/dev/null || true
   if [[ -n "${INSTANCE_ID:-}" ]]; then
     if [ "${KEEP_WARM_ON_EXIT:-0}" -eq 1 ] && [ "${exit_code}" -eq 0 ]; then
       log "Instance Vast.ai ${INSTANCE_ID} conservee chaude pour le cycle suivant."
@@ -79,8 +88,8 @@ fi
 
 acquire_lock() {
   if ! acquire_portable_lock "$LOCK_FILE"; then
-    log "Un cycle est deja actif ($LOCK_FILE) : arret propre."
-    exit 0
+    log "Un autre cycle est deja actif (verrou flock actif sur $LOCK_FILE) : arret." >&2
+    exit 1
   fi
   return 0
 }
@@ -357,12 +366,25 @@ except Exception:
   return 0
 }
 
+SSH_BASE_OPTS=(
+  -o BatchMode=yes
+  -o ConnectTimeout=10
+  -o ServerAliveInterval=15
+  -o ServerAliveCountMax=3
+  -o ControlMaster=auto
+  -o ControlPersist=120
+  -o ControlPath=/tmp/vast_ssh_%r@%h:%p
+  -o StrictHostKeyChecking=no
+  -o UserKnownHostsFile=/dev/null
+)
+
 ssh_rsh_str() {
-  printf 'ssh -p %s -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ControlMaster=auto -o ControlPath=/tmp/ssh-factory-%h-%p -o ControlPersist=120' "$GPU_PORT"
+  printf 'ssh -p %s' "$GPU_PORT"
+  printf ' %s' "${SSH_BASE_OPTS[@]}"
 }
 
 ssh_cmd() {
-  ssh -p "$GPU_PORT" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ControlMaster=auto -o ControlPath=/tmp/ssh-factory-%h-%p -o ControlPersist=120 "$SSH_HOST" "$@"
+  ssh -p "$GPU_PORT" "${SSH_BASE_OPTS[@]}" "$SSH_HOST" "$@"
 }
 
 wait_for_ssh() {
@@ -448,6 +470,7 @@ sync_dir_push() {
       --exclude='.venv/' \
       --exclude='__pycache__/' \
       --exclude='.pytest_cache/' \
+      --exclude='.factory_artifacts/' \
       "$src/" "${SSH_HOST}:${dst}/"
     return 0
   fi
@@ -466,14 +489,15 @@ sync_file_push() {
     rsync -az -e "$(ssh_rsh_str)" "$src" "${SSH_HOST}:${dst}"
     return 0
   fi
-  scp -P "$GPU_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q "$src" "${SSH_HOST}:${dst}"
+  scp -P "$GPU_PORT" "${SSH_BASE_OPTS[@]}" -q "$src" "${SSH_HOST}:${dst}"
   return 0
 }
 
 sync_dir_pull() {
   local remote_src="$1" local_dst="$2"
   if command -v rsync >/dev/null 2>&1; then
-    rsync -az --delete -e "$(ssh_rsh_str)" \
+    # JAMAIS --delete au retour : un lot local valide ne doit jamais etre efface.
+    rsync -az -e "$(ssh_rsh_str)" \
       --exclude='node_modules/' \
       --exclude='dist/' \
       --exclude='.env' \
@@ -484,6 +508,7 @@ sync_dir_pull() {
       --exclude='.venv/' \
       --exclude='__pycache__/' \
       --exclude='.pytest_cache/' \
+      --exclude='.factory_artifacts/' \
       "${SSH_HOST}:${remote_src}/" "$local_dst/" || true
     return 0
   fi
@@ -546,6 +571,12 @@ push_code() {
     ssh_cmd "mkdir -p '${remote_dir}/logs'" || true
     sync_file_push "$FACTORY_DIR/logs/gpu_memory.json" "${remote_dir}/logs/gpu_memory.json" || true
   fi
+  for feedback_file in qa_defects_latest.json qa_feedback.md localhost_qa.json; do
+    if [[ -f "$FACTORY_DIR/logs/$feedback_file" ]]; then
+      ssh_cmd "mkdir -p '${remote_dir}/logs'" || true
+      sync_file_push "$FACTORY_DIR/logs/$feedback_file" "${remote_dir}/logs/$feedback_file" || true
+    fi
+  done
 
   if [ "$IS_EXTERNAL_PROJECT" -eq 1 ]; then
     local merged_mock="$FACTORY_DIR/logs/.vast_remote_app.env"
@@ -567,6 +598,10 @@ PY
   else
     sync_file_push "$FACTORY_DIR/.env.mock" "${remote_dir}/.env"
   fi
+
+  # Snapshot Git distant (sans secrets) : rend possibles worktrees sprint/verified et
+  # le rapatriement par `git bundle`. Aucun historique local ni secret n'est envoye.
+  ssh_cmd "cd '${remote_dir}' && if command -v git >/dev/null 2>&1 && [ ! -d .git ]; then git init -q && git config user.name ai-hybrid-factory && git config user.email factory@localhost && git add -A -- . ':!.env' ':!.vast_remote_env' ':!logs' ':!.factory_artifacts' && git commit -q -m 'factory snapshot' || true; fi" >/dev/null 2>&1 || true
   return 0
 }
 
@@ -633,10 +668,24 @@ pairs = {
     "CYCLE_GPU_MARGIN_MIN": os.environ.get("CYCLE_GPU_MARGIN_MIN", "4"),
     "AUTONOMOUS_MAX_HOURS": os.environ.get("AUTONOMOUS_MAX_HOURS", "72"),
     "GPU_QUERY": os.environ.get("GPU_QUERY", "RTX_3090"),
+    "INFERENCE_ENGINE": os.environ.get("INFERENCE_ENGINE", "ollama"),
+    "INFERENCE_ENGINE_FALLBACK": os.environ.get("INFERENCE_ENGINE_FALLBACK", "true"),
     "OLLAMA_MODEL": model,
     "MODEL_NAME": model,
     "OLLAMA_API_URL": os.environ.get("OLLAMA_API_URL", "http://127.0.0.1:11434"),
     "LOCAL_LLM_STYLE": os.environ.get("LOCAL_LLM_STYLE", "auto"),
+    "VLLM_MODEL": os.environ.get("VLLM_MODEL", "Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8"),
+    "VLLM_API_URL": os.environ.get("VLLM_API_URL", "http://127.0.0.1:8000"),
+    "VLLM_MAX_MODEL_LEN": os.environ.get("VLLM_MAX_MODEL_LEN", "32768"),
+    "VLLM_MAX_NUM_SEQS": os.environ.get("VLLM_MAX_NUM_SEQS", "4"),
+    "VLLM_ENABLE_NGRAM_SPEC": os.environ.get("VLLM_ENABLE_NGRAM_SPEC", "true"),
+    "VLLM_NGRAM_PROMPT_LOOKUP_MAX": os.environ.get("VLLM_NGRAM_PROMPT_LOOKUP_MAX", "4"),
+    "VLLM_NGRAM_NUM_SPECULATIVE_TOKENS": os.environ.get("VLLM_NGRAM_NUM_SPECULATIVE_TOKENS", "5"),
+    "OLLAMA_FLASH_ATTENTION": os.environ.get("OLLAMA_FLASH_ATTENTION", "1"),
+    "FULL_REWRITE_MAX_LINES": os.environ.get("FULL_REWRITE_MAX_LINES", "150"),
+    "SHARED_DB_REQUIRED_EXPORTS": os.environ.get("SHARED_DB_REQUIRED_EXPORTS", ""),
+    "GPU_GIT_WORKTREES": os.environ.get("GPU_GIT_WORKTREES", "auto"),
+    "GPU_GIT_WORKTREE_ISOLATION": os.environ.get("GPU_GIT_WORKTREE_ISOLATION", "auto"),
     "OLLAMA_FALLBACK_MODELS": os.environ.get("OLLAMA_FALLBACK_MODELS", ""),
     "OLLAMA_NUM_CTX": os.environ.get("OLLAMA_NUM_CTX", "16384"),
     "OLLAMA_TEMPERATURE": os.environ.get("OLLAMA_TEMPERATURE", "0.1"),
@@ -652,6 +701,7 @@ pairs = {
     "GPU_CONDENSER_KEEP_SPRINTS": os.environ.get("GPU_CONDENSER_KEEP_SPRINTS", "6"),
     "GPU_PROTECT_TESTS": os.environ.get("GPU_PROTECT_TESTS", "true"),
     "GPU_ALLOW_NEW_TESTS": os.environ.get("GPU_ALLOW_NEW_TESTS", "true"),
+    "GPU_ALLOW_SCHEMA_EDIT": os.environ.get("GPU_ALLOW_SCHEMA_EDIT", "false"),
     "GPU_MULTIAGENT_ENABLED": os.environ.get("GPU_MULTIAGENT_ENABLED", "true"),
     "GPU_WORKERS": os.environ.get("GPU_WORKERS", "3"),
     "GPU_LOCAL_PLANNER": os.environ.get("GPU_LOCAL_PLANNER", "true"),
@@ -800,10 +850,41 @@ verify_no_test_tamper() {
   return 0
 }
 
+pull_back_bundle() {
+  local remote_dir="${REMOTE_WORKDIR:-/workspace}"
+  if ! git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! ssh_cmd "cd '$remote_dir' && git rev-parse --is-inside-work-tree >/dev/null 2>&1"; then
+    return 0
+  fi
+  local cycle_num bundle_remote bundle_local
+  cycle_num="$(current_cycle "$CYCLE_FILE")"
+  bundle_remote="/tmp/cycle_out_${cycle_num}.bundle"
+  bundle_local="$FACTORY_DIR/logs/cycle_out_${cycle_num}.bundle"
+  if ! ssh_cmd "cd '$remote_dir' && git bundle create '$bundle_remote' --branches='sprint/*' --tags='verified/*'"; then
+    warn "Aucune branche sprint/verified a rapatrier via bundle (cycle $cycle_num)"
+    return 0
+  fi
+  if ! scp -P "$GPU_PORT" "${SSH_BASE_OPTS[@]}" -q "${SSH_HOST}:${bundle_remote}" "$bundle_local"; then
+    warn "Rapatriement du bundle Git echoue (cycle $cycle_num)"
+    return 0
+  fi
+  git -C "$PROJECT_DIR" fetch "$bundle_local" "refs/heads/sprint/*:refs/remotes/gpu/sprint/*" --tags >/dev/null 2>&1 || true
+  local first_ref
+  first_ref="$(git -C "$PROJECT_DIR" for-each-ref --format='%(refname)' 'refs/remotes/gpu/sprint/*' | sort | tail -n 1 || true)"
+  if [ -n "$first_ref" ]; then
+    git -C "$PROJECT_DIR" branch -f "gpu/cycle-${cycle_num}" "$first_ref" >/dev/null 2>&1 || true
+    log "Rapatriement Git bundle OK : branche locale gpu/cycle-${cycle_num} (aucun ecrasement de travail)"
+  fi
+  return 0
+}
+
 pull_back() {
   log "Rapatriement cible Vast.ai -> Hote (${PROJECT_DIR}) et verification des symlinks"
   local remote_dir="${REMOTE_WORKDIR:-/workspace}"
   snapshot_pre_pull_tests
+  pull_back_bundle
 
   local dirs=(frontend backend harvester packages infra database e2e examples docs containers bootstrap control-plane templates mcp-server fossbilling deploy tests)
   if [ "${IS_EXTERNAL_PROJECT:-0}" -eq 0 ] || [ "${GPU_ALLOW_SCRIPTS_EDIT:-false}" = "true" ]; then
@@ -926,6 +1007,19 @@ run_integration() {
     echo "# Rapport de cycle $(date -u +%Y-%m-%dT%H:%M:%SZ) (cycle $cycle_num)"
     echo
     echo "- Projet cible : \`$PROJECT_DIR\` | Mode : \`$TASK_MODE\` | Modele GPU : \`${OLLAMA_MODEL:-qwen3-coder:30b}\` | Budget cumule : \`$(budget_spent) USD\`"
+    echo "- Moteur inference : \`${INFERENCE_ENGINE:-ollama}\` | structured_output=json_schema | ngram_spec=${VLLM_ENABLE_NGRAM_SPEC:-false} | full_rewrite_max_lines=${FULL_REWRITE_MAX_LINES:-150}"
+    if [ -f "$FACTORY_DIR/logs/checkpoint_mirror/gpu_memory.json" ]; then
+      python3 - "$FACTORY_DIR/logs/checkpoint_mirror/gpu_memory.json" <<'PY' || true
+import json, sys
+from pathlib import Path
+try:
+    m = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    t = m.get("token_usage") or {}
+    print(f"- Debit/usage LLM : calls={t.get('calls', 0)} prompt_tokens={t.get('prompt_tokens', 0)} completion_tokens={t.get('completion_tokens', 0)} latency_ms={t.get('latency_ms', 0)}")
+except Exception:
+    pass
+PY
+    fi
     echo
 
     if [ -x "$PROJECT_DIR/stop.sh" ]; then
@@ -1037,7 +1131,7 @@ run_integration() {
       FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/anonymize_fixtures.py" --workdir "$PROJECT_DIR"
     fi
 
-    if [ "$TASK_MODE" = "code" ] && [ "${BROWSEROS_ENABLED:-auto}" != "false" ] && [ -f "$SCRIPT_DIR/localhost_browseros_qa.sh" ]; then
+    if [ "${SKIP_QA_IN_INTEGRATION:-0}" != "1" ] && [ "$TASK_MODE" = "code" ] && [ "${BROWSEROS_ENABLED:-auto}" != "false" ] && [ -f "$SCRIPT_DIR/localhost_browseros_qa.sh" ]; then
       local vis_doc
       vis_doc="$(basename "$(resolve_doc_path "$FACTORY_DIR/docs" "VISUAL_DEFECTS_REPORT.md")")"
       if TARGET_PROJECT_DIR="$PROJECT_DIR" LOCALHOST_URL="http://localhost:${PORT:-8081}" bash "$SCRIPT_DIR/localhost_browseros_qa.sh"; then
@@ -1086,6 +1180,33 @@ run_integration() {
   rotate_history
   update_stagnation "$status" "$REPORT_FILE"
   echo "$status"
+}
+
+detect_ui_changes() {
+  if ! git -C "$PROJECT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    return 1
+  fi
+  git -C "$PROJECT_DIR" status --porcelain 2>/dev/null | awk '{print $2}' | grep -Eq '^(frontend/|backend/src/routes/|backend/src/app\.ts)'
+}
+
+run_incremental_qa() {
+  if [ "$TASK_MODE" != "code" ] || [ "${BROWSEROS_ENABLED:-auto}" = "false" ] || [ ! -f "$SCRIPT_DIR/localhost_browseros_qa.sh" ]; then
+    return 0
+  fi
+  if ! detect_ui_changes; then
+    return 0
+  fi
+  local cycle_num
+  cycle_num="$(current_cycle "$CYCLE_FILE")"
+  log "Increment UI/API detecte : QA BrowserOS immediate (cycle $cycle_num)"
+  if TARGET_PROJECT_DIR="$PROJECT_DIR" LOCALHOST_URL="http://localhost:${PORT:-8081}" \
+      bash "$SCRIPT_DIR/localhost_browseros_qa.sh"; then
+    cp "$FACTORY_DIR/logs/localhost_qa.json" "$FACTORY_DIR/logs/qa_report_${cycle_num}.json" 2>/dev/null || true
+    SKIP_QA_IN_INTEGRATION=1
+    return 0
+  fi
+  warn "QA incremental en echec (voir logs/localhost_qa.json)"
+  return 1
 }
 
 auto_git_checkpoint() {
@@ -1173,6 +1294,7 @@ run_single_cycle() {
   push_code
   run_remote
   pull_back
+  run_incremental_qa || true
   flush_instance_cost
   WARM_CYCLE_USED=$((WARM_CYCLE_USED + 1))
   local next_cycle
@@ -1249,7 +1371,28 @@ run_autonomous_loop() {
   return 0
 }
 
+usage() {
+  cat <<'EOF'
+Usage: scripts/vast_supervisor.sh [--autonomous|--keep-warm|--help]
+
+  (defaut)       Execute un seul cycle GPU puis rapatrie le code.
+  --autonomous   Execute l'enveloppe AUTONOMOUS_MAX_HOURS.
+  --keep-warm    Conserve l'instance GPU chaude pour le cycle suivant.
+  --help         Affiche cette aide (aucun appel reseau, aucun GPU).
+
+Le superviseur utilise un verrou noyau flock (aucun fichier PID a nettoyer),
+un transport SSH mono-flux et un rapatriement Git bundle non destructif.
+EOF
+  return 0
+}
+
 main() {
+  case "${1:-single}" in
+    --help|-h)
+      usage
+      return 0
+      ;;
+  esac
   acquire_lock
   case "${1:-single}" in
     --autonomous) run_autonomous_loop ;;

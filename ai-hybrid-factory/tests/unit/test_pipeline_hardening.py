@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+"""Tests des garanties P0-P2 : structured outputs, sandbox hermétique, merge Git incremental et QA."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+FACTORY_DIR = Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = FACTORY_DIR / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import env_loader  # noqa: E402
+import gpu_context  # noqa: E402
+import gpu_dev_loop  # noqa: E402
+import gpu_multiagent  # noqa: E402
+import gpu_planner  # noqa: E402
+import gpu_runners  # noqa: E402
+import gpu_transactions  # noqa: E402
+import visual_qa_probe  # noqa: E402
+
+
+class _SchemaCaptureServer(http.server.BaseHTTPRequestHandler):
+    payloads: list[dict] = []
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        type(self).payloads.append({"path": self.path, "payload": payload})
+        content = json.dumps(
+            {
+                "summary": "Creation du fichier de test",
+                "edits": [
+                    {
+                        "path": "backend/src/generated.ts",
+                        "mode": "create_file",
+                        "content": "export const ok = true\n",
+                    }
+                ],
+                "deletes": [],
+            }
+        )
+        if self.path.endswith("/v1/chat/completions"):
+            reply = {
+                "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 20},
+            }
+        else:
+            reply = {"message": {"content": content}, "done_reason": "stop"}
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(reply).encode("utf-8"))
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
+
+
+class StructuredOutputTests(unittest.TestCase):
+    def test_plan_schema_rejects_malformed_payloads(self) -> None:
+        malformed = [
+            {"edit": {"path": "backend/a.ts", "content": "x"}},
+            {"summary": "Assez long", "edits": {"path": "backend/a.ts"}},
+            {"summary": "Assez long", "edits": [{"path": "backend/a.ts"}]},
+            {"summary": "Assez long", "edits": [{"file": "backend/a.ts", "content": "x"}], "deletes": []},
+        ]
+        for payload in malformed:
+            ok, err = gpu_context.validate_worker_plan(payload, write_required=False)
+            self.assertFalse(ok, payload)
+            self.assertTrue(err)
+
+        ok, _ = gpu_context.validate_worker_plan(
+            {
+                "summary": "Creation du composant",
+                "edits": [{"path": "frontend/src/x.tsx", "mode": "create_file", "content": "export const x = 1\n"}],
+                "deletes": [],
+            },
+            write_required=True,
+        )
+        self.assertTrue(ok)
+
+    def test_engine_receives_strict_json_schema_for_ollama_and_openai(self) -> None:
+        _SchemaCaptureServer.payloads = []
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SchemaCaptureServer)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            plan = gpu_context.chat_completion(
+                base,
+                "qwen3-coder:30b",
+                [{"role": "system", "content": "system"}, {"role": "user", "content": "task"}],
+                style="ollama",
+                schema=gpu_context.WORKER_PLAN_JSON_SCHEMA,
+                write_required=True,
+                validate_plan=True,
+            )
+            self.assertIsNotNone(plan)
+            ollama_payload = _SchemaCaptureServer.payloads[-1]["payload"]
+            self.assertIsInstance(ollama_payload["format"], dict)
+            self.assertEqual(ollama_payload["format"]["required"], ["summary", "edits", "deletes"])
+
+            plan2 = gpu_context.chat_completion(
+                base,
+                "qwen3-coder:30b",
+                [{"role": "system", "content": "system"}, {"role": "user", "content": "task"}],
+                style="openai",
+                schema=gpu_context.WORKER_PLAN_JSON_SCHEMA,
+                write_required=True,
+                validate_plan=True,
+            )
+            self.assertIsNotNone(plan2)
+            oa_payload = _SchemaCaptureServer.payloads[-1]["payload"]
+            self.assertEqual(oa_payload["response_format"]["type"], "json_schema")
+            self.assertTrue(oa_payload["response_format"]["json_schema"]["strict"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_bad_json_dump_contains_machine_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = gpu_context.dump_bad_json(
+                root,
+                '{"edit": {}}',
+                sprint_id="sprint1",
+                worker_name="frontend",
+                model="qwen",
+                finish_reason="length",
+                token_count=42,
+                validation_error="edits doit etre un tableau",
+            )
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("sprint1_frontend", path.name)
+            self.assertIn('"finish_reason": "length"', text)
+            self.assertIn('"validation_error": "edits doit etre un tableau"', text)
+            self.assertIn('"token_count": 42', text)
+
+
+class SandboxHardeningTests(unittest.TestCase):
+    def test_deterministic_path_and_isolated_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "node_modules" / ".bin"
+            bin_dir.mkdir(parents=True)
+            env = gpu_runners.prepare_isolated_worker_env({"PATH": ""}, "frontend", 2, sandbox_root=root)
+            self.assertIn(str(bin_dir), env["PATH"])
+            self.assertIn(str(Path("/usr/bin")), env["PATH"])
+
+    def test_baseline_gate_skips_without_deps_and_runs_with_fake_binaries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "backend").mkdir()
+            (root / "backend" / "tsconfig.json").write_text("{}", encoding="utf-8")
+            skipped = gpu_runners.verify_sandbox_baseline(root, "backend")
+            self.assertTrue(skipped.ok)
+            self.assertTrue(skipped.skipped)
+
+            bin_dir = root / "node_modules" / ".bin"
+            bin_dir.mkdir(parents=True)
+            for name in ("node", "npm", "tsc", "vitest", "tsx"):
+                p = bin_dir / name
+                p.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+                p.chmod(0o755)
+            env = gpu_runners.prepare_isolated_worker_env({}, "backend", 1, sandbox_root=root)
+            result = gpu_runners.verify_sandbox_baseline(root, "backend", env)
+            self.assertTrue(result.ok, result.output)
+
+    def test_tsc_and_vitest_parsers_are_structured(self) -> None:
+        tsc = "backend/src/a.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+        errors = gpu_runners.parse_tsc_errors(tsc)
+        self.assertEqual(errors[0]["file"], "backend/src/a.ts")
+        self.assertEqual(errors[0]["line"], 12)
+        self.assertEqual(errors[0]["code"], "TS2322")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "vitest-report.json"
+            report.write_text(
+                json.dumps(
+                    {
+                        "testResults": [
+                            {
+                                "name": "frontend/tests/a.test.ts",
+                                "fullName": "composant > rend le titre",
+                                "status": "failed",
+                                "failureMessages": ["Expected 1 element\\n at a.test.ts:10"],
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            vitest = gpu_runners.parse_vitest_json(report)
+            self.assertEqual(vitest[0]["test_file"], "frontend/tests/a.test.ts")
+            self.assertIn("Expected 1 element", vitest[0]["message"])
+
+    def test_protected_paths_are_locked_and_unlocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schema = root / "harvester" / "src" / "db" / "schema.ts"
+            schema.parent.mkdir(parents=True)
+            schema.write_text("export const cmsDocuments = 1\n", encoding="utf-8")
+            lockfile = root / "package-lock.json"
+            lockfile.write_text("{}", encoding="utf-8")
+            locked = gpu_runners.lock_protected_paths(root)
+            self.assertFalse(schema.stat().st_mode & 0o222)
+            self.assertFalse(lockfile.stat().st_mode & 0o222)
+            gpu_runners.unlock_protected_paths(locked)
+            self.assertTrue(schema.stat().st_mode & 0o200)
+
+    def test_allowed_paths_and_protected_paths(self) -> None:
+        ok, _ = gpu_dev_loop._is_safe_target("backend/src/app.ts", set(), allowed_paths=["backend/**"])
+        self.assertTrue(ok)
+        ok, reason = gpu_dev_loop._is_safe_target("frontend/src/app.tsx", set(), allowed_paths=["backend/**"])
+        self.assertFalse(ok)
+        self.assertIn("allowed_paths", reason)
+        self.assertFalse(gpu_dev_loop._is_safe_target("package-lock.json", set())[0])
+        self.assertFalse(gpu_dev_loop._is_safe_target("harvester/src/db/schema.ts", set())[0])
+        self.assertTrue(
+            gpu_dev_loop._is_safe_target(
+                "backend/src/db/schema.ts", set(), allowed_paths=["backend/**"], allow_protected=True
+            )[0]
+        )
+
+    def test_worker_baseline_failure_blocks_llm_call(self) -> None:
+        _SchemaCaptureServer.payloads = []
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SchemaCaptureServer)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                workdir = Path(tmp)
+                (workdir / "backend" / "src").mkdir(parents=True)
+                (workdir / "backend" / "tsconfig.json").write_text("{}", encoding="utf-8")
+                (workdir / "docs").mkdir()
+                (workdir / "tests" / "unit").mkdir(parents=True)
+                (workdir / "package.json").write_text('{"name":"tmp"}', encoding="utf-8")
+                bin_dir = workdir / "node_modules" / ".bin"
+                bin_dir.mkdir(parents=True)
+                for name in ("node", "tsc", "vitest", "tsx"):
+                    p = bin_dir / name
+                    p.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+                    p.chmod(0o755)
+                bad_npm = bin_dir / "npm"
+                bad_npm.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+                bad_npm.chmod(0o755)
+
+                result = gpu_multiagent._run_worker_task(
+                    workdir,
+                    {"worker": "backend", "scope": ["backend"], "goal": "Corriger backend"},
+                    1,
+                    {},
+                    f"http://127.0.0.1:{port}",
+                    "qwen3-coder:30b",
+                    "ollama",
+                    set(),
+                    gpu_dev_loop.apply_plan_with_rollback,
+                    max_iter=1,
+                )
+                self.assertEqual(result["status"], "INFRA_ERROR")
+                self.assertEqual(result["llm_calls"], 0)
+                self.assertEqual(_SchemaCaptureServer.payloads, [])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_shared_db_exports_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schema = root / "harvester" / "src" / "db" / "schema.ts"
+            schema.parent.mkdir(parents=True)
+            schema.write_text("export const cmsDocuments = {}\n", encoding="utf-8")
+            self.assertTrue(gpu_runners.verify_shared_db_exports(root, ["cmsDocuments"])[0])
+            schema.write_text("export const other = {}\n", encoding="utf-8")
+            ok, msg = gpu_runners.verify_shared_db_exports(root, ["cmsDocuments"])
+            self.assertFalse(ok)
+            self.assertIn("cmsDocuments", msg)
+
+
+class GitIncrementalTransactionTests(unittest.TestCase):
+    def _git_repo(self, root: Path) -> None:
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+        (root / "backend" / "src").mkdir(parents=True)
+        (root / "harvester" / "src").mkdir(parents=True)
+        (root / "backend" / "src" / "base.ts").write_text("export const base = 1\n", encoding="utf-8")
+        (root / "harvester" / "src" / "base.ts").write_text("export const base = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=root, check=True)
+
+    def test_backend_reverted_while_harvester_stays_merged(self) -> None:
+        old = os.environ.get("GPU_GIT_WORKTREES")
+        os.environ["GPU_GIT_WORKTREES"] = "auto"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "repo"
+                root.mkdir()
+                self._git_repo(root)
+                logs = Path(tmp) / "logs"
+                results = [
+                    {
+                        "worker": "backend",
+                        "passed": True,
+                        "staged_files": {"backend/src/broken.ts": "export const broken = \n"},
+                    },
+                    {
+                        "worker": "harvester",
+                        "passed": True,
+                        "staged_files": {"harvester/src/job-backoff.ts": "export const backoff = 1\n"},
+                    },
+                ]
+
+                def validate() -> tuple[bool, str]:
+                    if (root / "backend" / "src" / "broken.ts").exists():
+                        return False, "backend/src/broken.ts(1,1): error TS1005: ';' expected"
+                    return True, "OK"
+
+                result = gpu_transactions.merge_worker_outputs_incremental(
+                    root, "1", results, validate, log_dir=logs, summary="cycle test"
+                )
+                self.assertEqual(result["merged_workers"], ["harvester"])
+                self.assertEqual(result["failed_workers"], ["backend"])
+                self.assertFalse((root / "backend" / "src" / "broken.ts").exists())
+                self.assertTrue((root / "harvester" / "src" / "job-backoff.ts").exists())
+                self.assertTrue((logs / "global_fail_1_backend.json").exists())
+                artifacts = root / ".factory_artifacts" / "verified"
+                self.assertTrue(list(artifacts.glob("*_1_harvester.patch")))
+                self.assertTrue(list(artifacts.glob("*_1_backend_worktree.patch")))
+                tags = subprocess.run(
+                    ["git", "-C", str(root), "tag", "--list", "verified/1/harvester"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+                self.assertIn("verified/1/harvester", tags)
+        finally:
+            if old is None:
+                os.environ.pop("GPU_GIT_WORKTREES", None)
+            else:
+                os.environ["GPU_GIT_WORKTREES"] = old
+
+    def test_worktree_lifecycle_leaves_no_orphan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            self._git_repo(root)
+            gpu_transactions.ensure_sprint_branch(root, "7")
+            wt = gpu_transactions.create_worker_worktree(root, "7", "backend")
+            self.assertTrue(wt.is_dir())
+            before = gpu_transactions.list_worktrees(root)
+            self.assertTrue(any(str(wt) in p for p in before))
+            gpu_transactions.remove_worker_worktree(root, wt)
+            gpu_transactions.prune_worktrees(root)
+            after = gpu_transactions.list_worktrees(root)
+            self.assertFalse(any(str(wt) in p for p in after))
+
+
+class SupervisorLockTests(unittest.TestCase):
+    def test_kernel_flock_blocks_second_process(self) -> None:
+        if not shutil.which("flock"):
+            self.skipTest("flock indisponible")
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "factory.lock"
+            holder = subprocess.Popen(["flock", str(lock), "sleep", "5"])
+            try:
+                time.sleep(0.2)
+                cmd = (
+                    f'source "{SCRIPTS_DIR / "common.sh"}"; '
+                    f'acquire_portable_lock "{lock}"; echo $?'
+                )
+                proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=10)
+                self.assertEqual(proc.stdout.strip().splitlines()[-1], "1")
+            finally:
+                holder.terminate()
+                holder.wait(timeout=5)
+
+    def test_kill_9_releases_kernel_lock_without_manual_cleanup(self) -> None:
+        if not shutil.which("flock"):
+            self.skipTest("flock indisponible")
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "factory.lock"
+            holder = subprocess.Popen(
+                ["bash", "-c", f'source "{SCRIPTS_DIR / "common.sh"}"; acquire_portable_lock "{lock}"; sleep 30'],
+                start_new_session=True,
+            )
+            time.sleep(0.3)
+            os.killpg(os.getpgid(holder.pid), 9)
+            holder.wait(timeout=5)
+            cmd = f'source "{SCRIPTS_DIR / "common.sh"}"; acquire_portable_lock "{lock}"; echo $?'
+            proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=10)
+            self.assertEqual(proc.stdout.strip().splitlines()[-1], "0")
+
+
+class QaDefectReinjectionTests(unittest.TestCase):
+    def test_qa_payload_and_planner_prioritization(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "logs").mkdir()
+            (root / "frontend" / "src" / "app").mkdir(parents=True)
+            (root / "frontend" / "src" / "app" / "index.tsx").write_text("export default 1\n", encoding="utf-8")
+            summary = {
+                "localhost_ready": True,
+                "route_audits": [
+                    {
+                        "route": "/login",
+                        "defects": [
+                            {
+                                "route": "/login",
+                                "category": "ux-memory-label",
+                                "severity": "medium",
+                                "detail": "2 champ(s) sans label permanent",
+                            }
+                        ],
+                    }
+                ],
+            }
+            payload = visual_qa_probe.build_qa_defects_payload(summary, root, cycle="cycle_1")
+            self.assertTrue(payload["smoke_passed"])
+            self.assertEqual(payload["defects"][0]["severity"], "P1")
+            self.assertTrue(payload["defects"][0]["suspected_files"])
+            (root / "logs" / "qa_defects_latest.json").write_text(json.dumps(payload), encoding="utf-8")
+
+            tasks = gpu_planner.load_qa_defect_tasks(root, ["frontend", "backend"])
+            self.assertEqual(len(tasks), 1)
+            self.assertEqual(tasks[0]["worker"], "frontend")
+            self.assertIn("UX-TDAH-03", tasks[0]["goal"])
+            self.assertTrue(any("frontend/tests/" in p for p in tasks[0]["allowed_paths"]))
+
+    def test_inference_engine_config_is_wired_end_to_end(self) -> None:
+        conf = env_loader.parse_kv_file(FACTORY_DIR / "config" / "factory.conf")
+        self.assertEqual(conf.get("INFERENCE_ENGINE"), "ollama")
+        self.assertEqual(conf.get("VLLM_MAX_NUM_SEQS"), "4")
+        self.assertEqual(conf.get("FULL_REWRITE_MAX_LINES"), "150")
+        example = env_loader.parse_kv_file(FACTORY_DIR / ".env.example")
+        for key in ("INFERENCE_ENGINE", "VLLM_MODEL", "VLLM_ENABLE_NGRAM_SPEC", "FULL_REWRITE_MAX_LINES"):
+            self.assertIn(key, example)
+        runner = (SCRIPTS_DIR / "run_gpu_task.sh").read_text(encoding="utf-8")
+        self.assertIn("vllm.entrypoints.openai.api_server", runner)
+        self.assertIn("--enable-prefix-caching", runner)
+        self.assertIn("start_inference_engine", runner)
+        context = (SCRIPTS_DIR / "gpu_context.py").read_text(encoding="utf-8")
+        self.assertIn('"response_format"', context)
+        self.assertIn('"json_schema"', context)
+
+    def test_supervisor_help_is_side_effect_free(self) -> None:
+        proc = subprocess.run(
+            ["bash", str(SCRIPTS_DIR / "vast_supervisor.sh"), "--help"],
+            cwd=FACTORY_DIR,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("flock", proc.stdout)
+        self.assertIn("--keep-warm", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

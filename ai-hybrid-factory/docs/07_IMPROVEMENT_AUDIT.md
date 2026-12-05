@@ -31,6 +31,22 @@ Audit stratégique multi-facettes de **`RealStackCMS`** supervisé par **Gemini 
 | **6** | **Backend / Contrats** | Enrichir `openapi-generator.ts` (routes CMS, auth, media, releases, plugins, semantic) + modulariser `backend/src/app.ts` (`<= 100L`) + tests unitaires ciblés | Hono / Strapi (`MIT`) | Contrat OpenAPI 3.1 complet pour SDK/CLI/MCP | **27.0** ($9\times9/3$) | **Cycle 2** |
 | **7** | **Tests & QA E2E** | Nouveaux tests Vitest (`agent-props`, `confirm-action`, `view-builder-typesafe`, `plus-menu`), tests backend (`openapi-generator`, `blueprint-diff`, `cms-mcp-semantic`), vérification BrowserOS desktop+mobile | Playwright (`Apache-2.0`) | Couverture bout-en-bout + 10/10 critères TDAH validés | **30.0** ($9\times10/3$) | **Cycle 2–3** |
 
+## 3. Clôture du durcissement pipeline P0-P2 (2026-12-05)
+
+| Item | Correctif livré | Preuve |
+| :--- | :--- | :--- |
+| **P0-1** JSON LLM invalide | Schéma strict `WORKER_PLAN_JSON_SCHEMA`, validation, `logs/bad_json/` et micro-retry unique | `test_pipeline_hardening.StructuredOutputTests` |
+| **P0-2** Schéma partagé | `PROTECTED_PATHS`, `allowed_paths`, `chmod a-w` sandbox, contrat `SHARED_DB_REQUIRED_EXPORTS` | `SandboxHardeningTests` |
+| **P0-3** `changed=0` / diagnostics | Pre-flight baseline, parseurs `tsc`/`vitest`, réparation 1-shot, contrat Write-First | `test_pipeline_hardening.SandboxHardeningTests`, `test_gpu_multiagent` |
+| **P0-4** Rollback global destructeur | Merge incrémental Git, tag `verified/<sprint>/<worker>`, patch hors rollback, revert chirurgical | `GitIncrementalTransactionTests` |
+| **P1-1** Sandbox non hermétique | `PATH` déterministe, `npm --workspace ... exec`, `SandboxInfraError` | `SandboxHardeningTests` |
+| **P1-2** Lots validés perdus | Commits atomiques + `.factory_artifacts/verified/*.patch` | `GitIncrementalTransactionTests` |
+| **P1-3** Moteur GPU non aligné | `INFERENCE_ENGINE`, vLLM prefix caching/n-gram, fallback Ollama | `run_gpu_task.sh`, `08_NEXT_SPRINT.md` |
+| **P2-1** SSH/verrous | `flock` fd 200, trap cleanup, SSH keepalive, bundle Git non destructif, `--help` | `QaDefectReinjectionTests.test_supervisor_help_is_side_effect_free` |
+| **P2-2** QA tardive | QA incrémentale + `qa_defects_latest.json` réinjecté en tête du planner | `QaDefectReinjectionTests` |
+
+**Preuves d'exécution locales :** `python3 -m unittest discover -s tests/unit` → **47 tests OK** ; `npm run test` → **14 tests OK** ; `npm --workspace harvester run test` → **3 tests OK** ; `npm run typecheck` et `npm --workspace harvester run typecheck` → OK ; `npm run lint` → OK.
+
 <!-- AUTO-IMPROVEMENT-SYNC-START -->
 ## Synthese d'Iteration Continue (Mise a jour : 2026-12-04T23:26:13Z)
 

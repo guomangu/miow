@@ -12,8 +12,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
 
@@ -99,6 +101,224 @@ def run_cmd(
 
 def has_node_deps(workdir: Path, pkg_dir: Path) -> bool:
     return (pkg_dir / "node_modules").exists() or (workdir / "node_modules").exists()
+
+
+class SandboxInfraError(RuntimeError):
+    """Erreur d'infrastructure sandbox : aucun token GPU ne doit etre consomme."""
+
+
+@dataclass
+class BaselineResult:
+    ok: bool
+    skipped: bool = False
+    reason: str = ""
+    output: str = ""
+    missing_binaries: list[str] = field(default_factory=list)
+
+
+PROTECTED_SANDBOX_PATHS = (
+    "packages/shared-db",
+    "harvester/src/db",
+    "harvester/shared-db",
+    "backend/src/db/schema.ts",
+    "backend/src/db/schema",
+    "package-lock.json",
+)
+
+
+def build_deterministic_path(sandbox_root: Path, base_env: dict[str, str] | None = None) -> str:
+    """Construit un PATH deterministe independant du PATH herite de Vast.ai."""
+    bin_dirs = [
+        sandbox_root / "node_modules" / ".bin",
+        sandbox_root / "backend" / "node_modules" / ".bin",
+        sandbox_root / "frontend" / "node_modules" / ".bin",
+        sandbox_root / "harvester" / "node_modules" / ".bin",
+        Path("/usr/local/bin"),
+        Path("/usr/bin"),
+        Path("/bin"),
+    ]
+    seen: list[str] = []
+    for p in bin_dirs:
+        if p.exists() and str(p) not in seen:
+            seen.append(str(p))
+    inherited = (base_env or os.environ).get("PATH", "")
+    parts = [*seen, *[p for p in inherited.split(os.pathsep) if p and p not in seen]]
+    return os.pathsep.join(parts)
+
+
+def _protected_targets(sandbox_root: Path) -> list[Path]:
+    targets: list[Path] = []
+    for rel in PROTECTED_SANDBOX_PATHS:
+        p = sandbox_root / rel
+        if p.exists():
+            targets.append(p)
+    return targets
+
+
+def lock_protected_paths(sandbox_root: Path) -> list[tuple[Path, int]]:
+    """Retire le bit d'ecriture (chmod a-w) des chemins partages proteges."""
+    locked: list[tuple[Path, int]] = []
+    for base in _protected_targets(sandbox_root):
+        candidates = [base]
+        if base.is_dir() and not base.is_symlink():
+            candidates.extend(p for p in base.rglob("*") if not p.is_symlink())
+        for p in candidates:
+            try:
+                mode = p.stat().st_mode
+                p.chmod(mode & ~0o222)
+                locked.append((p, mode))
+            except OSError:
+                continue
+    return locked
+
+
+def unlock_protected_paths(locked: list[tuple[Path, int]]) -> None:
+    for p, mode in reversed(locked):
+        try:
+            p.chmod(mode | 0o200)
+        except OSError:
+            continue
+
+
+def verify_sandbox_baseline(
+    sandbox_root: Path,
+    workspace_name: str,
+    env: dict[str, str] | None = None,
+    timeout_sec: int = 120,
+) -> BaselineResult:
+    """Pre-Flight Baseline Gate : verifie les binaires et un tsc --noEmit a blanc."""
+    ws_dir = sandbox_root / workspace_name
+    if not ws_dir.is_dir() or not (ws_dir / "tsconfig.json").exists():
+        return BaselineResult(True, skipped=True, reason="workspace sans tsconfig (baseline ignoree)")
+    if not has_node_deps(sandbox_root, ws_dir):
+        return BaselineResult(True, skipped=True, reason="node_modules absents (baseline ignoree en mode leger)")
+    use_env = env or {**os.environ, "PATH": build_deterministic_path(sandbox_root, os.environ)}
+    required = ["node", "npm", "tsc"]
+    pkg_file = ws_dir / "package.json"
+    pkg_text = pkg_file.read_text(encoding="utf-8", errors="ignore") if pkg_file.exists() else ""
+    if "vitest" in pkg_text or any((ws_dir / n).exists() for n in ("vitest.config.ts", "vitest.config.js", "vitest.config.mjs")):
+        required.append("vitest")
+    if "tsx" in pkg_text:
+        required.append("tsx")
+    missing = [b for b in required if shutil.which(b, path=use_env.get("PATH")) is None]
+    if missing:
+        return BaselineResult(False, reason=f"binaires introuvables: {', '.join(missing)}", missing_binaries=missing)
+    ok, out = run_tsc_checked(sandbox_root, workspace_name, use_env, timeout_sec)
+    return BaselineResult(ok, reason="" if ok else "tsc baseline en echec", output=out)
+
+
+def assert_sandbox_baseline(sandbox_root: Path, workspace_name: str, env: dict[str, str] | None = None) -> BaselineResult:
+    result = verify_sandbox_baseline(sandbox_root, workspace_name, env)
+    if not result.ok:
+        raise SandboxInfraError(f"Pre-Flight Baseline KO ({workspace_name}): {result.reason}\n{result.output[-1200:]}")
+    return result
+
+
+TSC_ERROR_RE = re.compile(r"^(?P<file>[^\(\n]+)\((?P<line>\d+),(?P<col>\d+)\): error (?P<code>TS\d+): (?P<msg>.+)$", re.MULTILINE)
+
+
+def parse_tsc_errors(output: str, max_errors: int = 5) -> list[dict[str, str | int]]:
+    """Extrait les 5 premieres erreurs tsc exactes (fichier, ligne, code, message)."""
+    errors: list[dict[str, str | int]] = []
+    for match in TSC_ERROR_RE.finditer(output or ""):
+        errors.append(
+            {
+                "file": match.group("file").strip(),
+                "line": int(match.group("line")),
+                "column": int(match.group("col")),
+                "code": match.group("code"),
+                "message": match.group("msg").strip(),
+            }
+        )
+        if len(errors) >= max_errors:
+            break
+    return errors
+
+
+def parse_vitest_json(report_path: Path, max_errors: int = 5) -> list[dict[str, str]]:
+    """Extrait les tests Vitest en echec depuis `--reporter=json --outputFile`."""
+    if not report_path.exists():
+        return []
+    try:
+        data = json.loads(report_path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    errors: list[dict[str, str]] = []
+    for suite in data.get("testResults", []) if isinstance(data, dict) else []:
+        test_file = str(suite.get("name") or suite.get("testFilePath") or "")
+        assertions = suite.get("assertionResults") or []
+        for assertion in assertions:
+            if str(assertion.get("status", "")).lower() != "failed":
+                continue
+            failure = assertion.get("failureMessages") or []
+            first = str(failure[0]).splitlines()[0] if failure else "test en echec"
+            errors.append(
+                {
+                    "test_file": test_file,
+                    "full_name": str(assertion.get("fullName") or assertion.get("title") or ""),
+                    "message": first.strip(),
+                }
+            )
+            if len(errors) >= max_errors:
+                return errors
+        if not assertions and str(suite.get("status", "")).lower() == "failed":
+            failure = suite.get("failureMessages") or []
+            first = str(failure[0]).splitlines()[0] if failure else "suite en echec"
+            errors.append({"test_file": test_file, "full_name": "", "message": first.strip()})
+            if len(errors) >= max_errors:
+                break
+    return errors
+
+
+def run_vitest_json(
+    workdir: Path,
+    workspace_name: str,
+    env: dict[str, str],
+    timeout_sec: int = 120,
+) -> tuple[bool, str, list[dict[str, str]]]:
+    """Execute Vitest avec rapport JSON exploitable (jamais seulement `npm error`)."""
+    with tempfile.TemporaryDirectory(prefix="vitest_report_") as tmp:
+        report = Path(tmp) / "vitest-report.json"
+        ok, out = run_cmd(
+            [
+                "npm",
+                "--workspace",
+                workspace_name,
+                "exec",
+                "--",
+                "vitest",
+                "run",
+                "--reporter=json",
+                f"--outputFile={report}",
+            ],
+            workdir,
+            env,
+            timeout_sec,
+            f"vitest:{workspace_name}",
+        )
+        errors = parse_vitest_json(report)
+        if errors:
+            return False, "\n".join(f"{e['test_file']} :: {e['full_name']} -> {e['message']}" for e in errors), errors
+        if not ok:
+            first = next(
+                (ln.strip() for ln in (out or "").splitlines() if ln.strip() and "npm error" not in ln.lower()),
+                "vitest a echoue sans rapport JSON",
+            )
+            errors = [{"test_file": f"vitest:{workspace_name}", "full_name": "", "message": first[:500]}]
+            return False, f"vitest:{workspace_name} -> {first[:500]}", errors
+        return ok, out, errors
+
+
+def format_structured_errors(
+    tsc_errors: list[dict[str, str | int]],
+    vitest_errors: list[dict[str, str]],
+) -> str:
+    lines: list[str] = []
+    for err in tsc_errors:
+        lines.append(f"{err['file']}({err['line']},{err['column']}): {err['code']} {err['message']}")
+    for err in vitest_errors:
+        lines.append(f"{err['test_file']} :: {err['full_name']} -> {err['message']}")
+    return "\n".join(lines)
 
 
 def wait_http_ok(
@@ -247,9 +467,12 @@ def prepare_isolated_worker_env(
     base_env: dict[str, str],
     worker_name: str,
     worker_idx: int,
+    sandbox_root: Path | None = None,
 ) -> dict[str, str]:
-    """Isole Redis DB et base PostgreSQL via TCP pur (sans su) par worker."""
+    """Isole Redis DB / PostgreSQL et construit un PATH de binaires deterministe."""
     env = {**os.environ, **base_env}
+    if sandbox_root is not None:
+        env["PATH"] = build_deterministic_path(sandbox_root, env)
     redis_url = env.get("REDIS_URL", "redis://127.0.0.1:6379")
     r_parsed = urllib.parse.urlparse(redis_url)
     if r_parsed.scheme:
@@ -294,6 +517,59 @@ def cleanup_isolated_worker_env(worker_env: dict[str, str]) -> None:
     _run_psql(host, port, user, password, "postgres", f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE);')
 
 
+def run_tsc_checked(
+    workdir: Path,
+    workspace_name: str,
+    env: dict[str, str],
+    timeout_sec: int = 120,
+) -> tuple[bool, str]:
+    """tsc via npm workspace, avec repli local hors monorepo npm."""
+    ok, out = run_cmd(
+        ["npm", "--workspace", workspace_name, "exec", "--", "tsc", "--noEmit", "--pretty", "false"],
+        workdir,
+        env,
+        timeout_sec,
+        f"tsc:{workspace_name}",
+    )
+    if ok:
+        return ok, out
+    lowered = out.lower()
+    if any(k in lowered for k in ("no workspaces", "unknown workspace", "workspace not found", "could not determine executable")):
+        return run_cmd(
+            ["npx", "tsc", "--noEmit", "--pretty", "false"],
+            workdir / workspace_name,
+            env,
+            timeout_sec,
+            f"tsc-local:{workspace_name}",
+        )
+    return ok, out
+
+
+def verify_shared_db_exports(
+    workdir: Path,
+    required_exports: list[str] | tuple[str, ...] | None = None,
+) -> tuple[bool, str]:
+    """Contrat dynamique des exports du schema partage (aveugle aux renommages de pont)."""
+    candidates = [
+        workdir / "packages" / "shared-db" / "src" / "index.ts",
+        workdir / "packages" / "shared-db" / "index.ts",
+        workdir / "harvester" / "src" / "db" / "schema.ts",
+        workdir / "harvester" / "shared-db" / "schema.ts",
+        workdir / "backend" / "src" / "db" / "schema.ts",
+    ]
+    schema_file = next((p for p in candidates if p.exists() and p.is_file()), None)
+    if schema_file is None:
+        return True, ""
+    text = schema_file.read_text(encoding="utf-8", errors="ignore")
+    required = [str(x).strip() for x in (required_exports or []) if str(x).strip()]
+    if not required:
+        return True, ""
+    missing = [name for name in required if not re.search(rf"\b(?:export\s+(?:const|let|var|function|class|type|interface)\s+{re.escape(name)}\b|export\s*\{{[^}}]*\b{re.escape(name)}\b)", text)]
+    if missing:
+        return False, f"Contrat shared-db casse ({schema_file.name}) : exports manquants {', '.join(missing)}"
+    return True, ""
+
+
 def run_scoped_checks(
     workdir: Path,
     workspaces: tuple[str, ...],
@@ -306,9 +582,10 @@ def run_scoped_checks(
     for ws in workspaces:
         ws_dir = workdir / ws
         if (ws_dir / "tsconfig.json").exists() and has_node_deps(workdir, ws_dir):
-            tc_ok, tc_out = run_cmd(["npx", "tsc", "--noEmit"], ws_dir, env, cmd_timeout, f"tsc:{ws}")
+            tc_ok, tc_out = run_tsc_checked(workdir, ws, env, cmd_timeout)
             if tc_out:
-                outputs.append(tc_out)
+                errors = parse_tsc_errors(tc_out)
+                outputs.append(format_structured_errors(errors, []) if errors else tc_out)
             if not tc_ok:
                 ok = False
 
@@ -349,7 +626,11 @@ def run_scoped_checks(
                 except Exception:
                     scripts = {}
                 if "test" in scripts:
-                    ws_ok, ws_out = run_cmd(["npm", "test", "--workspace", ws], workdir, env, cmd_timeout, f"ws-test:{ws}")
+                    has_vitest = any((ws_dir / name).exists() for name in ("vitest.config.ts", "vitest.config.js", "vitest.config.mjs"))
+                    if has_vitest:
+                        ws_ok, ws_out, _ = run_vitest_json(workdir, ws, env, cmd_timeout)
+                    else:
+                        ws_ok, ws_out = run_cmd(["npm", "test", "--workspace", ws], workdir, env, cmd_timeout, f"ws-test:{ws}")
                     if ws_out:
                         outputs.append(ws_out)
                     if not ws_ok:
@@ -366,6 +647,12 @@ def run_scoped_checks(
                         outputs.append(ex_out)
                     if not ex_ok:
                         ok = False
+
+    required_exports = [x for x in str(env.get("SHARED_DB_REQUIRED_EXPORTS", "")).split(",") if x.strip()]
+    contract_ok, contract_msg = verify_shared_db_exports(workdir, required_exports)
+    if not contract_ok:
+        ok = False
+        outputs.append(contract_msg)
 
     unit_dir = workdir / "tests" / "unit"
     if unit_dir.exists():

@@ -21,6 +21,7 @@ data
 .logs
 logs
 outputs_ia
+.factory_artifacts
 *.dump
 
 # Python & caches

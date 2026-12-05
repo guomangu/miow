@@ -53,6 +53,52 @@ def check_openapi_route_parity(workdir: Path) -> list[str]:
     return [f"Route Hono absente de docs/openapi.json : {p}" for p in missing]
 
 
+def load_qa_defect_tasks(workdir: Path, available: list[str]) -> list[dict[str, Any]]:
+    """Convertit les defauts P0/P1 de qa_defects_latest.json en taches prioritaires."""
+    path = workdir / "logs" / "qa_defects_latest.json"
+    if not path.exists():
+        return []
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for defect in payload.get("defects", []):
+        if str(defect.get("severity", "P1")).upper() not in {"P0", "P1"}:
+            continue
+        worker = str(defect.get("target_workspace", "frontend"))
+        if worker not in available:
+            continue
+        grouped.setdefault(worker, []).append(defect)
+
+    tasks: list[dict[str, Any]] = []
+    for worker, defects in grouped.items():
+        suspected: list[str] = []
+        for defect in defects:
+            for p in defect.get("suspected_files") or []:
+                rel = str(p).strip()
+                if rel and rel not in suspected:
+                    suspected.append(rel)
+        allowed = suspected or [f"{worker}/**"]
+        allowed.extend([f"{worker}/tests/**", "tests/unit/**"])
+        goal_lines = []
+        for defect in defects:
+            goal_lines.append(
+                f"[{defect.get('id', 'UX')}] {defect.get('route', '/')} "
+                f"({defect.get('viewport', 'desktop')}) : {defect.get('description', '')} "
+                f"-> {defect.get('suggested_fix', 'Ajouter un test de non-regression.')}"
+            )
+        tasks.append(
+            {
+                "worker": worker,
+                "scope": [worker],
+                "goal": "Corriger les defauts QA prioritaires :\n" + "\n".join(goal_lines),
+                "allowed_paths": allowed,
+            }
+        )
+    return tasks
+
+
 def deterministic_sprint_plan(workdir: Path) -> dict[str, Any]:
     """Plan de repli deterministe decoupe par domaine quand le planner LLM est indisponible."""
     workers = _detect_available_workers(workdir)
@@ -62,9 +108,14 @@ def deterministic_sprint_plan(workdir: Path) -> dict[str, Any]:
             "worker": w,
             "scope": [w],
             "goal": f"Implementer et tester les objectifs de `docs/NEXT_SPRINT.md` concernant `{w}/` tout en gardant fichiers <= 100 lignes.",
+            "allowed_paths": [f"{w}/**"],
         }
         for w in workers[:3]
     ]
+    defect_tasks = load_qa_defect_tasks(workdir, workers)
+    if defect_tasks:
+        defect_workers = {t["worker"] for t in defect_tasks}
+        tasks = defect_tasks + [t for t in tasks if t["worker"] not in defect_workers]
     return {
         "diagnosis": "Fallback deterministe base sur docs/NEXT_SPRINT.md",
         "done": False,
@@ -140,6 +191,9 @@ def plan_micro_sprint(
         timeout_sec=timeout_sec,
         style=style,
         usage_workdir=workdir,
+        validate_plan=False,
+        worker_name="planner",
+        sprint_id=f"sprint{sprint_index}",
     )
     if not plan or not isinstance(plan.get("tasks"), list):
         return deterministic_sprint_plan(workdir)
@@ -154,7 +208,16 @@ def plan_micro_sprint(
         goal = str(t.get("goal", "")).strip()
         if worker in available and worker not in seen_workers and scope and goal:
             seen_workers.add(worker)
-            clean_tasks.append({"worker": worker, "scope": scope, "goal": goal})
+            task = {"worker": worker, "scope": scope, "goal": goal}
+            allowed = t.get("allowed_paths")
+            if isinstance(allowed, list) and allowed:
+                task["allowed_paths"] = [str(p) for p in allowed if str(p).strip()]
+            clean_tasks.append(task)
+
+    defect_tasks = load_qa_defect_tasks(workdir, available)
+    if defect_tasks:
+        defect_workers = {t["worker"] for t in defect_tasks}
+        clean_tasks = defect_tasks + [t for t in clean_tasks if t["worker"] not in defect_workers]
 
     if not clean_tasks and not plan.get("done"):
         return deterministic_sprint_plan(workdir)
@@ -302,6 +365,8 @@ def audit_diff_with_qa(
         timeout_sec=timeout_sec,
         style=style,
         usage_workdir=workdir,
+        validate_plan=False,
+        worker_name="qa_auditor",
     )
 
     llm_defects: list[dict[str, str]] = []

@@ -28,6 +28,79 @@ from gpu_context import urlopen_no_proxy  # noqa: E402
 
 TEMPLATE_LEAK_RE = re.compile(r"\{\{[^}]+\}\}")
 VAGUE_CTA_LABELS = {"ok", "valider", "soumettre", "submit", "continuer"}
+UX_DEFECT_MAP = {
+    "hierarchy": (
+        "UX-TDAH-01",
+        "Ajouter un titre principal <h1> explicite et une action primaire unique.",
+        "frontend/src/app",
+    ),
+    "meta-title": (
+        "UX-TDAH-01",
+        "Renseigner une balise <title> orientee objectif utilisateur.",
+        "frontend/src/app",
+    ),
+    "viewport": (
+        "UX-TDAH-07",
+        "Ajouter <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">.",
+        "frontend/src/app",
+    ),
+    "ux-memory-label": (
+        "UX-TDAH-03",
+        "Ajouter un <label> permanent au-dessus de chaque champ (placeholder = exemple seulement).",
+        "frontend/src/cms/studio",
+    ),
+    "ux-nav-overload": (
+        "UX-TDAH-05",
+        "Reduire la navigation a 5 entrees maximum avec icone + libelle texte.",
+        "frontend/src/components",
+    ),
+    "ux-nav-icon-only": (
+        "UX-TDAH-05",
+        "Ajouter un libelle texte visible a chaque entree de navigation.",
+        "frontend/src/components",
+    ),
+    "ux-cta-vague": (
+        "UX-TDAH-04",
+        "Reformuler le bouton en Verbe + Objet (ex. Creer le modele).",
+        "frontend/src/cms/studio",
+    ),
+    "ux-form-wall": (
+        "UX-TDAH-02",
+        "Regrouper les champs en cartes de 3 a 5 controles et extraire les options avancees.",
+        "frontend/src/cms/studio",
+    ),
+    "ux-sensory-motion": (
+        "UX-TDAH-10",
+        "Supprimer les animations parasites et respecter prefers-reduced-motion.",
+        "frontend/src/components",
+    ),
+    "browseros-console-error": (
+        "UX-TDAH-07",
+        "Corriger l'erreur console et emettre factory:action-status en cas d'echec.",
+        "frontend/src",
+    ),
+    "http-error": (
+        "UX-TDAH-09",
+        "Afficher un etat d'erreur bienveillant avec action de reprise, sans effacer la saisie.",
+        "frontend/src",
+    ),
+    "http-unreachable": (
+        "UX-TDAH-09",
+        "Verifier le demarrage de la stack et afficher un etat indisponible explicite.",
+        "frontend/src",
+    ),
+    "csr-shell": (
+        "UX-TDAH-09",
+        "Prevoir un skeleton/etat de chargement visible avant l'hydratation CSR.",
+        "frontend/src/app",
+    ),
+    "headless-empty-dom": (
+        "UX-TDAH-09",
+        "Garantir un rendu initial non vide et un etat de chargement explicite.",
+        "frontend/src/app",
+    ),
+}
+
 AUTO_START_MARKER = "<!-- AUTO-LOCALHOST-QA-START -->"
 AUTO_END_MARKER = "<!-- AUTO-LOCALHOST-QA-END -->"
 
@@ -576,6 +649,67 @@ def update_visual_report(report_path: Path, summary: dict) -> None:
     report_path.write_text(initial, encoding="utf-8")
 
 
+def _priority_from_severity(severity: str) -> str:
+    sev = (severity or "medium").lower()
+    if sev in {"critical", "blocker"}:
+        return "P0"
+    if sev in {"high", "medium"}:
+        return "P1"
+    return "P2"
+
+
+def _suspected_files(workdir: Path, route: str, base_hint: str) -> list[str]:
+    route_norm = route if route.startswith("/") else f"/{route}"
+    candidates = [
+        f"frontend/src/app{'' if route_norm == '/' else route_norm}.tsx",
+        "frontend/src/app/index.tsx",
+        "frontend/src/cms/studio/login-form.tsx",
+        "frontend/src/cms/studio/studio-shell.tsx",
+        "frontend/src/components/AtomicActionCard.tsx",
+    ]
+    if route_norm.startswith("/studio"):
+        candidates.insert(0, "frontend/src/app/studio.tsx")
+    candidates.append(base_hint)
+    existing = [c for c in candidates if (workdir / c).is_file()]
+    if existing:
+        return existing[:3]
+    return [base_hint]
+
+
+def build_qa_defects_payload(summary: dict, workdir: Path, cycle: str = "cycle_0") -> dict:
+    """Norme `logs/qa_defects_latest.json` consommable par gpu_planner.py."""
+    defects: list[dict] = []
+    for route_audit in summary.get("route_audits", []):
+        route = str(route_audit.get("route", "/"))
+        for defect in route_audit.get("defects", []):
+            category = str(defect.get("category", "visual"))
+            ux_id, suggested_fix, base_hint = UX_DEFECT_MAP.get(
+                category,
+                ("UX-TDAH-07", "Corriger le defaut et ajouter un test de non-regression.", "frontend/src"),
+            )
+            detail = str(defect.get("detail", ""))
+            viewport = "mobile" if "[mobile]" in detail.lower() else "desktop"
+            defects.append(
+                {
+                    "id": ux_id,
+                    "severity": _priority_from_severity(str(defect.get("severity", "medium"))),
+                    "route": route,
+                    "viewport": viewport,
+                    "target_workspace": "backend" if route.startswith("/api/") else "frontend",
+                    "suspected_files": _suspected_files(workdir, route, base_hint),
+                    "description": detail,
+                    "suggested_fix": suggested_fix,
+                    "category": category,
+                }
+            )
+    return {
+        "cycle": cycle,
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "smoke_passed": bool(summary.get("localhost_ready")) and not any(d["severity"] == "P0" for d in defects),
+        "defects": defects,
+    }
+
+
 def ingest_browseros_results(summary: dict, results_path: Path) -> int:
     """Fusionne les defauts runtime/visuels captures par browseros_visual_probe.js dans localhost_qa.json."""
     if not results_path.exists():
@@ -738,6 +872,11 @@ def main(argv: list[str] | None = None) -> int:
 
     json_out = logs_dir / "localhost_qa.json"
     json_out.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    cycle_label = f"cycle_{os.environ.get('CYCLE_COUNT', '0')}"
+    qa_defects = build_qa_defects_payload(summary, workdir, cycle=cycle_label)
+    (logs_dir / "qa_defects_latest.json").write_text(
+        json.dumps(qa_defects, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
 
     manifest = build_browseros_manifest(
         base_url=target_url,

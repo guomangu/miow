@@ -27,6 +27,105 @@ _MEMORY_LOCK = threading.Lock()
 
 PROXY_ENV_VARS = ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 
+# Schema contractuel P0-1 : le modele ne peut produire que des editions completes
+# (Full-File Rewrite) ou des suppressions explicites. `minItems: 1` empeche les
+# reponses vides (`changed=0`) en phase d'edition.
+WORKER_PLAN_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["summary", "edits", "deletes"],
+    "properties": {
+        "summary": {"type": "string", "minLength": 5},
+        "edits": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["path", "mode", "content"],
+                "properties": {
+                    "path": {"type": "string", "minLength": 1},
+                    "mode": {"type": "string", "enum": ["replace_file", "create_file"]},
+                    "content": {"type": "string", "minLength": 1},
+                },
+            },
+        },
+        "deletes": {"type": "array", "items": {"type": "string"}},
+    },
+}
+
+# Schema transmis au moteur d'inference : il ajoute les champs d'inspection
+# (read_files/grep) et les variantes Search/Replace historiques, tout en gardant
+# `additionalProperties: false` pour interdire les cles hallucinees.
+WORKER_ENGINE_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["summary"],
+    "properties": {
+        "diagnosis": {"type": "string"},
+        "summary": {"type": "string", "minLength": 1},
+        "done": {"type": "boolean"},
+        "read_files": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["path"],
+                "properties": {
+                    "path": {"type": "string", "minLength": 1},
+                    "start": {"type": "integer", "minimum": 1},
+                    "end": {"type": "integer", "minimum": 1},
+                },
+            },
+        },
+        "grep": {"type": "string"},
+        "edits": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["path"],
+                "properties": {
+                    "path": {"type": "string", "minLength": 1},
+                    "mode": {"type": "string", "enum": ["replace_file", "create_file"]},
+                    "content": {"type": "string"},
+                    "search": {"type": "string"},
+                    "replace": {"type": "string"},
+                    "allow_shrink": {"type": "boolean"},
+                },
+            },
+        },
+        "deletes": {"type": "array", "items": {"type": "string"}},
+        "files": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["path", "content"],
+                "properties": {
+                    "path": {"type": "string", "minLength": 1},
+                    "content": {"type": "string"},
+                    "allow_shrink": {"type": "boolean"},
+                },
+            },
+        },
+    },
+}
+
+_PLAN_ALLOWED_KEYS = {
+    "diagnosis",
+    "summary",
+    "done",
+    "read_files",
+    "grep",
+    "edits",
+    "deletes",
+    "delete",  # alias historique fusionne dans deletes par normalize_plan
+    "files",  # alias historique normalise par apply_plan_with_rollback
+}
+_EDIT_ALLOWED_KEYS = {"path", "mode", "content", "search", "replace", "allow_shrink"}
+_FILE_ALLOWED_KEYS = {"path", "content", "allow_shrink"}
+
 API_CHEATSHEETS = """=== API_CHEATSHEETS (Context7 Local) ===
 - Hono ^4.13: `new Hono()`, `c.req.query()`, `c.req.param()`, `c.req.json()`, `c.json(data, 202)` (jamais d'HTTP externe synchrone).
 - Zod ^4.6: `z.object({...})`, `Schema.parse(raw)` -> ZodError interceptee par `registerErrorHandlers`.
@@ -46,17 +145,19 @@ SHARED_SYSTEM_PREFIX = (
     "partiel, ideal, erreur recuperable), cibles >= 44x44px, contrastes WCAG AA, auto-sauvegarde & Annuler, A >= 5 et zero bloat. "
     "Travaille uniquement dans ton scope autorise, JAMAIS dans src/ ni harvester/shared-db/. "
     "Phase 1 (Deduction): analyse la cause racine dans `diagnosis`. "
-    "Phase 2 (Action): reponds UNIQUEMENT en JSON valide de la forme: "
+    "Phase 2 (Action): reponds UNIQUEMENT en JSON valide conforme au schema du moteur : "
     '{"diagnosis": "...", "summary": "...", "done": false, '
     '"read_files": [{"path": "...", "start": 1, "end": 120}], "grep": "", '
-    '"edits": [{"path": "...", "search": "...", "replace": "..."}], '
-    '"files": [{"path": "...", "content": "..."}], "delete": []}. '
+    '"edits": [{"path": "...", "mode": "replace_file|create_file", "content": "..."}] ou '
+    '[{"path": "...", "search": "...", "replace": "..."}], "deletes": []}. '
+    "Fichier <= FULL_REWRITE_MAX_LINES (150) : reecriture complete via mode=replace_file/create_file. "
+    "Fichier plus long : Search/Replace cible avec `search` d'au moins 40 caracteres copie du contexte. "
     "Si un fichier utile manque (OMITTED_FOR_BUDGET ou TRONQUE), remplis d'abord `read_files`/`grep` sans edits. "
     "IMPÉRATIF DE PRODUCTION : au maximum 2 tours d'inspection (read_files/grep) par worker. "
-    "Dès le 2e tour, tu DOIS inclure au moins une édition réelle (`edits` ou `files`) non vide ; "
+    "Dès le 2e tour, tu DOIS inclure au moins une édition réelle non vide ; "
     "un plan sans édition après inspection est invalide. Si l'objectif est vaste, commence par la plus "
     "petite brique concrète (1 fichier ou 1 test), puis itère. "
-    "Prefere 'edits' (remplacement exact, `search` d'au moins 40 caractères copié du contexte) et des fichiers applicatifs <= 100 lignes."
+    "Tous les fichiers applicatifs restent <= 100 lignes (helpers/styles extraits)."
 )
 
 
@@ -80,6 +181,186 @@ def urlopen_no_proxy(req: urllib.request.Request | str, timeout: float = 10.0):
     return urllib.request.urlopen(req, timeout=timeout)
 
 
+def validate_worker_plan(
+    plan: Any,
+    write_required: bool = True,
+    allow_inspection: bool = True,
+) -> tuple[bool, str]:
+    """Valide strictement un plan (sous-ensemble JSON Schema, sans dependance externe).
+
+    Retourne (ok, message). Le message est vide si le plan est conforme.
+    """
+    if not isinstance(plan, dict):
+        return False, "le plan doit etre un objet JSON"
+    unknown = sorted(set(plan) - _PLAN_ALLOWED_KEYS)
+    if unknown:
+        return False, f"cles inconnues: {', '.join(unknown)}"
+
+    summary = plan.get("summary")
+    edits = plan.get("edits", [])
+    deletes = plan.get("deletes", plan.get("delete", []))
+    files = plan.get("files", [])
+    read_files = plan.get("read_files", [])
+    grep_term = plan.get("grep", "")
+    has_inspection = bool(read_files) or bool(str(grep_term or "").strip())
+
+    if summary is None and not (allow_inspection and has_inspection):
+        return False, "cle 'summary' manquante"
+    if summary is not None and not isinstance(summary, str):
+        return False, "'summary' doit etre une chaine"
+    if isinstance(summary, str) and summary and len(summary.strip()) < 5 and write_required:
+        return False, "'summary' doit contenir au moins 5 caracteres"
+
+    if not isinstance(edits, list):
+        return False, "'edits' doit etre un tableau (pas un objet)"
+    for idx, item in enumerate(edits):
+        if not isinstance(item, dict):
+            return False, f"edits[{idx}] doit etre un objet"
+        extra = sorted(set(item) - _EDIT_ALLOWED_KEYS)
+        if extra:
+            return False, f"edits[{idx}] cles inconnues: {', '.join(extra)}"
+        path = item.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return False, f"edits[{idx}] manque la cle 'path'"
+        mode = item.get("mode")
+        if mode is not None and mode not in {"replace_file", "create_file"}:
+            return False, f"edits[{idx}] mode invalide: {mode!r}"
+        content = item.get("content")
+        search = item.get("search")
+        replace = item.get("replace")
+        if content is not None:
+            if not isinstance(content, str) or not content.strip():
+                return False, f"edits[{idx}] 'content' doit etre une chaine non vide"
+        elif search is None or replace is None:
+            return False, f"edits[{idx}] doit fournir 'content' ou ('search' + 'replace')"
+        elif not isinstance(search, str) or not isinstance(replace, str):
+            return False, f"edits[{idx}] 'search'/'replace' doivent etre des chaines"
+
+    if not isinstance(deletes, list) or any(not isinstance(d, str) for d in deletes):
+        return False, "'deletes' doit etre un tableau de chaines"
+
+    if not isinstance(files, list):
+        return False, "'files' doit etre un tableau"
+    for idx, item in enumerate(files):
+        if not isinstance(item, dict):
+            return False, f"files[{idx}] doit etre un objet"
+        extra = sorted(set(item) - _FILE_ALLOWED_KEYS)
+        if extra:
+            return False, f"files[{idx}] cles inconnues: {', '.join(extra)}"
+        if not isinstance(item.get("path"), str) or not item.get("path", "").strip():
+            return False, f"files[{idx}] manque la cle 'path'"
+        if not isinstance(item.get("content"), str) or not item.get("content", "").strip():
+            return False, f"files[{idx}] manque la cle 'content'"
+
+    if read_files and not isinstance(read_files, list):
+        return False, "'read_files' doit etre un tableau"
+
+    has_write = bool(edits) or bool(files) or bool(deletes)
+    if write_required and not has_write:
+        if not (allow_inspection and has_inspection):
+            return False, "plan sans edition: 'edits'/'files' doit contenir au moins une entree"
+    return True, ""
+
+
+def dump_bad_json(
+    workdir: Path,
+    raw_text: str,
+    *,
+    sprint_id: str = "sprint",
+    worker_name: str = "worker",
+    model: str = "",
+    finish_reason: str = "",
+    token_count: int = 0,
+    validation_error: str = "",
+) -> Path:
+    """Ecrit la reponse brute complete dans logs/bad_json/ pour un diagnostic machine."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    safe_sprint = re.sub(r"[^A-Za-z0-9_.-]", "_", sprint_id or "sprint")
+    safe_worker = re.sub(r"[^A-Za-z0-9_.-]", "_", worker_name or "worker")
+    out_dir = workdir / "logs" / "bad_json"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{safe_sprint}_{safe_worker}_{stamp}.raw.txt"
+    header = {
+        "sprint": sprint_id,
+        "worker": worker_name,
+        "model": model,
+        "finish_reason": finish_reason,
+        "token_count": token_count,
+        "validation_error": validation_error,
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    path.write_text(
+        "=== METADATA ===\n"
+        + json.dumps(header, ensure_ascii=False, indent=2)
+        + "\n=== RAW_RESPONSE ===\n"
+        + (raw_text or "")
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def normalize_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    """Normalise les variantes JSON du modele (edit/edits, path/file, content/replace)."""
+    if not isinstance(plan, dict):
+        return plan
+    edits = plan.get("edits")
+    if edits is None:
+        edits = plan.get("edit")
+    if isinstance(edits, dict):
+        single_keys = {"path", "file", "filename", "rel_path", "target", "content", "search", "replace"}
+        if any(k in edits for k in single_keys):
+            edits = [edits]
+        else:
+            edits = [{"path": str(path), **spec} for path, spec in edits.items() if isinstance(spec, dict)]
+    if isinstance(edits, list):
+        normalized: list[dict[str, Any]] = []
+        for item in edits:
+            if not isinstance(item, dict):
+                continue
+            item = dict(item)
+            if not item.get("path"):
+                for key in ("file", "filename", "rel_path", "target", "name"):
+                    if item.get(key):
+                        item["path"] = item[key]
+                        break
+            if not item.get("replace") and item.get("content"):
+                item["replace"] = item["content"]
+            if item.get("content") and not item.get("mode"):
+                item["mode"] = "create_file" if item.get("search") == "" else "replace_file"
+            item.setdefault("search", "")
+            normalized.append(item)
+        plan["edits"] = normalized
+    files = plan.get("files")
+    if files is None:
+        files = plan.get("file")
+    if isinstance(files, dict):
+        if any(k in files for k in ("path", "file", "filename", "content")):
+            files = [files]
+        else:
+            files = [{"path": str(path), **spec} for path, spec in files.items() if isinstance(spec, dict)]
+    if isinstance(files, list):
+        normalized_files: list[dict[str, Any]] = []
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            item = dict(item)
+            if not item.get("path"):
+                for key in ("file", "filename", "rel_path", "target", "name"):
+                    if item.get(key):
+                        item["path"] = item[key]
+                        break
+            normalized_files.append(item)
+        plan["files"] = normalized_files
+    if isinstance(plan.get("delete"), str):
+        plan["delete"] = [plan["delete"]]
+    if isinstance(plan.get("delete"), list):
+        merged_deletes = list(plan.get("deletes") or []) + [str(x) for x in plan["delete"]]
+        plan["deletes"] = merged_deletes
+        plan.pop("delete", None)
+    return plan
+
+
 def extract_json_payload(raw_text: str) -> dict[str, Any]:
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
@@ -89,14 +370,21 @@ def extract_json_payload(raw_text: str) -> dict[str, Any]:
         parsed = json.loads(cleaned)
         if isinstance(parsed, dict):
             return parsed
+        if isinstance(parsed, list):
+            return {"edits": parsed}
     except json.JSONDecodeError:
         pass
     start = cleaned.find("{")
     end = cleaned.rfind("}")
     if start != -1 and end != -1 and end > start:
-        parsed = json.loads(cleaned[start : end + 1])
-        if isinstance(parsed, dict):
-            return parsed
+        try:
+            parsed = json.loads(cleaned[start : end + 1])
+            if isinstance(parsed, dict):
+                return parsed
+            if isinstance(parsed, list):
+                return {"edits": parsed}
+        except json.JSONDecodeError:
+            print(f"[llm] JSON invalide: {cleaned[:400]!r}", flush=True)
     raise ValueError("La reponse JSON doit etre un objet")
 
 
@@ -152,6 +440,22 @@ def resolve_llm_endpoint(
     return resolved_style, available[0]
 
 
+def _decorate_llm_messages(messages: list[dict[str, str]], full_rewrite_max_lines: int) -> list[dict[str, str]]:
+    """Ajoute le contrat de sortie structuree en fin de prompt systeme (KV-cache preserve)."""
+    if not messages:
+        return messages
+    contract = (
+        "\n=== STRUCTURED_OUTPUT_CONTRACT ===\n"
+        "Reponds uniquement avec un objet JSON conforme au schema fourni par le moteur.\n"
+        f"Fichiers <= {full_rewrite_max_lines} lignes : reecriture complete via edits[].mode=replace_file/create_file.\n"
+        "Fichiers > limites : edits[].search/replace cibles. Jamais de champ hors schema.\n"
+    )
+    out = [dict(m) for m in messages]
+    if out[0].get("role") == "system":
+        out[0]["content"] = str(out[0].get("content", "")) + contract
+    return out
+
+
 def chat_completion(
     api_url: str,
     model: str,
@@ -164,28 +468,60 @@ def chat_completion(
     usage_workdir: Path | None = None,
     max_retries: int = 2,
     max_tokens: int = 4096,
+    schema: dict[str, Any] | None = None,
+    write_required: bool = False,
+    allow_inspection: bool = True,
+    validate_plan: bool = True,
+    allow_empty_write: bool = False,
+    worker_name: str = "worker",
+    sprint_id: str = "sprint",
 ) -> dict[str, Any] | None:
-    """Interroge Ollama (/api/chat) ou vLLM/OpenAI (/v1/chat/completions) avec retries et suivi tokens."""
+    """Interroge Ollama ou vLLM/OpenAI avec Structured Outputs, validation et micro-retry."""
     base = api_url.rstrip("/")
+    engine = os.environ.get("INFERENCE_ENGINE", "").strip().lower()
+    if engine in {"vllm", "openai"}:
+        style = "openai"
+    elif engine == "ollama":
+        style = "ollama"
+    if schema is not None:
+        active_schema = schema
+    elif not validate_plan:
+        active_schema = {}
+    else:
+        # Superset strict : Full-File Rewrite + Search/Replace cible, valide ensuite
+        # par validate_worker_plan(write_required=...).
+        active_schema = WORKER_ENGINE_JSON_SCHEMA
+    full_rewrite_max_lines = int(os.environ.get("FULL_REWRITE_MAX_LINES", "150"))
+    prepared_messages = (
+        _decorate_llm_messages(messages, full_rewrite_max_lines) if validate_plan else messages
+    )
 
-    def _send(use_style: str, use_model: str) -> dict[str, Any]:
+    def _send(use_style: str, use_model: str, send_messages: list[dict[str, str]]) -> tuple[dict[str, Any], str, str, int]:
         if use_style == "openai":
             endpoint = base if base.endswith("/chat/completions") else f"{base}/v1/chat/completions"
+            response_format: dict[str, Any] = (
+                {
+                    "type": "json_schema",
+                    "json_schema": {"name": "worker_plan", "strict": True, "schema": active_schema},
+                }
+                if validate_plan
+                else {"type": "json_object"}
+            )
             payload: dict[str, Any] = {
                 "model": use_model,
                 "temperature": temperature,
                 "max_tokens": max_tokens,
-                "response_format": {"type": "json_object"},
-                "messages": messages,
+                "response_format": response_format,
+                "messages": send_messages,
             }
         else:
             endpoint = f"{base}/api/chat"
             payload = {
                 "model": use_model,
                 "stream": False,
-                "format": "json",
+                "format": active_schema if validate_plan else "json",
                 "options": {"temperature": temperature, "num_ctx": num_ctx, "num_predict": max_tokens},
-                "messages": messages,
+                "messages": send_messages,
             }
         req = urllib.request.Request(
             endpoint,
@@ -193,20 +529,78 @@ def chat_completion(
             headers={"Content-Type": "application/json"},
             method="POST",
         )
+        started = time.monotonic()
         with urlopen_no_proxy(req, timeout=timeout_sec) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        if usage_workdir is not None:
-            usage = data.get("usage") if use_style == "openai" else {}
-            p_tok = int((usage or {}).get("prompt_tokens") or data.get("prompt_eval_count") or 0)
-            c_tok = int((usage or {}).get("completion_tokens") or data.get("eval_count") or 0)
-            if p_tok or c_tok:
-                record_gpu_memory(usage_workdir, token_delta=(p_tok, c_tok))
-        content = data["choices"][0]["message"]["content"] if use_style == "openai" else data.get("message", {}).get("content", "")
-        return extract_json_payload(content)
+        latency_ms = int((time.monotonic() - started) * 1000)
+        usage = data.get("usage") if use_style == "openai" else {}
+        p_tok = int((usage or {}).get("prompt_tokens") or data.get("prompt_eval_count") or 0)
+        c_tok = int((usage or {}).get("completion_tokens") or data.get("eval_count") or 0)
+        if usage_workdir is not None and (p_tok or c_tok or latency_ms):
+            record_gpu_memory(usage_workdir, token_delta=(p_tok, c_tok), latency_ms=latency_ms)
+        if use_style == "openai":
+            choice = (data.get("choices") or [{}])[0]
+            content = (choice.get("message") or {}).get("content", "")
+            finish = str(choice.get("finish_reason") or "")
+        else:
+            content = str(data.get("message", {}).get("content", ""))
+            finish = str(data.get("done_reason") or "stop")
+        return data, str(content), finish, p_tok + c_tok
 
+    def _parse_and_validate(raw_content: str) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
+        try:
+            parsed = extract_json_payload(raw_content)
+        except Exception as exc:
+            return None, f"JSON invalide: {exc}", None
+        if not validate_plan:
+            return (parsed if isinstance(parsed, dict) else None), "", None
+        plan = normalize_plan(parsed)
+        ok, err = validate_worker_plan(plan, write_required=write_required, allow_inspection=allow_inspection)
+        return (plan if ok else None), err, plan
+
+    last_validation_error = ""
+    repair_messages = prepared_messages
+    repair_attempted = False
     for attempt in range(max_retries + 1):
         try:
-            return _send(style, model)
+            data, raw_content, finish_reason, token_count = _send(style, model, repair_messages)
+            plan, validation_error, normalized_plan = _parse_and_validate(raw_content)
+            if plan is not None:
+                return plan
+            if allow_empty_write and normalized_plan is not None and validation_error.startswith("plan sans edition"):
+                return normalized_plan
+            last_validation_error = validation_error or "plan non conforme"
+            if usage_workdir is not None:
+                dump_bad_json(
+                    usage_workdir,
+                    raw_content,
+                    sprint_id=sprint_id,
+                    worker_name=worker_name,
+                    model=model,
+                    finish_reason=finish_reason,
+                    token_count=token_count,
+                    validation_error=last_validation_error,
+                )
+            if not repair_attempted:
+                repair_attempted = True
+                short_task = ""
+                for msg in reversed(prepared_messages):
+                    if msg.get("role") == "user":
+                        short_task = str(msg.get("content", ""))[-600:]
+                        break
+                repair_messages = [
+                    {"role": "system", "content": str(prepared_messages[0].get("content", ""))},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Erreur schema: {last_validation_error}\n"
+                            "Corrige uniquement le JSON et renvoie-le complet, sans texte autour.\n"
+                            f"Rappel court de la tache: {short_task}"
+                        ),
+                    },
+                ]
+                continue
+            return None
         except urllib.error.HTTPError as exc:
             code = exc.code
             exc.close()
@@ -214,7 +608,21 @@ def chat_completion(
                 fb_style, fb_model = resolve_llm_endpoint(base, model, style="auto", fallbacks_csv=fallbacks_csv)
                 if (fb_style, fb_model) != (style, model):
                     try:
-                        return _send(fb_style, fb_model)
+                        _data, raw_content, finish_reason, token_count = _send(fb_style, fb_model, repair_messages)
+                        plan, validation_error, _normalized = _parse_and_validate(raw_content)
+                        if plan is not None:
+                            return plan
+                        if usage_workdir is not None:
+                            dump_bad_json(
+                                usage_workdir,
+                                raw_content,
+                                sprint_id=sprint_id,
+                                worker_name=worker_name,
+                                model=fb_model,
+                                finish_reason=finish_reason,
+                                token_count=token_count,
+                                validation_error=validation_error,
+                            )
                     except Exception:
                         return None
                 return None
@@ -240,7 +648,7 @@ def load_gpu_memory(workdir: Path) -> dict[str, Any]:
         "failed_attempts": [],
         "notes": [],
         "kv_prefix_hash": "",
-        "token_usage": {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0},
+        "token_usage": {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "latency_ms": 0},
     }
     if not mem_path.exists():
         return default
@@ -259,6 +667,7 @@ def record_gpu_memory(
     failed_attempt: str | None = None,
     note: str | None = None,
     token_delta: tuple[int, int] | None = None,
+    latency_ms: int | None = None,
     kv_prefix_hash: str | None = None,
 ) -> None:
     """Enregistre la memoire inter-sprints avec condensation auto (OpenHands Condenser) et suivi tokens."""
@@ -286,11 +695,16 @@ def record_gpu_memory(
             mem["notes"] = mem["notes"][-15:]
         if kv_prefix_hash:
             mem["kv_prefix_hash"] = kv_prefix_hash[:16]
-        if token_delta:
-            tu = mem.setdefault("token_usage", {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0})
-            tu["calls"] = int(tu.get("calls", 0)) + 1
-            tu["prompt_tokens"] = int(tu.get("prompt_tokens", 0)) + max(0, int(token_delta[0]))
-            tu["completion_tokens"] = int(tu.get("completion_tokens", 0)) + max(0, int(token_delta[1]))
+        if token_delta or latency_ms is not None:
+            tu = mem.setdefault(
+                "token_usage", {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "latency_ms": 0}
+            )
+            if token_delta:
+                tu["calls"] = int(tu.get("calls", 0)) + 1
+                tu["prompt_tokens"] = int(tu.get("prompt_tokens", 0)) + max(0, int(token_delta[0]))
+                tu["completion_tokens"] = int(tu.get("completion_tokens", 0)) + max(0, int(token_delta[1]))
+            if latency_ms is not None:
+                tu["latency_ms"] = int(tu.get("latency_ms", 0)) + max(0, int(latency_ms))
         mem_path = workdir / "logs" / "gpu_memory.json"
         mem_path.parent.mkdir(parents=True, exist_ok=True)
         mem_path.write_text(json.dumps(mem, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

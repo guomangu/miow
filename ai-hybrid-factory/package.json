@@ -9,8 +9,10 @@
   ],
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test:unit",
     "test:unit": "npx tsx --test tests/unit/*.test.ts",
     "test:integration": "npx tsx --test tests/integration/*.test.ts",
+    "lint": "node scripts/lint-contracts.mjs",
     "build:frontend": "npm run build -w frontend"
   }
 }

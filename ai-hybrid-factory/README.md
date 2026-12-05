@@ -61,9 +61,10 @@ cd ai-hybrid-factory
 ./start.sh
 ./stop.sh
 
-# 3. Generer/verifier le contrat OpenAPI & lancer les tests unitaires
+# 3. Generer/verifier le contrat OpenAPI, le lint et les tests unitaires
 npm run typecheck
-npm run test:unit
+npm run test
+npm run lint
 python3 -m unittest discover -s tests/unit -p 'test_*.py' -v
 node scripts/generate_openapi.mjs --check
 
@@ -80,3 +81,8 @@ node scripts/reset_project.mjs --dry-run  # Previsualiser la reinitialisation d'
 - **Symlink `harvester/shared-db` :** preserve par `rsync -az` (sans `-L`), verifie apres rapatriement et monte en lecture seule (`./backend/src/db:/app/shared-db:ro,z`) dans `compose.yaml`.
 - **Modularite & Garde-fous :** fichiers applicatifs `<= 100` lignes, `README.md` par module, timeouts par outil, neutralisation des proxys loopback et protection SHA-256 de `tests/unit/`.
 - **Pieges Bash #30 et #31 :** `set -euo pipefail` + `trap ERR`, aucun `| head` et aucune expression `A && B` en fin de fonction.
+- **Structured Outputs stricts :** schema moteur (Ollama `format` / vLLM `response_format.json_schema`), validation `WORKER_PLAN_JSON_SCHEMA` en mode edition, dump `logs/bad_json/` et 1 micro-retry.
+- **Sandboxes hermétiques :** `PATH` déterministe, `tsc --pretty false`, `vitest --reporter=json`, Pre-Flight Baseline avant tout token GPU.
+- **Transactions Git :** worktrees `worker/<sprint>/<worker>`, tags `verified/*`, patches `.factory_artifacts/verified/` et merge incrémental sans rollback global.
+- **Supervision résiliente :** verrou noyau `flock`, SSH keepalive mono-flux, rapatriement `git bundle` non destructif, `scripts/vast_supervisor.sh --help`.
+- **QA fermée :** `logs/qa_defects_latest.json` (P0/P1) réinjecté en tête du planner avec `allowed_paths`.

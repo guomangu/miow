@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import shutil
@@ -28,11 +29,17 @@ from gpu_runners import (  # noqa: E402
     StuckDetector,
     apply_flexible_edit,
     check_policy_guard,
+    format_structured_errors,
     has_node_deps,
+    parse_tsc_errors,
     read_runtime_logs_tail,
     run_cmd,
+    run_tsc_checked,
+    run_vitest_json,
     spawn_ephemeral_services,
     stop_processes,
+    verify_sandbox_baseline,
+    verify_shared_db_exports,
 )
 
 strip_loopback_proxies()
@@ -75,6 +82,15 @@ ALLOWED_TOP_DIRS = (
     "fossbilling",
     "config",
 )
+PROTECTED_PATHS = (
+    "packages/shared-db",
+    "harvester/src/db",
+    "harvester/shared-db",
+    "backend/src/db/schema.ts",
+    "backend/src/db/schema",
+    "package-lock.json",
+)
+
 IGNORE_DIRS = {
     ".git",
     "__pycache__",
@@ -127,10 +143,11 @@ def _step_typecheck(env: dict[str, str]) -> tuple[bool, list[str]]:
     for ws in ("backend", "harvester", "frontend"):
         ws_dir = WORKDIR / ws
         if (ws_dir / "tsconfig.json").exists() and has_node_deps(WORKDIR, ws_dir):
-            tc_ok, tc_out = run_cmd(["npx", "tsc", "--noEmit"], ws_dir, env, CMD_TIMEOUT_SEC, f"tsc:{ws}")
+            tc_ok, tc_out = run_tsc_checked(WORKDIR, ws, env, CMD_TIMEOUT_SEC)
             if not tc_ok:
                 ok = False
-                outputs.append(tc_out)
+                errors = parse_tsc_errors(tc_out)
+                outputs.append(format_structured_errors(errors, []) if errors else tc_out)
     return ok, outputs
 
 
@@ -175,6 +192,12 @@ def _step_unit_tests(env: dict[str, str]) -> tuple[bool, list[str]]:
     outputs: list[str] = []
     overall_ok = True
 
+    required_exports = [x for x in str(env.get("SHARED_DB_REQUIRED_EXPORTS", "")).split(",") if x.strip()]
+    contract_ok, contract_msg = verify_shared_db_exports(WORKDIR, required_exports)
+    if not contract_ok:
+        overall_ok = False
+        outputs.append(contract_msg)
+
     if unit_dir.exists():
         py_tests = sorted(p for p in unit_dir.glob("test_*.py") if p.is_file())
         if py_tests:
@@ -208,7 +231,15 @@ def _step_unit_tests(env: dict[str, str]) -> tuple[bool, list[str]]:
         for ws in ("backend", "harvester", "frontend"):
             ws_dir = WORKDIR / ws
             if (ws_dir / "tests").is_dir() and has_node_deps(WORKDIR, ws_dir) and _has_npm_script(ws_dir / "package.json", "test"):
-                ws_ok, ws_out = run_cmd(["npm", "test", "--workspace", ws], WORKDIR, env, CMD_TIMEOUT_SEC, f"test:{ws}")
+                has_vitest = any(
+                    (ws_dir / name).exists() for name in ("vitest.config.ts", "vitest.config.js", "vitest.config.mjs")
+                )
+                if has_vitest:
+                    ws_ok, ws_out, _ = run_vitest_json(WORKDIR, ws, env, CMD_TIMEOUT_SEC)
+                else:
+                    ws_ok, ws_out = run_cmd(
+                        ["npm", "test", "--workspace", ws], WORKDIR, env, CMD_TIMEOUT_SEC, f"test:{ws}"
+                    )
                 if ws_out:
                     outputs.append(ws_out)
                 if not ws_ok:
@@ -316,23 +347,76 @@ def call_ollama_coder(
         fallbacks_csv=OLLAMA_FALLBACK_MODELS,
         usage_workdir=WORKDIR,
         max_tokens=2048,
+        write_required=iteration > 1,
+        allow_inspection=iteration == 1,
+        allow_empty_write=True,
+        worker_name="monoloop",
+        sprint_id=f"cycle{os.environ.get('CYCLE_COUNT', '0')}",
     )
     if plan is None:
         log("Appel LLM indisponible ou JSON invalide")
     return plan
 
 
+def _norm_rel(rel_path: str) -> str:
+    rel = Path(rel_path).as_posix()
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return rel
+
+
+def _is_protected_path(rel_path: str) -> bool:
+    rel = _norm_rel(rel_path)
+    for blocked in PROTECTED_PATHS:
+        blocked_norm = blocked.rstrip("/")
+        if rel == blocked_norm or rel.startswith(blocked_norm + "/"):
+            return True
+    return False
+
+
+def _matches_allowed_path(rel_path: str, allowed_paths: list[str] | tuple[str, ...] | None) -> bool:
+    if allowed_paths is None:
+        return True
+    rel = _norm_rel(rel_path)
+    for raw in allowed_paths:
+        pattern = _norm_rel(str(raw))
+        if not pattern:
+            continue
+        if pattern.endswith("/**"):
+            prefix = pattern[:-3].rstrip("/")
+            if rel == prefix or rel.startswith(prefix + "/"):
+                return True
+        elif pattern.endswith("/*"):
+            prefix = pattern[:-2].rstrip("/")
+            if rel.startswith(prefix + "/") and "/" not in rel[len(prefix) + 1 :]:
+                return True
+        elif pattern == rel:
+            return True
+        elif any(ch in pattern for ch in "*?[") and fnmatch.fnmatch(rel, pattern):
+            return True
+    return False
+
+
 def _is_safe_target(
     rel_path: str,
     existing_tests: set[str],
     allowed_roots: tuple[str, ...] | None = None,
+    allowed_paths: list[str] | tuple[str, ...] | None = None,
+    protected_paths: tuple[str, ...] | None = None,
+    allow_protected: bool = False,
 ) -> tuple[bool, str]:
     norm = Path(rel_path)
     if norm.is_absolute() or ".." in norm.parts:
         return False, f"Chemin hors sandbox refuse : {rel_path}"
+    if _is_protected_path(rel_path) and not allow_protected:
+        return False, f"Chemin protege (schema partage/lockfile) : {rel_path}"
+    if not _matches_allowed_path(rel_path, allowed_paths):
+        return False, f"Chemin hors allowed_paths pour ce worker : {rel_path}"
     top = norm.parts[0] if norm.parts else ""
     if top == "harvester" and len(norm.parts) >= 2 and norm.parts[1] == "shared-db":
         return False, f"Lien symbolique shared-db protege (editer backend/src/db/) : {rel_path}"
+    if top == "harvester" and len(norm.parts) >= 3 and norm.parts[1] == "src" and norm.parts[2] == "db":
+        return False, f"Schema partage harvester protege (editer backend/src/db/) : {rel_path}"
     roots = allowed_roots if allowed_roots is not None else ALLOWED_TOP_DIRS
     is_test_path = (
         (len(norm.parts) >= 2 and norm.parts[0] == "tests" and norm.parts[1] == "unit")
@@ -374,6 +458,8 @@ def apply_plan_with_rollback(
     existing_tests: set[str],
     target_workdir: Path | None = None,
     allowed_roots: tuple[str, ...] | None = None,
+    allowed_paths: list[str] | tuple[str, ...] | None = None,
+    allow_protected: bool = False,
 ) -> tuple[bool, list[str], str]:
     """Applique edits/files atomiquement avec garde anti-troncature, indice difflib, syntaxe et rollback."""
     root = (target_workdir or WORKDIR).resolve()
@@ -399,7 +485,13 @@ def apply_plan_with_rollback(
             rel = _patch_path(patch)
             search = str(patch.get("search", ""))
             replace = str(patch.get("replace", ""))
-            ok, reason = _is_safe_target(rel, existing_tests, allowed_roots=allowed_roots)
+            ok, reason = _is_safe_target(
+                rel,
+                existing_tests,
+                allowed_roots=allowed_roots,
+                allowed_paths=allowed_paths,
+                allow_protected=allow_protected,
+            )
             if not ok:
                 rejected_msgs.append(reason)
                 continue
@@ -431,6 +523,11 @@ def apply_plan_with_rollback(
                 except Exception as exc:
                     rejected_msgs.append(f"{rel}: {exc}")
                     continue
+            if not search.strip() and not bool(patch.get("allow_shrink", False)):
+                if len(current.splitlines()) > 20 and len(updated) < int(len(current) * 0.45):
+                    raise ValueError(
+                        f"Reecriture suspecte ({rel} reduit de {len(current)} a {len(updated)} chars) : utiliser 'search'/'replace'"
+                    )
             pol_ok, pol_reason = check_policy_guard(rel, updated)
             if not pol_ok:
                 raise ValueError(pol_reason)
@@ -451,7 +548,13 @@ def apply_plan_with_rollback(
             rel = _patch_path(entry)
             content = str(entry.get("content", entry.get("replace", "")))
             allow_shrink = bool(entry.get("allow_shrink", False))
-            ok, reason = _is_safe_target(rel, existing_tests, allowed_roots=allowed_roots)
+            ok, reason = _is_safe_target(
+                rel,
+                existing_tests,
+                allowed_roots=allowed_roots,
+                allowed_paths=allowed_paths,
+                allow_protected=allow_protected,
+            )
             if not ok:
                 rejected_msgs.append(reason)
                 continue
@@ -472,9 +575,15 @@ def apply_plan_with_rollback(
                 raise SyntaxError(f"Erreur syntaxe dans {rel}: {syn_err}")
             changed_files.append(rel)
 
-        for rel in plan.get("delete", []):
+        for rel in plan.get("deletes", plan.get("delete", [])):
             rel_s = _patch_path(rel) if isinstance(rel, dict) else str(rel).strip()
-            ok, reason = _is_safe_target(rel_s, existing_tests, allowed_roots=allowed_roots)
+            ok, reason = _is_safe_target(
+                rel_s,
+                existing_tests,
+                allowed_roots=allowed_roots,
+                allowed_paths=allowed_paths,
+                allow_protected=allow_protected,
+            )
             if not ok or rel_s in existing_tests:
                 rejected_msgs.append(reason or f"Suppression refusee : {rel_s}")
                 continue
@@ -559,6 +668,12 @@ def main() -> int:
         return rc
 
     log(f"Demarrage boucle GPU ({OLLAMA_MODEL}, ctx={OLLAMA_NUM_CTX}, max_iter={MAX_LOOP_ITER})")
+    for ws in ("backend", "harvester", "frontend"):
+        baseline = verify_sandbox_baseline(WORKDIR, ws, env_cfg)
+        if not baseline.ok:
+            log(f"Pre-Flight Baseline KO pour {ws} : {baseline.reason}")
+            _write_summary("infra_error", 0, [], f"{baseline.reason}\n{baseline.output[-1500:]}")
+            return 1
     last_error = "Premier passage : implementer docs/NEXT_SPRINT.md et valider les 5 etapes."
     all_changed: list[str] = []
     detector = StuckDetector(limit=3)
@@ -591,7 +706,7 @@ def main() -> int:
             time.sleep(2)
             continue
 
-        has_edits = bool(plan.get("edits") or plan.get("files") or plan.get("delete"))
+        has_edits = bool(plan.get("edits") or plan.get("files") or plan.get("deletes") or plan.get("delete"))
         if not has_edits and (plan.get("read_files") or plan.get("grep")) and inspect_used < 2:
             insp = inspect_requested_context(WORKDIR, plan, allowed_dirs=("tests/unit", *ALLOWED_TOP_DIRS))
             if insp:
@@ -601,7 +716,11 @@ def main() -> int:
                 continue
 
         log(f"Plan LLM recu : {plan.get('summary', '')}")
-        applied, changed, note = apply_plan_with_rollback(plan, existing_tests)
+        applied, changed, note = apply_plan_with_rollback(
+            plan,
+            existing_tests,
+            allow_protected=os.environ.get("GPU_ALLOW_SCHEMA_EDIT", "false").lower() == "true",
+        )
         all_changed.extend(changed)
         if not applied:
             record_gpu_memory(WORKDIR, failed_attempt=note)

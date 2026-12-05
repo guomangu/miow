@@ -52,3 +52,28 @@ Document vivant recensant les essais interactifs du frontend Expo Web (`scripts/
 | 8 | **Sécurité & Réversibilité** | Auto-sauvegarde brouillon, `Annuler / Rétablir` visible, analyse d'impact avant suppression. |
 | 9 | **5 États complets (dont État Vide & Erreur)** | État vide guidé (bouton + exemple), chargement squelette, partiel, idéal, erreur bienveillante sans effacer la saisie. |
 | 10 | **Cohérence Anti-Akira & Confort WCAG/COGA** | Deux fonctionnalités opposées unifiées via sélecteur/Strate 2–3 ; contraste $\ge 4.5:1$ sans halo noir/blanc pur, `prefers-reduced-motion`. |
+
+## Boucle fermée QA → Planner (2026-12-05)
+
+La sonde produit désormais `logs/qa_defects_latest.json` au format normé :
+
+```json
+{
+  "cycle": "cycle_10",
+  "smoke_passed": true,
+  "defects": [
+    {
+      "id": "UX-TDAH-03",
+      "severity": "P1",
+      "route": "/studio",
+      "viewport": "mobile",
+      "target_workspace": "frontend",
+      "suspected_files": ["frontend/src/cms/studio/login-form.tsx"],
+      "description": "2 champ(s) sans label permanent",
+      "suggested_fix": "Ajouter un <label> permanent au-dessus de chaque champ"
+    }
+  ]
+}
+```
+
+`gpu_planner.py` lit ce fichier au début de chaque sprint et place les défauts `P0`/`P1` en tête de file, avec `allowed_paths` pré-rempli depuis `suspected_files` (+ `frontend/tests/**` ou `backend/tests/**`). Un test unitaire (`QaDefectReinjectionTests`) verrouille ce contrat.

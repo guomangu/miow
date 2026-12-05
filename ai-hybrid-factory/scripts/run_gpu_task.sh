@@ -33,9 +33,22 @@ fi
 
 TASK_MODE="${TASK_MODE:-code}"
 CYCLE_TIMEOUT_GPU="${CYCLE_TIMEOUT_GPU:-26m}"
+INFERENCE_ENGINE="${INFERENCE_ENGINE:-ollama}"
+INFERENCE_ENGINE_FALLBACK="${INFERENCE_ENGINE_FALLBACK:-true}"
 OLLAMA_MODEL="${OLLAMA_MODEL:-${MODEL_NAME:-qwen3-coder:30b}}"
 OLLAMA_API_URL="${OLLAMA_API_URL:-http://127.0.0.1:11434}"
 LOCAL_LLM_STYLE="${LOCAL_LLM_STYLE:-auto}"
+VLLM_MODEL="${VLLM_MODEL:-Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8}"
+VLLM_API_URL="${VLLM_API_URL:-http://127.0.0.1:8000}"
+VLLM_MAX_MODEL_LEN="${VLLM_MAX_MODEL_LEN:-32768}"
+VLLM_MAX_NUM_SEQS="${VLLM_MAX_NUM_SEQS:-4}"
+VLLM_ENABLE_NGRAM_SPEC="${VLLM_ENABLE_NGRAM_SPEC:-true}"
+VLLM_NGRAM_PROMPT_LOOKUP_MAX="${VLLM_NGRAM_PROMPT_LOOKUP_MAX:-4}"
+VLLM_NGRAM_NUM_SPECULATIVE_TOKENS="${VLLM_NGRAM_NUM_SPECULATIVE_TOKENS:-5}"
+OLLAMA_FLASH_ATTENTION="${OLLAMA_FLASH_ATTENTION:-1}"
+FULL_REWRITE_MAX_LINES="${FULL_REWRITE_MAX_LINES:-150}"
+GPU_GIT_WORKTREES="${GPU_GIT_WORKTREES:-auto}"
+GPU_GIT_WORKTREE_ISOLATION="${GPU_GIT_WORKTREE_ISOLATION:-auto}"
 OLLAMA_FALLBACK_MODELS="${OLLAMA_FALLBACK_MODELS:-}"
 OLLAMA_NUM_CTX="${OLLAMA_NUM_CTX:-16384}"
 OLLAMA_TEMPERATURE="${OLLAMA_TEMPERATURE:-0.1}"
@@ -49,6 +62,7 @@ GPU_BUILD_TIMEOUT_SEC="${GPU_BUILD_TIMEOUT_SEC:-240}"
 GPU_CONTEXT_MAX_CHARS="${GPU_CONTEXT_MAX_CHARS:-48000}"
 GPU_PROTECT_TESTS="${GPU_PROTECT_TESTS:-true}"
 GPU_ALLOW_NEW_TESTS="${GPU_ALLOW_NEW_TESTS:-true}"
+GPU_ALLOW_SCHEMA_EDIT="${GPU_ALLOW_SCHEMA_EDIT:-false}"
 GPU_MULTIAGENT_ENABLED="${GPU_MULTIAGENT_ENABLED:-true}"
 GPU_WORKERS="${GPU_WORKERS:-3}"
 GPU_LOCAL_PLANNER="${GPU_LOCAL_PLANNER:-true}"
@@ -292,16 +306,89 @@ setup_monorepo_deps_and_schema() {
   return 0
 }
 
-wait_ollama_ready() {
-  local tries=0
-  while [ "$tries" -lt 30 ]; do
-    if curl -sf "${OLLAMA_API_URL}/api/tags" >/dev/null 2>&1; then
+wait_llm_ready() {
+  local url="$1" max_tries="${2:-60}" tries=0
+  while [ "$tries" -lt "$max_tries" ]; do
+    if command -v curl >/dev/null 2>&1; then
+      if curl -sf "$url" >/dev/null 2>&1; then
+        return 0
+      fi
+    elif python3 - "$url" <<'PY' >/dev/null 2>&1
+import sys, urllib.request
+with urllib.request.urlopen(sys.argv[1], timeout=2) as r:
+    sys.exit(0 if r.status < 500 else 1)
+PY
+    then
       return 0
     fi
-    sleep 1
+    sleep 2
     tries=$((tries + 1))
   done
   return 1
+}
+
+wait_ollama_ready() {
+  wait_llm_ready "${OLLAMA_API_URL}/api/tags" 30
+}
+
+start_vllm() {
+  if ! python3 -c 'import vllm' >/dev/null 2>&1; then
+    log "vLLM absent (pip install vllm) : fallback Ollama"
+    return 1
+  fi
+  local port
+  port="$(python3 -c 'import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.port or 8000)' "$VLLM_API_URL")"
+  local args=(
+    -m vllm.entrypoints.openai.api_server
+    --model "$VLLM_MODEL"
+    --host 127.0.0.1
+    --port "$port"
+    --max-model-len "$VLLM_MAX_MODEL_LEN"
+    --max-num-seqs "$VLLM_MAX_NUM_SEQS"
+    --enable-prefix-caching
+  )
+  if [ "$VLLM_ENABLE_NGRAM_SPEC" = "true" ]; then
+    args+=(--speculative-config "{\"method\":\"ngram\",\"num_speculative_tokens\":${VLLM_NGRAM_NUM_SPECULATIVE_TOKENS},\"prompt_lookup_max\":${VLLM_NGRAM_PROMPT_LOOKUP_MAX}}")
+  fi
+  log "Demarrage vLLM OpenAI-compatible (${VLLM_MODEL}, continuous batching, ngram=${VLLM_ENABLE_NGRAM_SPEC})"
+  python3 "${args[@]}" >/tmp/vllm.log 2>&1 &
+  local vllm_pid=$!
+  if wait_llm_ready "${VLLM_API_URL}/v1/models" 300; then
+    log "vLLM pret sur ${VLLM_API_URL}"
+    return 0
+  fi
+  if [ "$VLLM_ENABLE_NGRAM_SPEC" = "true" ]; then
+    log "Echec vLLM avec speculative-config : nouvelle tentative sans n-gram"
+    kill "$vllm_pid" 2>/dev/null || true
+    python3 "${args[@]:0:${#args[@]}-2}" >/tmp/vllm.log 2>&1 &
+    vllm_pid=$!
+    if wait_llm_ready "${VLLM_API_URL}/v1/models" 180; then
+      log "vLLM pret (sans speculative-config) sur ${VLLM_API_URL}"
+      return 0
+    fi
+  fi
+  kill "$vllm_pid" 2>/dev/null || true
+  log "vLLM indisponible (voir /tmp/vllm.log)"
+  return 1
+}
+
+start_inference_engine() {
+  if [ "$INFERENCE_ENGINE" = "vllm" ]; then
+    if start_vllm; then
+      OLLAMA_API_URL="$VLLM_API_URL"
+      OLLAMA_MODEL="$VLLM_MODEL"
+      LOCAL_LLM_STYLE="openai"
+      return 0
+    fi
+    if [ "$INFERENCE_ENGINE_FALLBACK" != "true" ]; then
+      log "ERREUR: INFERENCE_ENGINE=vllm indisponible et fallback desactive"
+      return 1
+    fi
+    log "Fallback automatique vers Ollama"
+    INFERENCE_ENGINE="ollama"
+    OLLAMA_API_URL="http://127.0.0.1:11434"
+  fi
+  start_ollama
 }
 
 start_ollama() {
@@ -310,7 +397,7 @@ start_ollama() {
     return 0
   fi
 
-  export OLLAMA_FLASH_ATTENTION=1
+  export OLLAMA_FLASH_ATTENTION
   export OLLAMA_KV_CACHE_TYPE
   export OLLAMA_KEEP_ALIVE
   if command -v nvidia-smi >/dev/null 2>&1; then
@@ -350,9 +437,17 @@ run_code_mode() {
   start_native_postgres
   start_native_redis
   setup_monorepo_deps_and_schema
-  start_ollama
+  start_inference_engine
 
   WORKDIR="$WORKDIR" \
+  INFERENCE_ENGINE="$INFERENCE_ENGINE" \
+  VLLM_MODEL="$VLLM_MODEL" \
+  VLLM_API_URL="$VLLM_API_URL" \
+  VLLM_ENABLE_NGRAM_SPEC="$VLLM_ENABLE_NGRAM_SPEC" \
+  OLLAMA_FLASH_ATTENTION="$OLLAMA_FLASH_ATTENTION" \
+  FULL_REWRITE_MAX_LINES="$FULL_REWRITE_MAX_LINES" \
+  GPU_GIT_WORKTREES="$GPU_GIT_WORKTREES" \
+  GPU_GIT_WORKTREE_ISOLATION="${GPU_GIT_WORKTREE_ISOLATION:-auto}" \
   OLLAMA_MODEL="$OLLAMA_MODEL" \
   MODEL_NAME="$OLLAMA_MODEL" \
   OLLAMA_API_URL="$OLLAMA_API_URL" \
@@ -368,6 +463,7 @@ run_code_mode() {
   GPU_CONTEXT_MAX_CHARS="$GPU_CONTEXT_MAX_CHARS" \
   GPU_PROTECT_TESTS="$GPU_PROTECT_TESTS" \
   GPU_ALLOW_NEW_TESTS="$GPU_ALLOW_NEW_TESTS" \
+  GPU_ALLOW_SCHEMA_EDIT="$GPU_ALLOW_SCHEMA_EDIT" \
   GPU_MULTIAGENT_ENABLED="$GPU_MULTIAGENT_ENABLED" \
   GPU_WORKERS="$GPU_WORKERS" \
   GPU_LOCAL_PLANNER="$GPU_LOCAL_PLANNER" \

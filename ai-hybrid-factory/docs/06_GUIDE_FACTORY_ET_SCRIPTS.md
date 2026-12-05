@@ -29,6 +29,8 @@
 | **GPU & LLM** | `GPU_QUERY`, `VAST_STRICT_GPU`, `VAST_MIN_VRAM_GB`, `VAST_MAX_DPH`, `VAST_MIN_DISK_GB`, `VAST_MIN_INET_DOWN`, `VAST_IMAGE`, `OLLAMA_MODEL` | Sélection matérielle Vast.ai stricte et modèle résident VRAM |
 | **Session chaude** | `GPU_REUSE_WARM_INSTANCE`, `GPU_MAX_WARM_CYCLES`, `GPU_CHECKPOINT_INTERVAL_SEC` | Réutilisation d'instance entre cycles + checkpoints périodiques |
 | **Clés & sujet** | `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `PROJECT_SUBJECT`, `COMPETITOR_REPOS` | Identifiants hôte uniquement + cadrage produit |
+| **Moteur d'inférence** | `INFERENCE_ENGINE` (`ollama`/`vllm`), `VLLM_MODEL`, `VLLM_MAX_MODEL_LEN`, `VLLM_MAX_NUM_SEQS`, `VLLM_ENABLE_NGRAM_SPEC`, `VLLM_NGRAM_PROMPT_LOOKUP_MAX`, `OLLAMA_FLASH_ATTENTION` | Routage OpenAI-compatible vLLM ou Ollama, avec fallback borné |
+| **Contrats & modules** | `FULL_REWRITE_MAX_LINES`, `SHARED_DB_REQUIRED_EXPORTS`, `GPU_GIT_WORKTREES`, `GPU_GIT_WORKTREE_ISOLATION`, `GPU_ALLOW_SCHEMA_EDIT` | Réécriture complète <= 150 lignes, exports critiques, worktrees Git par worker, migration de schéma explicitement autorisée |
 
 ---
 
@@ -46,7 +48,10 @@ Pour maximiser le débit et la fiabilité des workers code sur une RTX 5090 :
 ## 3. Commandes Essentielles
 
 ```bash
-# 0. Contrôle universel pré-vol (clés, cible, avancement, écarts documentaires)
+# 0. Aide superviseur (aucun appel réseau, aucun GPU)
+scripts/vast_supervisor.sh --help
+
+# 0 bis. Contrôle universel pré-vol (clés, cible, avancement, écarts documentaires)
 cd /chemin/vers/Dev
 python3 ai-hybrid-factory/scripts/env_loader.py --workdir ai-hybrid-factory --preflight
 
@@ -58,9 +63,10 @@ cd ai-hybrid-factory
 ./start.sh
 ./stop.sh
 
-# 3. Vérifications statiques, OpenAPI et tests unitaires de la factory
+# 3. Vérifications statiques, OpenAPI, lint contractuel et tests unitaires
 npm run typecheck
-npm run test:unit
+npm run test
+npm run lint
 python3 -m unittest discover -s tests/unit -p 'test_*.py' -v
 node scripts/generate_openapi.mjs --check
 
