@@ -168,7 +168,7 @@ def _step_sync_sql(env: dict[str, str]) -> tuple[bool, list[str]]:
             "npx",
             "tsx",
             "-e",
-            "import * as m from './src/db/migrate.ts'; import { closeDb } from './src/db/client.ts'; if (typeof m.runMigrations === 'function') { await m.runMigrations(); } if (typeof closeDb === 'function') { await closeDb(); }",
+            "import * as m from './src/db/migrate.ts'; import { closeDb } from './src/db/client.ts'; (async () => { if (typeof m.runMigrations === 'function') { await m.runMigrations(); } if (typeof closeDb === 'function') { await closeDb(); } })();",
         ], backend_dir
     else:
         return True, []
@@ -272,6 +272,11 @@ def _step_frontend_build(env: dict[str, str]) -> tuple[bool, list[str]]:
 def run_unit_tests() -> tuple[bool, str]:
     """Pipeline de verification en 5 etapes (TS, SQL/PostGIS, Mocks/Services + Logs, Tests unitaires, Build Expo)."""
     env = _parse_env_file()
+    # PATH deterministe : les binaires tsc/tsx/vitest vivent dans node_modules/.bin,
+    # pas dans le PATH systeme de l'hote distant.
+    from gpu_runners import build_deterministic_path  # noqa: E402
+
+    env["PATH"] = build_deterministic_path(WORKDIR, env)
     all_outputs: list[str] = []
 
     tc_ok, tc_out = _step_typecheck(env)

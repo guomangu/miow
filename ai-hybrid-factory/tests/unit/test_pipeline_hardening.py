@@ -285,6 +285,7 @@ class SandboxHardeningTests(unittest.TestCase):
             )
             for ws in ("backend", "harvester"):
                 (root / ws / "node_modules").mkdir(parents=True)
+            (root / "backend" / "package.json").write_text('{"type": "module"}', encoding="utf-8")
             (root / "package.json").write_text('{"workspaces": ["backend", "harvester"]}', encoding="utf-8")
             sandbox = Path(tmp) / "sandbox"
             gpu_multiagent._create_shadow_sandbox(root, sandbox, ("harvester",))
@@ -292,6 +293,11 @@ class SandboxHardeningTests(unittest.TestCase):
             self.assertTrue((sandbox / "backend" / "node_modules").is_symlink())
             self.assertTrue((sandbox / "harvester" / "node_modules").is_symlink())
             self.assertTrue((sandbox / "harvester" / "shared-db").is_symlink())
+            # Sans package.json backend, tsx traite le schema en CommonJS (exports vides).
+            self.assertEqual(
+                json.loads((sandbox / "backend" / "package.json").read_text(encoding="utf-8")).get("type"),
+                "module",
+            )
 
     def test_shared_db_exports_contract(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -400,6 +406,21 @@ class GitIncrementalTransactionTests(unittest.TestCase):
                 self.assertTrue((wt / "harvester" / "node_modules").is_symlink())
             finally:
                 gpu_transactions.remove_worker_worktree(root, wt)
+
+    def test_uncommitted_changes_ignores_pycache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            self._git_repo(root)
+            pyc = root / "__pycache__" / "mod.cpython-312.pyc"
+            pyc.parent.mkdir()
+            pyc.write_bytes(b"old")
+            subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "pyc"], cwd=root, check=True)
+            pyc.write_bytes(b"new")
+            self.assertFalse(gpu_transactions.has_uncommitted_changes(root))
+            (root / "backend" / "src" / "base.ts").write_text("export const base = 2\n", encoding="utf-8")
+            self.assertTrue(gpu_transactions.has_uncommitted_changes(root))
 
     def test_worktree_lifecycle_leaves_no_orphan(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

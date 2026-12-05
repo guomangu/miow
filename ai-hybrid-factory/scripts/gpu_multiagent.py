@@ -227,6 +227,12 @@ def _create_shadow_sandbox(workdir: Path, sandbox: Path, scope: tuple[str, ...])
     if "harvester" in scope and (workdir / "backend" / "src" / "db").exists():
         (sandbox / "backend" / "src").mkdir(parents=True, exist_ok=True)
         shutil.copytree(workdir / "backend" / "src" / "db", sandbox / "backend" / "src" / "db", ignore=COPY_IGNORE, dirs_exist_ok=True)
+        # Sans backend/package.json, tsx traite le schema comme CommonJS :
+        # les `export *` ne reexportent alors que `default` (cmsMedia manquant).
+        for meta in ("package.json", "tsconfig.json"):
+            src_meta = workdir / "backend" / meta
+            if src_meta.exists():
+                shutil.copy2(src_meta, sandbox / "backend" / meta)
         lnk = sandbox / "harvester" / "shared-db"
         if not lnk.is_symlink():
             if lnk.exists():

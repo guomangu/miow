@@ -186,7 +186,13 @@ def has_uncommitted_changes(workdir: Path) -> bool:
     if not is_git_worktree(workdir):
         return False
     status = _git(workdir, "status", "--porcelain", "--untracked-files=no", check=False)
-    return bool(status.stdout.strip())
+    # Les .pyc regeneres a chaque import ne sont pas du travail non commite.
+    dirty = [
+        line
+        for line in status.stdout.splitlines()
+        if "__pycache__" not in line and not line.rstrip().endswith(".pyc")
+    ]
+    return bool(dirty)
 
 
 def ensure_sprint_branch(workdir: Path, sprint_id: str) -> str:

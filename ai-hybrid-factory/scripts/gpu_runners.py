@@ -708,7 +708,7 @@ def run_scoped_checks(
                             "npx",
                             "tsx",
                             "-e",
-                            "import * as m from './src/db/migrate.ts'; import { closeDb } from './src/db/client.ts'; if (typeof m.runMigrations === 'function') { await m.runMigrations(); } if (typeof closeDb === 'function') { await closeDb(); }",
+                            "import * as m from './src/db/migrate.ts'; import { closeDb } from './src/db/client.ts'; (async () => { if (typeof m.runMigrations === 'function') { await m.runMigrations(); } if (typeof closeDb === 'function') { await closeDb(); } })();",
                         ],
                         backend_dir,
                         env,
