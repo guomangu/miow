@@ -270,6 +270,58 @@ def parse_vitest_json(report_path: Path, max_errors: int = 5) -> list[dict[str, 
     return errors
 
 
+NODE_NOT_OK_RE = re.compile(r"^not ok \d+ - (?P<name>.+)$", re.MULTILINE)
+
+
+def parse_node_test_errors(output: str, max_errors: int = 5) -> list[dict[str, str]]:
+    """Parse le TAP de `tsx --test` / node:test (fichier + symptome reel).
+
+    Le diagnostic utile est dans le bloc YAML *apres* la ligne `not ok`
+    (`error:`, `code:`, `location:`), pas seulement avant.
+    """
+    lines = (output or "").splitlines()
+    errors: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for idx, line in enumerate(lines):
+        match = NODE_NOT_OK_RE.match(line.strip())
+        if not match:
+            continue
+        name = match.group("name").strip()
+        if name in seen:
+            continue
+        seen.add(name)
+        context: list[str] = []
+        location = ""
+        for nxt in lines[idx + 1 : idx + 16]:
+            clean = nxt.strip().lstrip("# ").strip()
+            if clean.startswith("location:"):
+                location = clean.split("location:", 1)[1].strip().strip("'\"")
+            elif clean.startswith(("error:", "code:", "stack:", "failureType:")):
+                context.append(clean)
+        pre: list[str] = []
+        for prev in lines[max(0, idx - 14) : idx]:
+            clean = prev.lstrip("# ").strip()
+            if clean and ("Error" in clean or "import" in clean):
+                pre.append(clean)
+        # Une erreur concrete avant (SyntaxError, module introuvable) prime sur
+        # le generique `error: 'test failed'` du bloc TAP.
+        if pre:
+            message = " | ".join(pre[-2:] + context[:1])
+        else:
+            message = " | ".join(context[-3:]) or "test en echec"
+        test_file = location.rsplit(":", 2)[0] if location else name
+        errors.append(
+            {
+                "test_file": test_file,
+                "full_name": name,
+                "message": message[:500],
+            }
+        )
+        if len(errors) >= max_errors:
+            break
+    return errors
+
+
 def run_vitest_json(
     workdir: Path,
     workspace_name: str,
@@ -523,7 +575,13 @@ def run_tsc_checked(
     env: dict[str, str],
     timeout_sec: int = 120,
 ) -> tuple[bool, str]:
-    """tsc via npm workspace, avec repli local hors monorepo npm."""
+    """tsc via npm workspace, avec repli local hors monorepo npm.
+
+    Le PATH doit inclure les ``node_modules/.bin`` du workspace : sur un hote
+    distant, ``npm --workspace ... exec -- tsc`` ne les injecte pas toujours
+    (symptome observe : ``sh: 1: tsc: not found`` dans la verification globale).
+    """
+    env = {**env, "PATH": build_deterministic_path(workdir, env)}
     ok, out = run_cmd(
         ["npm", "--workspace", workspace_name, "exec", "--", "tsc", "--noEmit", "--pretty", "false"],
         workdir,
@@ -545,11 +603,49 @@ def run_tsc_checked(
     return ok, out
 
 
+def _resolve_reexport_targets(source: Path, text: str) -> list[Path]:
+    """Fichiers cibles des `export * from` / `export {..} from` d'un barrel TypeScript."""
+    targets: list[Path] = []
+    pattern = re.compile(r"export\s*(?:\*|\{[^}]*\})\s*from\s*['\"]([^'\"]+)['\"]")
+    for spec in pattern.findall(text):
+        if not spec.startswith("."):
+            continue
+        raw = (source.parent / spec).resolve()
+        candidates = [raw]
+        if raw.suffix == ".js":
+            candidates += [raw.with_suffix(".ts"), raw.with_suffix(".tsx")]
+        for cand in candidates:
+            if cand.is_file():
+                targets.append(cand)
+                break
+        else:
+            # `./schema.js` peut designer un dossier `schema/index.ts`.
+            idx = raw.parent / raw.stem
+            for cand in (idx / "index.ts", idx / "index.tsx"):
+                if cand.is_file():
+                    targets.append(cand)
+                    break
+    return targets
+
+
+def _collect_schema_text(schema_file: Path, seen: set[Path] | None = None, depth: int = 0) -> str:
+    """Texte du schema + de ses barrels re-exportes (profondeur bornee, cycles coupes)."""
+    seen = seen if seen is not None else set()
+    if schema_file in seen or depth > 6:
+        return ""
+    seen.add(schema_file)
+    text = schema_file.read_text(encoding="utf-8", errors="ignore")
+    parts = [text]
+    for target in _resolve_reexport_targets(schema_file, text):
+        parts.append(_collect_schema_text(target, seen, depth + 1))
+    return "\n".join(parts)
+
+
 def verify_shared_db_exports(
     workdir: Path,
     required_exports: list[str] | tuple[str, ...] | None = None,
 ) -> tuple[bool, str]:
-    """Contrat dynamique des exports du schema partage (aveugle aux renommages de pont)."""
+    """Contrat des exports du schema partage, en suivant les barrels `export * from`."""
     candidates = [
         workdir / "packages" / "shared-db" / "src" / "index.ts",
         workdir / "packages" / "shared-db" / "index.ts",
@@ -560,11 +656,18 @@ def verify_shared_db_exports(
     schema_file = next((p for p in candidates if p.exists() and p.is_file()), None)
     if schema_file is None:
         return True, ""
-    text = schema_file.read_text(encoding="utf-8", errors="ignore")
     required = [str(x).strip() for x in (required_exports or []) if str(x).strip()]
     if not required:
         return True, ""
-    missing = [name for name in required if not re.search(rf"\b(?:export\s+(?:const|let|var|function|class|type|interface)\s+{re.escape(name)}\b|export\s*\{{[^}}]*\b{re.escape(name)}\b)", text)]
+    text = _collect_schema_text(schema_file)
+    missing = [
+        name
+        for name in required
+        if not re.search(
+            rf"\b(?:export\s+(?:const|let|var|function|class|type|interface)\s+{re.escape(name)}\b|export\s*\{{[^}}]*\b{re.escape(name)}\b)",
+            text,
+        )
+    ]
     if missing:
         return False, f"Contrat shared-db casse ({schema_file.name}) : exports manquants {', '.join(missing)}"
     return True, ""
@@ -632,7 +735,8 @@ def run_scoped_checks(
                     else:
                         ws_ok, ws_out = run_cmd(["npm", "test", "--workspace", ws], workdir, env, cmd_timeout, f"ws-test:{ws}")
                     if ws_out:
-                        outputs.append(ws_out)
+                        node_errors = parse_node_test_errors(ws_out) if not has_vitest else []
+                        outputs.append(format_structured_errors([], node_errors) if node_errors else ws_out)
                     if not ws_ok:
                         ok = False
         if "packages" in workspaces and (workdir / "package.json").exists() and has_node_deps(workdir, workdir):

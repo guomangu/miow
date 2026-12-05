@@ -177,9 +177,15 @@ def git_transactions_enabled(workdir: Path) -> bool:
 
 
 def has_uncommitted_changes(workdir: Path) -> bool:
+    """Vrai uniquement si des fichiers **suivis** divergent du commit.
+
+    Les artefacts non suivis (logs/, output/, data/, .env) ne doivent pas
+    desactiver l'isolation worktree : sinon le pipeline retombe en mode
+    fallback et un echec global annule le travail valide des workers.
+    """
     if not is_git_worktree(workdir):
         return False
-    status = _git(workdir, "status", "--porcelain", check=False)
+    status = _git(workdir, "status", "--porcelain", "--untracked-files=no", check=False)
     return bool(status.stdout.strip())
 
 
@@ -391,15 +397,37 @@ def create_worker_worktree(workdir: Path, sprint_id: str, worker: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     _git(workdir, "worktree", "add", "-f", "-B", branch, str(path), f"sprint/{sprint_id}")
     shared = path / "harvester" / "shared-db"
-    if (path / "harvester" / "src" / "db").exists() and not shared.exists():
-        shared.parent.mkdir(parents=True, exist_ok=True)
-        shared.symlink_to("../backend/src/db")
+    if (path / "harvester" / "src" / "db").exists():
+        if shared.is_symlink() and not shared.exists():
+            shared.unlink()  # symlink cassé recopie par le worktree
+        if not shared.exists() and not shared.is_symlink():
+            shared.parent.mkdir(parents=True, exist_ok=True)
+            shared.symlink_to("../backend/src/db")
     return path
 
 
+WORKSPACE_DIRS = ("backend", "harvester", "frontend", "packages")
+
+
 def link_node_modules(workdir: Path, worktree: Path, scope: tuple[str, ...] = ()) -> None:
-    """Lie les node_modules en lecture seule pour demarrer sans npm ci."""
-    for rel in (Path("."), *(Path(s) for s in scope)):
+    """Lie les node_modules en lecture seule pour demarrer sans npm ci.
+
+    Tous les workspaces sont lies, pas seulement ``scope`` : le schema partage
+    (``harvester/shared-db`` -> ``backend/src/db``) importe des dependances
+    resolues depuis ``backend/node_modules``. Ne lier que le workspace courant
+    casse cette resolution dans le worktree (drizzle-orm introuvable).
+    """
+    rels: list[Path] = [Path(".")]
+    for name in WORKSPACE_DIRS:
+        rels.append(Path(name))
+    # Workspaces imbriques (ex. packages/shared-db) : on suit un niveau.
+    for parent in list(rels):
+        base = workdir / parent
+        if base.is_dir():
+            for child in sorted(base.iterdir()):
+                if child.is_dir() and (child / "node_modules").exists():
+                    rels.append(parent / child.name)
+    for rel in rels:
         src = workdir / rel / "node_modules"
         if not src.exists():
             continue

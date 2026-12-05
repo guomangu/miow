@@ -662,6 +662,8 @@ def _suspected_files(workdir: Path, route: str, base_hint: str) -> list[str]:
     route_norm = route if route.startswith("/") else f"/{route}"
     candidates = [
         f"frontend/src/app{'' if route_norm == '/' else route_norm}.tsx",
+        (f"frontend/src/app{'' if route_norm == '/' else route_norm}/index.tsx"),
+        "frontend/src/app/_layout.tsx",
         "frontend/src/app/index.tsx",
         "frontend/src/cms/studio/login-form.tsx",
         "frontend/src/cms/studio/studio-shell.tsx",
@@ -669,11 +671,26 @@ def _suspected_files(workdir: Path, route: str, base_hint: str) -> list[str]:
     ]
     if route_norm.startswith("/studio"):
         candidates.insert(0, "frontend/src/app/studio.tsx")
+        candidates.insert(2, "frontend/src/app/studio/[siteSlug]/_layout.tsx")
     candidates.append(base_hint)
-    existing = [c for c in candidates if (workdir / c).is_file()]
+    existing: list[str] = []
+    for candidate in candidates:
+        if candidate not in existing and (workdir / candidate).is_file():
+            existing.append(candidate)
     if existing:
-        return existing[:3]
+        return existing[:4]
     return [base_hint]
+
+
+def resolve_target_root(factory_dir: Path, env: dict[str, str]) -> Path:
+    """Resout le projet cible externe pour les chemins `suspected_files`."""
+    raw = str(env.get("TARGET_PROJECT_DIR") or "").strip()
+    if not raw:
+        return factory_dir
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = (factory_dir / candidate).resolve()
+    return candidate if candidate.is_dir() else factory_dir
 
 
 def build_qa_defects_payload(summary: dict, workdir: Path, cycle: str = "cycle_0") -> dict:
@@ -872,8 +889,14 @@ def main(argv: list[str] | None = None) -> int:
 
     json_out = logs_dir / "localhost_qa.json"
     json_out.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    cycle_label = f"cycle_{os.environ.get('CYCLE_COUNT', '0')}"
-    qa_defects = build_qa_defects_payload(summary, workdir, cycle=cycle_label)
+    cycle_raw = os.environ.get("CYCLE_COUNT", "").strip()
+    if not cycle_raw:
+        cycle_file = workdir / ".CYCLE_COUNT"
+        if cycle_file.exists():
+            cycle_raw = cycle_file.read_text(encoding="utf-8", errors="ignore").strip()
+    cycle_label = f"cycle_{cycle_raw or '0'}"
+    target_root = resolve_target_root(workdir, env)
+    qa_defects = build_qa_defects_payload(summary, target_root, cycle=cycle_label)
     (logs_dir / "qa_defects_latest.json").write_text(
         json.dumps(qa_defects, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )

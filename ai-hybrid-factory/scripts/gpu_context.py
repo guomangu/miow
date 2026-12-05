@@ -157,7 +157,9 @@ SHARED_SYSTEM_PREFIX = (
     "Dès le 2e tour, tu DOIS inclure au moins une édition réelle non vide ; "
     "un plan sans édition après inspection est invalide. Si l'objectif est vaste, commence par la plus "
     "petite brique concrète (1 fichier ou 1 test), puis itère. "
-    "Tous les fichiers applicatifs restent <= 100 lignes (helpers/styles extraits)."
+    "Tous les fichiers applicatifs restent <= 100 lignes (helpers/styles extraits). "
+    "Maximum 2 fichiers modifies par reponse pour eviter toute troncature JSON ; "
+    "ne reduis jamais un fichier existant de plus de 45% (garde anti-troncature) : utilise search/replace cible."
 )
 
 

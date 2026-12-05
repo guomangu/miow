@@ -132,6 +132,57 @@ Path(path).write_text(f"{new_spent:.4f}\n", encoding="utf-8")
 PY
 }
 
+record_instance_billed() {
+  local inst_id="${1:-}"
+  local secs="${2:-0}"
+  [ -n "$inst_id" ] || return 0
+  local f="$FACTORY_DIR/.INSTANCE_BILLED_${inst_id}"
+  local cur=0
+  [ -f "$f" ] && cur="$(tr -d '[:space:]' < "$f" 2>/dev/null || echo 0)"
+  cur="${cur:-0}"
+  python3 -c 'import sys; print(int(sys.argv[1]) + int(sys.argv[2]))' "$cur" "$secs" > "$f"
+}
+
+reconcile_instance_cost() {
+  # Compare le temps facture par Vast.ai (start_date) au temps deja comptabilise.
+  # Couvre les coupures du superviseur (crash, kill -9) et les periodes chaudes idle.
+  [ -n "${INSTANCE_ID:-}" ] || return 0
+  local raw parsed start_epoch dph now_ep billed real delta f use_dph
+  raw="$(vastai show instance "$INSTANCE_ID" --raw 2>/dev/null || true)"
+  [ -n "$raw" ] || return 0
+  parsed="$(python3 - "$raw" <<'PY'
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+    if isinstance(data, dict) and isinstance(data.get("instances"), list):
+        data = data["instances"][0] if data["instances"] else {}
+    print(int(float(data.get("start_date") or 0)), float(data.get("dph_total") or 0))
+except Exception:
+    print("0 0")
+PY
+)"
+  start_epoch="$(printf '%s' "$parsed" | awk '{print $1}')"
+  dph="$(printf '%s' "$parsed" | awk '{print $2}')"
+  [ "${start_epoch:-0}" -gt 0 ] 2>/dev/null || return 0
+  now_ep="$(date +%s)"
+  f="$FACTORY_DIR/.INSTANCE_BILLED_${INSTANCE_ID}"
+  billed=0
+  [ -f "$f" ] && billed="$(tr -d '[:space:]' < "$f" 2>/dev/null || echo 0)"
+  billed="${billed:-0}"
+  real=$(( now_ep - start_epoch ))
+  delta=$(( real - billed ))
+  if [ "$delta" -gt 5 ]; then
+    use_dph="$dph"
+    if [ -z "$use_dph" ] || [ "$use_dph" = "0" ] || [ "$use_dph" = "0.0" ]; then
+      use_dph="$INSTANCE_DPH"
+    fi
+    record_cycle_cost "$delta" "$use_dph"
+    record_instance_billed "$INSTANCE_ID" "$delta"
+    log "Reconciliation budget Vast.ai : +$(( delta / 60 )) min (instance ${INSTANCE_ID}, ${use_dph} $/h)"
+  fi
+  return 0
+}
+
 check_budget_guard() {
   local max_b="${MAX_BUDGET_USD:-0}"
   local spent
@@ -471,6 +522,7 @@ sync_dir_push() {
       --exclude='__pycache__/' \
       --exclude='.pytest_cache/' \
       --exclude='.factory_artifacts/' \
+      --exclude='.git/' \
       "$src/" "${SSH_HOST}:${dst}/"
     return 0
   fi
@@ -509,6 +561,7 @@ sync_dir_pull() {
       --exclude='__pycache__/' \
       --exclude='.pytest_cache/' \
       --exclude='.factory_artifacts/' \
+      --exclude='.git/' \
       "${SSH_HOST}:${remote_src}/" "$local_dst/" || true
     return 0
   fi
@@ -552,12 +605,10 @@ push_code() {
     fi
   done
 
-  local doc
-  for doc in "$FACTORY_DIR"/docs/*.md "$FACTORY_DIR/docs/openapi.json"; do
-    if [[ -f "$doc" ]]; then
-      sync_file_push "$doc" "${docs_dst}/$(basename "$doc")"
-    fi
-  done
+  # Mono-flux : un seul rsync pour tout docs/ (evite des dizaines de handshakes SSH).
+  if [[ -d "$FACTORY_DIR/docs" ]]; then
+    sync_dir_push "$FACTORY_DIR/docs" "$docs_dst"
+  fi
 
   if [[ ! -f "$FACTORY_DIR/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md" ]] && [[ ! -f "$FACTORY_DIR/docs/CULTURE_COPIER_ET_FAIRE_MIEUX.md" ]]; then
     if [[ -f "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" ]]; then
@@ -601,7 +652,7 @@ PY
 
   # Snapshot Git distant (sans secrets) : rend possibles worktrees sprint/verified et
   # le rapatriement par `git bundle`. Aucun historique local ni secret n'est envoye.
-  ssh_cmd "cd '${remote_dir}' && if command -v git >/dev/null 2>&1 && [ ! -d .git ]; then git init -q && git config user.name ai-hybrid-factory && git config user.email factory@localhost && git add -A -- . ':!.env' ':!.vast_remote_env' ':!logs' ':!.factory_artifacts' && git commit -q -m 'factory snapshot' || true; fi" >/dev/null 2>&1 || true
+  ssh_cmd "cd '${remote_dir}' && if command -v git >/dev/null 2>&1; then git init -q 2>/dev/null || true; git config user.name ai-hybrid-factory; git config user.email factory@localhost; git add -A -- . ':!.env' ':!.vast_remote_env' ':!logs' ':!.factory_artifacts' && git commit -q -m 'factory sync snapshot' || true; fi" >/dev/null 2>&1 || true
   return 0
 }
 
@@ -697,6 +748,7 @@ pairs = {
     "GPU_COMMAND_TIMEOUT_SEC": os.environ.get("GPU_COMMAND_TIMEOUT_SEC", "90"),
     "GPU_BUILD_TIMEOUT_SEC": os.environ.get("GPU_BUILD_TIMEOUT_SEC", "240"),
     "GPU_CONTEXT_MAX_CHARS": os.environ.get("GPU_CONTEXT_MAX_CHARS", "48000"),
+    "GPU_MAX_OUTPUT_TOKENS": os.environ.get("GPU_MAX_OUTPUT_TOKENS", "12000"),
     "GPU_PREFIX_MAX_CHARS": os.environ.get("GPU_PREFIX_MAX_CHARS", "16000"),
     "GPU_CONDENSER_KEEP_SPRINTS": os.environ.get("GPU_CONDENSER_KEEP_SPRINTS", "6"),
     "GPU_PROTECT_TESTS": os.environ.get("GPU_PROTECT_TESTS", "true"),
@@ -919,6 +971,7 @@ flush_instance_cost() {
     elapsed=$(( now_ep - CYCLE_START_EPOCH ))
     if [ "$elapsed" -gt 0 ]; then
       record_cycle_cost "$elapsed" "$INSTANCE_DPH"
+      record_instance_billed "${INSTANCE_ID:-}" "$elapsed"
     fi
     CYCLE_START_EPOCH="$now_ep"
   fi
@@ -927,6 +980,8 @@ flush_instance_cost() {
 
 destroy_instance() {
   if [ -n "${INSTANCE_ID:-}" ]; then
+    flush_instance_cost
+    reconcile_instance_cost
     log "Destruction immediate de l'instance Vast.ai $INSTANCE_ID"
     vastai destroy instance "$INSTANCE_ID" -y >/dev/null 2>&1 \
       || vastai destroy instance "$INSTANCE_ID" --force >/dev/null 2>&1 \
@@ -1256,7 +1311,18 @@ ensure_warm_instance() {
     GPU_PORT="${SSH_PORT:-$GPU_PORT}"
   fi
   if [ -n "${INSTANCE_ID:-}" ] && [ -n "${SSH_HOST:-}" ] && ssh_cmd "true" >/dev/null 2>&1; then
-    CYCLE_START_EPOCH="$(date +%s)"
+    # Reprend l'horodatage sauvegarde : la periode chaude/inactive est facturee.
+    local resumed_epoch="${WARM_SAVED_EPOCH:-0}"
+    local now_ep
+    now_ep="$(date +%s)"
+    if [ "${resumed_epoch:-0}" -gt 0 ] 2>/dev/null && [ "$resumed_epoch" -le "$now_ep" ]; then
+      local idle=$(( now_ep - resumed_epoch ))
+      local max_idle=$(( ${MAX_WARM_IDLE_SEC:-21600} ))
+      [ "$idle" -gt "$max_idle" ] && idle="$max_idle"
+      CYCLE_START_EPOCH=$(( now_ep - idle ))
+    else
+      CYCLE_START_EPOCH="$now_ep"
+    fi
     log "Reutilisation de l'instance GPU chaude $INSTANCE_ID (cycle chaud $((WARM_CYCLE_USED + 1))/${GPU_MAX_WARM_CYCLES:-4})"
     return 0
   fi
@@ -1301,8 +1367,8 @@ run_single_cycle() {
   next_cycle=$(( $(current_cycle "$CYCLE_FILE") + 1 ))
   if [ "$keep_warm" = "true" ] && [ "$WARM_CYCLE_USED" -lt "${GPU_MAX_WARM_CYCLES:-6}" ] && { [ "${MAX_CYCLES:-0}" -le 0 ] || [ "$next_cycle" -lt "${MAX_CYCLES:-0}" ]; }; then
     KEEP_WARM_ON_EXIT=1
-    printf 'INSTANCE_ID=%q\nSSH_HOST=%q\nSSH_PORT=%q\nGPU_PORT=%q\nINSTANCE_DPH=%q\nWARM_CYCLE_USED=%q\n' \
-      "$INSTANCE_ID" "$SSH_HOST" "$SSH_PORT" "$GPU_PORT" "$INSTANCE_DPH" "$WARM_CYCLE_USED" > "$WARM_META_FILE"
+    printf 'INSTANCE_ID=%q\nSSH_HOST=%q\nSSH_PORT=%q\nGPU_PORT=%q\nINSTANCE_DPH=%q\nWARM_CYCLE_USED=%q\nWARM_SAVED_EPOCH=%q\n' \
+      "$INSTANCE_ID" "$SSH_HOST" "$SSH_PORT" "$GPU_PORT" "$INSTANCE_DPH" "$WARM_CYCLE_USED" "$(date +%s)" > "$WARM_META_FILE"
     log "Instance chaude ${INSTANCE_ID} mise en attente pour le prochain cycle."
   else
     KEEP_WARM_ON_EXIT=0

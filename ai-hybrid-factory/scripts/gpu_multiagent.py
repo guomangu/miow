@@ -30,6 +30,7 @@ from gpu_runners import (
     cleanup_isolated_worker_env,
     format_structured_errors,
     lock_protected_paths,
+    parse_node_test_errors,
     parse_tsc_errors,
     prepare_isolated_worker_env,
     run_scoped_checks,
@@ -125,13 +126,21 @@ def _dump_worker_error(
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     path = out_dir / f"worker_error_{sprint_id}_{worker}_{stamp}.json"
     tsc_errors = parse_tsc_errors(output)
+    node_errors = parse_node_test_errors(output)
+    # La queue tronquee masque souvent les lignes `not ok` : on garde le log complet.
+    full_log = path.with_suffix(".log")
+    full_log.write_text(output or "", encoding="utf-8", errors="ignore")
+    failing = [str(e.get("full_name") or e.get("test_file") or "") for e in node_errors]
     payload = {
         "sprint": sprint_id,
         "worker": worker,
         "stage": stage,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "tsc_errors": tsc_errors,
+        "node_test_errors": node_errors,
+        "failing_tests": [x for x in failing if x],
         "vitest_errors": [],
+        "full_log": str(full_log),
         "raw_output": (output or "")[-12000:],
     }
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -152,7 +161,15 @@ def _repair_payload(sandbox: Path, check_output: str) -> str:
             end = min(len(src), line_no + 10)
             ctx = "\n".join(f"{i}: {src[i - 1]}" for i in range(start, end + 1))
         lines.append(f"- {rel}:{line_no} {err.get('code')} {err.get('message')}\n{ctx}")
-    if not tsc_errors:
+    lines.append(
+        "Contrainte : conserve tout le contenu existant ; pour un fichier > 150 lignes ou une reduction > 45%, "
+        "utilise exclusivement search/replace cible. Ne renvoie pas un fichier tronque."
+    )
+    node_errors = parse_node_test_errors(check_output)
+    if node_errors:
+        lines.append("=== TESTS NODE EN ECHEC ===")
+        lines.extend(format_structured_errors([], node_errors).splitlines())
+    if not tsc_errors and not node_errors:
         lines.extend((check_output or "").splitlines()[:30])
     symbols = set(re.findall(r"'([A-Za-z_][A-Za-z0-9_]*)'", check_output or ""))
     symbols.update(
@@ -230,14 +247,26 @@ def _create_shadow_sandbox(workdir: Path, sandbox: Path, scope: tuple[str, ...])
                 (sandbox / ws_str).mkdir(parents=True, exist_ok=True)
         except Exception:
             pass
-    for nm_parent in (workdir, *(workdir / s for s in scope)):
+    # Tous les workspaces presents sont lies : le schema partage vit dans
+    # backend/src/db et importe drizzle-orm depuis backend/node_modules, meme
+    # quand le worker courant est `harvester`.
+    nm_parents = [workdir, *(workdir / s for s in scope)]
+    for child in sorted(workdir.iterdir()):
+        if child.is_dir() and (child / "node_modules").exists():
+            nm_parents.append(child)
+    linked: set[Path] = set()
+    for nm_parent in nm_parents:
         nm = nm_parent / "node_modules"
-        if nm.exists():
-            rel = nm_parent.relative_to(workdir)
-            dest_nm = (sandbox / rel / "node_modules") if str(rel) != "." else (sandbox / "node_modules")
-            dest_nm.parent.mkdir(parents=True, exist_ok=True)
-            if not dest_nm.exists():
-                dest_nm.symlink_to(nm.resolve())
+        if not nm.exists():
+            continue
+        rel = nm_parent.relative_to(workdir)
+        dest_nm = (sandbox / rel / "node_modules") if str(rel) != "." else (sandbox / "node_modules")
+        if dest_nm in linked:
+            continue
+        linked.add(dest_nm)
+        dest_nm.parent.mkdir(parents=True, exist_ok=True)
+        if not dest_nm.exists() and not dest_nm.is_symlink():
+            dest_nm.symlink_to(nm.resolve())
     root_nm = workdir / "node_modules"
     if root_nm.exists():
         for sub in scope:
@@ -268,6 +297,7 @@ def build_worker_messages(
         f"Objectif: {goal}",
         "Contrat Write-First : au moins une edition reelle et differente du contenu source.",
         "Fichiers <= 150 lignes : reecriture complete (`edits[].mode=replace_file/create_file`).",
+        "Maximum 2 fichiers modifies par reponse. Ne reduis jamais un fichier existant de plus de 45%.",
     ]
     if preinjected:
         tail_parts.append(preinjected)
@@ -311,10 +341,14 @@ def _run_worker_task(
     target_files = [str(p) for p in (task.get("target_files") or []) if str(p).strip()]
     if not target_files:
         target_files = _extract_target_files(goal, scope)
-    if worker_name == "frontend":
-        target_files = target_files[:2]
     allowed_paths = _derive_allowed_paths(task, scope)
-    if worker_name == "frontend":
+    if task.get("qa_defect"):
+        explicit_files = [p for p in allowed_paths if not any(ch in p for ch in "*?[")]
+        target_files = explicit_files[:4] or target_files
+    if worker_name == "frontend" and not task.get("qa_defect"):
+        target_files = target_files[:2]
+    max_output_tokens = int(os.environ.get("GPU_MAX_OUTPUT_TOKENS", "12000"))
+    if worker_name == "frontend" and not task.get("qa_defect"):
         explicit = [p for p in allowed_paths if not any(ch in p for ch in "*?[")]
         test_globs = [p for p in allowed_paths if p.startswith("frontend/tests/") or p.startswith("tests/unit/")]
         if explicit:
@@ -379,7 +413,7 @@ def _run_worker_task(
                     timeout_sec=timeout_sec,
                     style=style,
                     usage_workdir=workdir,
-                    max_tokens=4096,
+                    max_tokens=max_output_tokens,
                     write_required=it > 1,
                     allow_inspection=it == 1,
                     allow_empty_write=True,
@@ -447,7 +481,7 @@ def _run_worker_task(
                         timeout_sec=timeout_sec,
                         style=style,
                         usage_workdir=workdir,
-                        max_tokens=4096,
+                        max_tokens=max_output_tokens,
                         write_required=True,
                         allow_inspection=False,
                         worker_name=worker_name,

@@ -346,7 +346,7 @@ def call_ollama_coder(
         style=style,
         fallbacks_csv=OLLAMA_FALLBACK_MODELS,
         usage_workdir=WORKDIR,
-        max_tokens=2048,
+        max_tokens=int(os.environ.get("GPU_MAX_OUTPUT_TOKENS", "12000")),
         write_required=iteration > 1,
         allow_inspection=iteration == 1,
         allow_empty_write=True,

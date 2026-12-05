@@ -94,6 +94,7 @@ def load_qa_defect_tasks(workdir: Path, available: list[str]) -> list[dict[str, 
                 "scope": [worker],
                 "goal": "Corriger les defauts QA prioritaires :\n" + "\n".join(goal_lines),
                 "allowed_paths": allowed,
+                "qa_defect": True,
             }
         )
     return tasks

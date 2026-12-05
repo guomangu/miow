@@ -274,6 +274,25 @@ class SandboxHardeningTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_shadow_sandbox_links_all_workspace_node_modules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            (root / "backend" / "src" / "db").mkdir(parents=True)
+            (root / "harvester" / "src" / "db").mkdir(parents=True)
+            (root / "backend" / "src" / "db" / "schema.ts").write_text("export const cmsDocuments = {}\n", encoding="utf-8")
+            (root / "harvester" / "src" / "db" / "schema.ts").write_text(
+                "export * from '../../shared-db/schema.js'\n", encoding="utf-8"
+            )
+            for ws in ("backend", "harvester"):
+                (root / ws / "node_modules").mkdir(parents=True)
+            (root / "package.json").write_text('{"workspaces": ["backend", "harvester"]}', encoding="utf-8")
+            sandbox = Path(tmp) / "sandbox"
+            gpu_multiagent._create_shadow_sandbox(root, sandbox, ("harvester",))
+            # Le schema partage vit dans backend/src/db : ses deps doivent etre resolubles.
+            self.assertTrue((sandbox / "backend" / "node_modules").is_symlink())
+            self.assertTrue((sandbox / "harvester" / "node_modules").is_symlink())
+            self.assertTrue((sandbox / "harvester" / "shared-db").is_symlink())
+
     def test_shared_db_exports_contract(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -285,6 +304,21 @@ class SandboxHardeningTests(unittest.TestCase):
             ok, msg = gpu_runners.verify_shared_db_exports(root, ["cmsDocuments"])
             self.assertFalse(ok)
             self.assertIn("cmsDocuments", msg)
+
+    def test_shared_db_exports_follow_reexport_barrels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schema = root / "harvester" / "src" / "db" / "schema.ts"
+            schema.parent.mkdir(parents=True)
+            schema.write_text("export * from '../../shared-db/schema.js'\n", encoding="utf-8")
+            (root / "harvester" / "shared-db").mkdir(parents=True)
+            (root / "harvester" / "shared-db" / "schema.ts").write_text(
+                "export const cmsDocuments = {}\nexport const cmsMedia = {}\n", encoding="utf-8"
+            )
+            self.assertTrue(gpu_runners.verify_shared_db_exports(root, ["cmsDocuments", "cmsMedia"])[0])
+            ok, msg = gpu_runners.verify_shared_db_exports(root, ["cmsDocuments", "absent"])
+            self.assertFalse(ok)
+            self.assertIn("absent", msg)
 
 
 class GitIncrementalTransactionTests(unittest.TestCase):
@@ -349,6 +383,23 @@ class GitIncrementalTransactionTests(unittest.TestCase):
                 os.environ.pop("GPU_GIT_WORKTREES", None)
             else:
                 os.environ["GPU_GIT_WORKTREES"] = old
+
+    def test_worktree_links_every_workspace_node_modules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            self._git_repo(root)
+            for ws in ("backend", "harvester"):
+                (root / ws / "node_modules").mkdir(parents=True, exist_ok=True)
+            gpu_transactions.ensure_sprint_branch(root, "8")
+            wt = gpu_transactions.create_worker_worktree(root, "8", "harvester")
+            try:
+                gpu_transactions.link_node_modules(root, wt, ("harvester",))
+                # Le schema partage vit dans backend/src/db : ses deps doivent etre resolubles.
+                self.assertTrue((wt / "backend" / "node_modules").is_symlink())
+                self.assertTrue((wt / "harvester" / "node_modules").is_symlink())
+            finally:
+                gpu_transactions.remove_worker_worktree(root, wt)
 
     def test_worktree_lifecycle_leaves_no_orphan(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -436,6 +487,30 @@ class QaDefectReinjectionTests(unittest.TestCase):
             self.assertEqual(tasks[0]["worker"], "frontend")
             self.assertIn("UX-TDAH-03", tasks[0]["goal"])
             self.assertTrue(any("frontend/tests/" in p for p in tasks[0]["allowed_paths"]))
+
+    def test_external_target_root_is_used_for_suspected_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            factory = base / "factory"
+            target = base / "target"
+            (target / "frontend" / "src" / "app").mkdir(parents=True)
+            (target / "frontend" / "src" / "app" / "login.tsx").write_text("export default 1\n", encoding="utf-8")
+            factory.mkdir()
+            resolved = visual_qa_probe.resolve_target_root(factory, {"TARGET_PROJECT_DIR": "../target"})
+            self.assertEqual(resolved.resolve(), target.resolve())
+            summary = {
+                "localhost_ready": True,
+                "route_audits": [
+                    {
+                        "route": "/login",
+                        "defects": [
+                            {"route": "/login", "category": "meta-title", "severity": "medium", "detail": "title vide"}
+                        ],
+                    }
+                ],
+            }
+            payload = visual_qa_probe.build_qa_defects_payload(summary, resolved, cycle="cycle_3")
+            self.assertIn("frontend/src/app/login.tsx", payload["defects"][0]["suspected_files"])
 
     def test_inference_engine_config_is_wired_end_to_end(self) -> None:
         conf = env_loader.parse_kv_file(FACTORY_DIR / "config" / "factory.conf")

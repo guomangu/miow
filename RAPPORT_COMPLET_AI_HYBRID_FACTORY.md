@@ -1,0 +1,319 @@
+# Rapport complet — Pipeline `ai-hybrid-factory` & cycle GPU réel
+
+> **Date :** 2026-12-05 · **Cible :** `realstackCMS` (`/home/gamo/Bureau/Dev/realstackCMS`)  
+> **Instance GPU :** Vast.ai `64150215` — **détruite** (voir §8) ; prochaine session à relancer  
+> **Cycle :** 20 min · timeout GPU 16 min · `MAX_CYCLES=6` · `MAX_BUDGET_USD=5.00` (dépensé : ~0,59 $)  
+> **Statut :** cycle 1-2 exécuté, **3 workers en échec** ; correctifs de reprise appliqués et revalidés localement ; prochain cycle à lancer.
+
+---
+
+## 1. Objet
+
+Ce rapport consigne :
+
+1. les corrections P0-P2 implémentées dans `ai-hybrid-factory` ;
+2. les validations locales exécutées ;
+3. l’état du cycle GPU réel en cours ;
+4. la liste priorisée des problèmes restants, avec cause racine, preuve et action corrective.
+
+Documentation lue intégralement avant modification : `README.md`, chapitres `docs/00` à `docs/10`, `docs/prompts_systeme/*`, `scripts/README.md`, puis inspection du code réel.
+
+---
+
+## 2. Corrections implémentées (P0-P2)
+
+### Phase 1 — Contrats LLM stricts & schéma partagé
+
+- `scripts/gpu_context.py`
+  - `WORKER_PLAN_JSON_SCHEMA` (Full-File Rewrite strict, `minItems: 1`).
+  - `WORKER_ENGINE_JSON_SCHEMA` (superset inspection + Full-File/Search-Replace) transmis au moteur.
+  - Ollama : `format: <schema>` ; vLLM/OpenAI : `response_format.json_schema` strict.
+  - Validation `validate_worker_plan()`, dump `logs/bad_json/*.raw.txt`, **1 micro-retry**.
+  - Routage `INFERENCE_ENGINE=ollama|vllm`, métriques tokens + latence.
+- `scripts/gpu_dev_loop.py`
+  - `PROTECTED_PATHS` (`packages/shared-db`, `harvester/src/db`, `backend/src/db/schema*`, `package-lock.json`).
+  - `allowed_paths` exacts/globs, rejet avant écriture.
+  - Pre-Flight Baseline avant tout appel LLM.
+  - Contrat d’exports `SHARED_DB_REQUIRED_EXPORTS`.
+- `scripts/gpu_runners.py`
+  - `chmod a-w` / restauration des chemins protégés.
+  - `verify_sandbox_baseline`, `parse_tsc_errors`, `parse_vitest_json`, `parse_node_test_errors`.
+  - `run_tsc_checked` via `npm --workspace ... exec -- tsc`, repli local.
+
+### Phase 2 — Sandboxes hermétiques & auto-réparation
+
+- `PATH` déterministe (`node_modules/.bin` workspace + système).
+- `SandboxInfraError` / statut `INFRA_ERROR` avec `llm_calls=0`.
+- Parseurs TSC, Vitest JSON et Node TAP.
+- Réparation 1-shot avec erreurs structurées, contexte de 10 lignes et signatures exportées.
+- Pré-injection des fichiers cibles, contrat Write-First, détection de diff identique.
+- Garde anti-troncature (`> 45 %` de réduction refusée).
+
+### Phase 3 — Transactions Git incrémentales
+
+- `scripts/gpu_transactions.py`
+  - Worktrees `worker/<sprint>/<worker>`, `link_node_modules`, prune.
+  - Merge incrémental ordonné `shared-db → backend → harvester → frontend → packages`.
+  - Commit + tag `verified/<sprint>/<worker>` + patch `.factory_artifacts/verified/`.
+  - Revert chirurgical du seul worker fautif + `logs/global_fail_<sprint>_<worker>.json`.
+  - Patch du worker archivé avant validation globale.
+- `scripts/gpu_multiagent.py` : worktrees si dépôt propre, fallback sandbox sinon.
+
+### Phase 4 — Supervision & inférence
+
+- `scripts/common.sh` : verrou noyau `flock` fd 200.
+- `scripts/vast_supervisor.sh`
+  - `--help` sans effet de bord, verrou concurrent en échec immédiat.
+  - `trap cleanup`, SSH keepalive mono-flux, rapatriement `git bundle` non destructif.
+  - Suppression de `rsync --delete` au retour, exclusion `.git/` et `.factory_artifacts/`.
+  - QA incrémentale post-merge.
+- `scripts/run_gpu_task.sh`
+  - `INFERENCE_ENGINE`, vLLM OpenAI-compatible (prefix caching, n-gram speculative), fallback Ollama.
+- `config/factory.conf` / `.env.example` : variables moteur, `FULL_REWRITE_MAX_LINES`, `GPU_MAX_OUTPUT_TOKENS`, `SHARED_DB_REQUIRED_EXPORTS`, worktrees, `GPU_ALLOW_SCHEMA_EDIT`.
+
+### Phase 5 — QA BrowserOS → Planner
+
+- `scripts/visual_qa_probe.py` : `logs/qa_defects_latest.json` normé, résolution du projet cible externe, mapping routes → fichiers réels.
+- `scripts/gpu_planner.py` : défauts P0/P1 groupés par worker, en tête de file, `allowed_paths` pré-remplis, flag `qa_defect`.
+- `scripts/vast_supervisor.sh` : QA immédiate si `frontend/`, `backend/src/routes/` ou `backend/src/app.ts` modifié.
+
+---
+
+## 3. Validations locales
+
+| Commande | Résultat |
+| :--- | :--- |
+| `python3 -m unittest discover -s tests/unit -p 'test_*.py'` | **47 tests OK** |
+| `npm run typecheck` | OK |
+| `npm run test` | **14 tests OK** |
+| `npm run lint` | OK |
+| `npm --workspace harvester run typecheck` | OK |
+| `npm --workspace harvester run test` | **3 tests OK** |
+| `node scripts/generate_openapi.mjs --check` | OK |
+| `bash -n scripts/*.sh` | OK |
+| `scripts/vast_supervisor.sh --help` | OK |
+| QA locale réelle `realstackCMS` (`/`, `/login`, `/studio`) | HTTP 200, **7 défauts** détectés |
+| Ingestion planner | **1 tâche frontend** prioritaire avec `allowed_paths` |
+
+Le fichier `logs/qa_defects_latest.json` a été régénéré avec les vrais fichiers de `realstackCMS` :
+`frontend/src/app/index.tsx`, `_layout.tsx`, `login.tsx`, `studio.tsx`, `studio/[siteSlug]/_layout.tsx`.
+
+---
+
+## 4. Cycle GPU réel en cours
+
+- **Instance :** `64150215`, RTX 5090 32 Go, SSH `ssh8.vast.ai:17230`, tarif ~`0.595 USD/h`.
+- **Démarrage du run :** `2026-12-05 01:03:13` (session multi-agent, `kv=58f1e0f38d1487e3`).
+- **Moteur :** `ollama`, modèle `qwen3-coder:30b`, contexte 32768, KV q8_0, 3 workers parallèles.
+- **GPU observé :** 78–81 % d’utilisation, ~20,8 Go VRAM, 54 °C.
+- **Sprint 1/12 :** échec des 3 workers (voir §5) ; rollback global.
+- **Sprint 2/12 :** en cours à la rédaction.
+- **Compteurs locaux :** `.CYCLE_COUNT=1`, `.BUDGET_SPENT_USD=0.5093` (voir problème BUDGET).
+
+---
+
+## 5. Problèmes restants (priorisés)
+
+### P0-1 — Réponses LLM tronquées (`finish_reason=length`)
+
+- **Preuve :** `logs/bad_json/sprint1_backend_20261205T010410Z.raw.txt` : `finish_reason=length`, `token_count=12290`, JSON coupé en pleine chaîne.
+- **Cause :** `max_tokens=4096` alors que le worker tente de réécrire 6+ fichiers.
+- **Correctif appliqué pour le prochain cycle :**
+  - `GPU_MAX_OUTPUT_TOKENS=12000` (config + `.env` + superviseur + code worker/réparation).
+  - Prompt : **maximum 2 fichiers par réponse**, fichiers longs via `search/replace`.
+  - Contrat `FULL_REWRITE_MAX_LINES=150`.
+- **Statut :** corrigé dans le code, **non actif sur le cycle en cours** (processus déjà lancé avec 4096).
+
+### P0-2 — Boucle `stalled_noop` sur la garde anti-troncature
+
+- **Preuves :**
+  - `backend/tests/cms-bootstrap.test.ts` : 2705 → 829 chars ;
+  - `harvester/src/core/job-backoff.ts` : 1542 → 11 chars ;
+  - `frontend/src/app/index.tsx` : 3608 → 716 chars.
+- **Cause :** le modèle tente des réécritures destructrices ; la garde les refuse (comportement correct), puis le modèle répète la même tentative.
+- **Correctif appliqué pour le prochain cycle :**
+  - Message de réparation explicite : conserver le contenu, utiliser `search/replace`, ne jamais réduire > 45 %.
+  - Prompt système renforcé.
+- **Statut :** garde conservée ; efficacité du nouveau prompt à valider au prochain cycle.
+
+### P0-3 — `allowed_paths` frontend trop étroit / QA obsolète
+
+- **Preuve :** worker frontend : `Chemin hors allowed_paths : frontend/src/app/login.tsx`, `studio/[siteSlug]/_layout.tsx`.
+- **Cause :** le cycle en cours a utilisé l’ancien `qa_defects_latest.json` (fichiers de la factory au lieu de `realstackCMS`) et la limite 2 fichiers frontend.
+- **Correctif appliqué :**
+  - Résolution `TARGET_PROJECT_DIR` dans `visual_qa_probe`.
+  - Mapping routes → vrais fichiers (`login.tsx`, `studio.tsx`, `_layout.tsx`, `studio/[siteSlug]/_layout.tsx`).
+  - Flag `qa_defect` : pas de troncature à 2 fichiers, pré-injection des fichiers cibles.
+  - `qa_defects_latest.json` régénéré localement.
+- **Statut :** corrigé, **à resynchroniser au prochain cycle** (le cycle actuel a l’ancien fichier).
+
+### P0-4 — Sandbox harvester : exports `shared-db` manquants
+
+- **Preuve :** 5/5 tests harvester échouent :
+  - `The requested module '../db/schema.js' does not provide an export named 'cmsMedia'`
+  - idem `cmsDocuments`, `externalApiCache`.
+- **Cause probable :** pont `harvester/shared-db` incomplet dans la sandbox ou copie `backend/src/db/schema/` manquante. Le schéma cible exporte bien `cmsDocuments` (`backend/src/db/schema/documents.ts`).
+- **Correctif partiel :** `SHARED_DB_REQUIRED_EXPORTS=cmsDocuments,cmsMedia,externalApiCache,locations` ajouté à `.env` pour le prochain cycle ; contrat d’exports vérifié avant tests.
+- **Statut :** **ouvert** ; reproduction locale de la sandbox à faire.
+
+### P0-5 — Backend : 24/30 tests échouent dans la sandbox
+
+- **Preuve :** `worker_error_sprint1_backend_*` : `# tests 30`, `# pass 6`, `# fail 24`.
+- **Cause probable :** tests nécessitant PostgreSQL/Redis ou migrations non appliquées dans la base isolée `factory_wt_backend`.
+- **Correctif partiel :** parseur Node TAP ajouté pour extraire les vrais noms/erreurs ; `worker_error` contient désormais `node_test_errors`.
+- **Statut :** **ouvert** ; il faut isoler le premier test en échec et vérifier `DATABASE_URL`/migrations.
+
+### P1-1 — Synchronisation initiale lente (fichier par fichier)
+
+- **Preuve :** ~4 min avant le premier appel GPU ; `rsync`/SSH répétés pour chaque document.
+- **Correctif appliqué :**
+  - `docs/` synchronisé en **un seul rsync** (`sync_dir_push`).
+  - `.git/` exclu du push et du pull.
+  - Commit de snapshot Git distant à chaque push (pour des worktrees à jour).
+- **Statut :** corrigé dans le code ; **le cycle actuel utilise l’ancienne version**.
+
+### P1-2 — Worktree isolation non active sur le cycle actuel
+
+- **Cause :** le workspace distant était « dirty » (snapshot Git obsolète), donc `has_uncommitted_changes()` a fait basculer sur les sandboxes copiées et le merge transactionnel global.
+- **Correctif appliqué :** commit de snapshot distant après chaque push ; prochain cycle devrait être propre.
+- **Statut :** corrigé, à valider.
+
+### P1-3 — Budget Vast.ai sous-estimé
+
+- **Preuve :** `.BUDGET_SPENT_USD=0.5093` alors que l’instance tourne depuis >2 h à ~0.595 USD/h.
+- **Cause :** le budget ne compte que le temps des cycles supervisés, pas le temps chaud/idle entre cycles.
+- **Correctif proposé :** calculer le coût réel depuis `start_date`/`instance.totalHour` de `vastai show instance` et l’intégrer au garde-fou `MAX_BUDGET_USD`.
+- **Statut :** **ouvert** (risque de dépassement silencieux).
+
+### P1-4 — `packages/shared-db` non matérialisé dans le monorepo factory
+
+- **Contexte :** le plan demande `packages/shared-db` ; le monorepo `ai-hybrid-factory` utilise `harvester/shared-db` (symlink) et ne possède pas `packages/`.
+- **Correctif :** verrouillage générique `PROTECTED_PATHS` + contrat d’exports, sans refactor risqué des imports.
+- **Statut :** **écart architectural documenté** ; à créer si le monorepo cible doit être aligné.
+
+### P2 — Points mineurs
+
+- Warning Vitest `configLoader: 'native'` (non bloquant).
+- `qa_defects_latest.json` doit être resynchronisé sur le GPU au prochain cycle (fait par `push_code`).
+- `docs/09_CYCLE_REPORT.md` et `docs/10_VISUAL_DEFECTS_REPORT.md` à compléter avec les métriques du cycle réel après rapatriement.
+- `npm run test:cli` / `test:sdui` n’existent pas dans le monorepo factory (pas de `packages/`) ; non applicables ici.
+
+---
+
+## 6. Prochaines actions
+
+1. Laisser le cycle en cours se terminer et rapatrier les logs/patches.
+2. Relancer un cycle avec la nouvelle configuration :
+   - `GPU_MAX_OUTPUT_TOKENS=12000`
+   - `qa_defects_latest.json` corrigé
+   - `SHARED_DB_REQUIRED_EXPORTS=cmsDocuments,cmsMedia,externalApiCache,locations`
+   - snapshot Git distant à jour.
+3. Reproduire localement la sandbox harvester (`_create_shadow_sandbox`) pour corriger le pont `shared-db`.
+4. Isoler le premier test backend en échec (DB/Redis/migrations).
+5. Ajouter le calcul du coût réel Vast.ai au garde-fou budget.
+6. Mettre à jour `docs/09` et `docs/10` avec les preuves du cycle réel.
+
+---
+
+## 7. Commandes de reproduction
+
+```bash
+# Tests locaux
+cd /home/gamo/Bureau/Dev/ai-hybrid-factory
+python3 -m unittest discover -s tests/unit -p 'test_*.py' -q
+npm run typecheck && npm run test && npm run lint
+npm --workspace harvester run typecheck && npm --workspace harvester run test
+node scripts/generate_openapi.mjs --check
+
+# QA locale cible
+PORT=8081 FRONTEND_DIST_DIR=/home/gamo/Bureau/Dev/realstackCMS/frontend/dist \
+  node scripts/serve-static.mjs &
+python3 scripts/visual_qa_probe.py --url http://127.0.0.1:8081 \
+  --routes "/ /login /studio" --workdir . --no-wait --headless-check
+
+# Ingestion planner
+python3 - <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, 'scripts')
+import gpu_planner
+tasks = gpu_planner.load_qa_defect_tasks(
+    Path('/home/gamo/Bureau/Dev/realstackCMS'),
+    ['backend','harvester','frontend','packages'],
+)
+print(len(tasks), [t['worker'] for t in tasks])
+PY
+```
+
+---
+
+> **Note :** ce rapport est volontairement conservateur : les problèmes marqués **ouverts** n’ont pas été validés comme résolus. Les correctifs déjà appliqués mais non actifs sur le cycle en cours seront vérifiés au prochain lancement.
+
+---
+
+## 8. Session de reprise — 2026-12-05 02:15 UTC
+
+### 8.1 Incident : instance détruite par édition à chaud du superviseur
+
+- **Symptôme :** arrêt sur `scripts/vast_supervisor.sh:1408: c: commande introuvable`, puis `cleanup` a détruit l’instance `64150215`.
+- **Cause racine :** le fichier `vast_supervisor.sh` a été **modifié pendant son exécution**. Bash relit le script par offset ; la modification a décalé les lignes et il a interprété un fragment de code comme commande. L’erreur s’est produite **après** le passage de `KEEP_WARM_ON_EXIT=1`, donc le `cleanup` a détruit l’instance.
+- **Correctif de méthode :** ne plus jamais éditer un script pendant un cycle. Les correctifs sont appliqués et testés **avant** lancement ; le superviseur est ensuite lancé en `setsid` sur une copie stable.
+- **Verrou stale :** un `sleep 300` orphelin (PID 39466) détenait `/tmp/ai-hybrid-factory.lock` ; tué, verrou libéré (`LOCK_FREE`).
+
+### 8.2 Échec `harvester` — corrigé et prouvé
+
+- **Symptôme remote :** `'../db/schema.js' does not provide an export named 'cmsMedia' / 'cmsDocuments'` (5/5 tests).
+- **Reproduction locale :** `git worktree add` recrée bien le symlink `harvester/shared-db -> ../backend/src/db`, mais `link_node_modules()` ne liait que le workspace demandé. Le schéma partagé vit dans `backend/src/db` et importe `drizzle-orm` : sans `backend/node_modules`, la résolution échoue (remote : module vide → exports manquants).
+- **Correctif :** `gpu_transactions.link_node_modules()` lie désormais **tous** les workspaces (`backend`, `harvester`, `frontend`, `packages` + sous-paquets) ; le symlink cassé est réparé.
+- **Preuve :** worktree isolé + `tsx --test` → **21/21 tests harvester OK** (0 échec).
+- **Correctif associé :** `verify_shared_db_exports()` suit maintenant les barrels `export * from` (profondeur 6, cycles coupés) ; test positif `realstackCMS` + worktree = OK, test négatif = détecté.
+
+### 8.3 Échec `backend` — analysé
+
+- **Remote :** 142/145 tests OK, 3 échecs ; le JSON d’erreur avait `node_test_errors: null` (version antérieure du code remote) et la queue tronquée à 12 000 chars masquait les noms.
+- **Local (worktree neuf) :** **140/140 tests backend OK** → les 3 échecs ne sont pas structurels ; ils viennent soit des edits du worker, soit de l’environnement distant (Postgres/Redis partagés).
+- **Correctifs :** `parse_node_test_errors()` lit désormais le bloc TAP **après** `not ok` (`error:`, `code:`, `location:`) et conserve l’erreur concrète avant (`SyntaxError`, module introuvable) ; `_dump_worker_error()` écrit un **log complet** sidecar (`.log`) + `failing_tests`.
+
+### 8.4 Budget — corrigé
+
+- `record_cycle_cost()` existait mais les périodes chaudes/inactives et les crashes n’étaient pas comptés (horodatage non persisté).
+- **Correctifs :** `WARM_SAVED_EPOCH` persisté dans `.WARM_INSTANCE_META` et réutilisé au redémarrage ; `reconcile_instance_cost()` interroge `vastai show instance` (`start_date`, `dph_total`) avant destruction et facture le delta non comptabilisé ; compteur par instance `.INSTANCE_BILLED_<id>`.
+- `record_cycle_cost()` est bien appelé par `flush_instance_cost()` (déjà branché) → plus de sous-comptage silencieux.
+
+### 8.5 État vérifié après reprise
+
+| Vérification | Résultat |
+|---|---|
+| `pgrep` superviseur | aucun processus |
+| `lslocks` verrou | `LOCK_FREE` |
+| Tests unitaires Python | **48 OK** |
+| Worktree harvester | **21/21 OK** |
+| Worktree backend | **140/140 OK** |
+| `bash -n` superviseur/common | OK |
+| `.CYCLE_COUNT` / budget | 2 / 0,5866 $ (lower bound consolidé) |
+| Tags `verified/*` | aucun (worktrees nettoyés) |
+
+### 8.6 Incidents du cycle réel (relance 02:30 UTC)
+
+#### 8.6.1 Démarrage à froid : miroirs CN du builder Vast
+
+- **Symptôme :** deux instances `nvidia/cuda:12.8.2-runtime-ubuntu24.04` restent `loading` > 180 s puis la troisième bloque > 7 min sur `Ign: https://mirrors.huaweicloud.com` / `developer.download.nvidia.cn`, alors que l’hôte est en Californie.
+- **Cause :** le **builder d’image Vast** réécrit les sources apt vers des miroirs chinois ; ce n’est pas la localisation de l’hôte. Le build ajoute SSH à une image qui ne l’a pas, d’où l’`apt-get update` fatal.
+- **Correctif :** `VAST_IMAGE=docker.io/vastai/base-image:cuda-12.8.1-auto` (SSH préinstallé, pas d’étape apt au build) + `SSH_TIMEOUT_SEC=600`. Résultat : instance `64166307` **running**, SSH prêt immédiatement.
+- **Preuve :** Node 22, PostgreSQL/PostGIS, Redis et Ollama installés ; `npm ci` 960 paquets en 17 s ; modèle `qwen3-coder:30b` tiré en ~20 s.
+
+#### 8.6.2 `UnboundLocalError: allowed_paths` (sprint 1, cycle réel)
+
+- **Symptôme :** crash de `gpu_multiagent._run_worker_task` à la ligne 333, aucun worker exécuté.
+- **Cause :** `allowed_paths` utilisé dans le bloc `qa_defect` **avant** son affectation `_derive_allowed_paths(task, scope)` (régression de la session précédente).
+- **Correctif :** affectation déplacée avant le bloc QA. Vérifié par import local ; propagation au remote au push suivant.
+- **Leçon :** les corrections de la session précédente n’étaient pas couvertes par un test exécutant `_run_worker_task` avec `qa_defect=True`. À ajouter.
+
+### 8.7 Prochain lancement
+
+```bash
+cd /home/gamo/Bureau/Dev/ai-hybrid-factory
+setsid bash scripts/vast_supervisor.sh --keep-warm >> logs/supervisor_monitor.log 2>&1 < /dev/null &
+```
+
+Surveillance toutes les 60 s : `logs/supervisor_monitor.log`, `logs/gpu_dev_loop.log`, compteurs `logs/worker_error_*` / `logs/bad_json/*`, utilisation GPU, `.CYCLE_COUNT`, `.BUDGET_SPENT_USD`. Les problèmes insolubles seront ajoutés ici et à la racine de `Dev`.
