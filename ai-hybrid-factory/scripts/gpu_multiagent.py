@@ -195,6 +195,11 @@ def _repair_payload(sandbox: Path, check_output: str) -> str:
     return "\n".join(lines)
 
 
+def _normalized_source(text: str) -> str:
+    """Comparaison tolerante aux espaces de fin de ligne uniquement."""
+    return "\n".join(line.rstrip() for line in text.splitlines()).strip()
+
+
 def _effective_changes(sandbox: Path, workdir: Path, changed: list[str]) -> list[str]:
     """Filtre les ecritures identiques a la source (violation du contrat Write-First)."""
     effective: list[str] = []
@@ -207,8 +212,14 @@ def _effective_changes(sandbox: Path, workdir: Path, changed: list[str]) -> list
             continue
         if not src.exists():
             continue
-        if orig.exists() and src.is_file() and orig.read_bytes() == src.read_bytes():
-            continue
+        if orig.exists() and src.is_file():
+            if orig.read_bytes() == src.read_bytes():
+                continue
+            old = orig.read_text(encoding="utf-8", errors="ignore")
+            new = src.read_text(encoding="utf-8", errors="ignore")
+            # Un simple nettoyage d'espaces ne constitue pas une evolution.
+            if _normalized_source(old) == _normalized_source(new):
+                continue
         effective.append(rel)
     return effective
 
@@ -450,6 +461,18 @@ def _run_worker_task(
                     _dump_worker_error(workdir, sprint_id, worker_name, "apply", note)
                     stuck, reason, hint = detector.observe(sandbox, [], False, note)
                     last_error = f"{hint}\n{note}".strip()
+                    if "Reecriture suspecte" in note:
+                        m = re.search(r"Reecriture suspecte \(([^ ]+) reduit", note)
+                        if m:
+                            rel = m.group(1)
+                            p = sandbox / rel
+                            if p.exists() and p.is_file():
+                                current = p.read_text(encoding="utf-8", errors="ignore")[:6000]
+                                last_error += (
+                                    f"\n=== CONTENU ACTUEL DE {rel} (ne pas tronquer) ===\n{current}\n"
+                                    "INTERDIT : mode replace_file sur ce fichier. Utilise search/replace "
+                                    "avec un extrait exact d'au moins 40 caracteres."
+                                )
                     if stuck:
                         last_error = f"{reason}: {last_error}"
                         break
@@ -467,6 +490,13 @@ def _run_worker_task(
                 chk_ok, chk_out = run_scoped_checks(sandbox, scope, worker_env, cmd_timeout=cmd_timeout)
                 if not chk_ok:
                     _dump_worker_error(workdir, sprint_id, worker_name, "scoped_checks", chk_out)
+                    try:
+                        (workdir / "logs").mkdir(parents=True, exist_ok=True)
+                        (workdir / "logs" / f"worker_plan_{sprint_id}_{worker_name}.json").write_text(
+                            json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8"
+                        )
+                    except Exception:
+                        pass
                 if chk_ok and (plan.get("done") or effective):
                     passed = True
                     break

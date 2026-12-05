@@ -528,8 +528,14 @@ def apply_plan_with_rollback(
                 except Exception as exc:
                     rejected_msgs.append(f"{rel}: {exc}")
                     continue
-            if not search.strip() and not bool(patch.get("allow_shrink", False)):
-                if len(current.splitlines()) > 20 and len(updated) < int(len(current) * 0.45):
+            if not search.strip() and not bool(patch.get("allow_shrink", False)) and current:
+                ratio = len(updated) / max(len(current), 1)
+                stub_like = (
+                    updated.strip() in {rel, rel.replace("/", " "), Path(rel).name}
+                    or (len(current) >= 200 and ratio < 0.2)
+                    or (len(current.splitlines()) > 20 and ratio < 0.45)
+                )
+                if stub_like:
                     raise ValueError(
                         f"Reecriture suspecte ({rel} reduit de {len(current)} a {len(updated)} chars) : utiliser 'search'/'replace'"
                     )

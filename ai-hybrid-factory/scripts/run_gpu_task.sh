@@ -244,7 +244,9 @@ start_native_redis() {
   fi
 
   if ! redis-cli -h 127.0.0.1 -p "${REDIS_PORT:-6379}" ping >/dev/null 2>&1; then
-    redis-server --daemonize yes --appendonly yes --bind 127.0.0.1 --port "${REDIS_PORT:-6379}"
+    mkdir -p /tmp/redis-data
+    # Hors du depot : evite de committer appendonlydir/ dans les worktrees.
+    redis-server --daemonize yes --appendonly yes --dir /tmp/redis-data --bind 127.0.0.1 --port "${REDIS_PORT:-6379}"
   fi
 
   local tries=0

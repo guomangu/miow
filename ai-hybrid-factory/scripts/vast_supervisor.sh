@@ -652,7 +652,7 @@ PY
 
   # Snapshot Git distant (sans secrets) : rend possibles worktrees sprint/verified et
   # le rapatriement par `git bundle`. Aucun historique local ni secret n'est envoye.
-  ssh_cmd "cd '${remote_dir}' && if command -v git >/dev/null 2>&1; then git init -q 2>/dev/null || true; git config user.name ai-hybrid-factory; git config user.email factory@localhost; git add -A -- . ':!.env' ':!.vast_remote_env' ':!logs' ':!.factory_artifacts' && git commit -q -m 'factory sync snapshot' || true; fi" >/dev/null 2>&1 || true
+  ssh_cmd "cd '${remote_dir}' && if command -v git >/dev/null 2>&1; then git init -q 2>/dev/null || true; git config user.name ai-hybrid-factory; git config user.email factory@localhost; printf '\n__pycache__/\n*.pyc\nlogs/\noutput/\n.factory_artifacts/\nappendonlydir/\ndump.rdb\n' >> .gitignore; git rm -r --cached --ignore-unmatch '*__pycache__*' '*.pyc' 'appendonlydir' 'dump.rdb' >/dev/null 2>&1 || true; git add -A -- . ':!.env' ':!.vast_remote_env' ':!logs' ':!.factory_artifacts' ':!__pycache__' ':!*.pyc' ':!appendonlydir' ':!dump.rdb' ':!output' && git commit -q -m 'factory sync snapshot' || true; fi" >/dev/null 2>&1 || true
   return 0
 }
 

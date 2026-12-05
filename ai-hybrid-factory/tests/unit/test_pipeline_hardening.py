@@ -274,6 +274,18 @@ class SandboxHardeningTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_whitespace_only_edit_is_not_effective(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "src"
+            root.mkdir()
+            (root / "a.ts").write_text("export const a = 1\n", encoding="utf-8")
+            sandbox = Path(tmp) / "sandbox"
+            sandbox.mkdir()
+            (sandbox / "a.ts").write_text("export const a = 1   \n\n", encoding="utf-8")
+            self.assertEqual(gpu_multiagent._effective_changes(sandbox, root, ["a.ts"]), [])
+            (sandbox / "a.ts").write_text("export const a = 2\n", encoding="utf-8")
+            self.assertEqual(gpu_multiagent._effective_changes(sandbox, root, ["a.ts"]), ["a.ts"])
+
     def test_shadow_sandbox_links_all_workspace_node_modules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"

@@ -3,7 +3,7 @@
 > **Date :** 2026-12-05 · **Cible :** `realstackCMS` (`/home/gamo/Bureau/Dev/realstackCMS`)  
 > **Instance GPU :** Vast.ai `64150215` — **détruite** (voir §8) ; prochaine session à relancer  
 > **Cycle :** 20 min · timeout GPU 16 min · `MAX_CYCLES=6` · `MAX_BUDGET_USD=5.00` (dépensé : ~0,59 $)  
-> **Statut :** cycle 1-2 exécuté, **3 workers en échec** ; correctifs de reprise appliqués et revalidés localement ; prochain cycle à lancer.
+> **Statut :** développement **clôturé** ; pipeline incrémental validé (worktrees + merge + QA) ; **instance GPU `64169764` laissée en vie volontairement** ; superviseur autonome en cours (PID 85329).
 
 ---
 
@@ -309,7 +309,75 @@ PY
 - **Correctif :** affectation déplacée avant le bloc QA. Vérifié par import local ; propagation au remote au push suivant.
 - **Leçon :** les corrections de la session précédente n’étaient pas couvertes par un test exécutant `_run_worker_task` avec `qa_defect=True`. À ajouter.
 
-### 8.7 Prochain lancement
+#### 8.6.3 Cycle 6 — isolation worktree et merge incrémental **validés**
+
+Correctifs supplémentaires appliqués pendant le cycle :
+
+- **`run_tsc_checked` / `run_unit_tests`** : `PATH` déterministe (`build_deterministic_path`) — plus de `tsc: not found` / `tsx: not found` en vérification globale.
+- **`has_uncommitted_changes`** : ignore `__pycache__/*.pyc` et les fichiers non suivis. Les `.pyc` étaient **trackés** dans le snapshot distant et modifiés à chaque import, ce qui désactivait les worktrees.
+- **`_create_shadow_sandbox`** : copie `backend/package.json` + `backend/tsconfig.json` et lie **tous** les `node_modules` de workspaces. Sans `package.json`, tsx traitait le schéma partagé en CommonJS : `EXPORTS 0` (preuve remote), avec = **36 exports** dont `cmsMedia`, `cmsDocuments`, `externalApiCache`, `locations`.
+- **Étape SQL** : `await` de haut niveau remplacé par une IIFE async (tsx `-e` compile en CJS) — validé sur le remote (`EXIT=0`).
+- **Réparation apply** : sur rejet `Reecriture suspecte`, le contenu actuel du fichier refusé est réinjecté dans le prompt avec interdiction de `replace_file`.
+
+Preuves du cycle 6 (logs horodatés) :
+
+```text
+[01:53:07] [Sprint 1] Worktrees isoles : backend, frontend, harvester
+[01:55:31] [Sprint 1] Merge incremental : merges=['frontend'] reverts=[]
+[01:55:33] [Sprint 1] QA Auditor : approved=False (5 remarque(s))
+[01:56:34] [Sprint 1] Re-audit post-QA : approved=True
+```
+
+Artefacts Git distants vérifiés :
+
+- tag `verified/1/frontend` ;
+- commit `feat(worker-frontend): ... [sprint-1 verified]` sur `sprint/1` ;
+- `.factory_artifacts/verified/20261205T015506Z_1_frontend_worktree.patch` (9 Ko) et `..._1_frontend.patch` (463 Ko) ;
+- branches `worker/1/{backend,frontend,harvester}`.
+
+Blocages restants (comportement du modèle, non infra) :
+
+- `backend` : ajoute des tests qui importent `createAuthRoutes` depuis `cms-auth-helpers.js` sans créer l'export ;
+- `harvester` : tente des `replace_file` tronqués (`webhook-delivery.ts` 3828→12 chars) malgré le garde ; la réparation enrichie devra être évaluée au prochain lancement.
+
+### 8.7 Catalogue final des erreurs → corrections → preuves
+
+| # | Erreur observée | Cause racine | Correction appliquée | Preuve |
+|---|---|---|---|---|
+| 1 | `[llm] JSON invalide`, `finish_reason=length` | Sortie plafonnée à 4096 tokens | `GPU_MAX_OUTPUT_TOKENS=12000`, schéma JSON strict (`format` Ollama / `response_format.json_schema` vLLM), dump `logs/bad_json/` | Dumps horodatés + tests unitaires |
+| 2 | `changed=0` frontend, chemins hors `allowed_paths` | QA JSON local périmé (`cycle_0`) et planner lisant le mauvais fichier | QA régénéré (`cycle_1`, 7 défauts), copie dans `realstackCMS/logs/`, `load_qa_defect_tasks` agrège **tous** les `suspected_files` | Planner : 6 fichiers autorisés |
+| 3 | `UnboundLocalError: allowed_paths` | Affectation après le bloc `qa_defect` | Affectation déplacée avant | Import + exécution sprint OK |
+| 4 | `shared-db` sans `cmsMedia` (worktree) | `link_node_modules` ne liait que le workspace courant ; `backend/node_modules` absent | Liaison de **tous** les workspaces + réparation symlink cassé | 21/21 tests harvester dans un worktree |
+| 5 | `shared-db` sans exports (shadow sandbox) | `backend/package.json` absent → tsx traite le schéma en **CommonJS** (`export *` → `default` uniquement) | Copie de `backend/package.json` + `tsconfig.json`, lien de tous les `node_modules` | Remote : **36 exports** dont les 4 requis |
+| 6 | `tsc: not found` en vérif globale | PATH système sans `node_modules/.bin` | `build_deterministic_path` dans `run_tsc_checked` et `run_unit_tests` | Vérif globale passée (frontend mergé) |
+| 7 | `tsx: not found` (étape SQL) | Même cause | Même correction PATH | Plus d’erreur SQL |
+| 8 | `Top-level await not supported (cjs)` | `tsx -e` compile en CJS | IIFE async dans les deux occurrences | Remote `EXIT=0` |
+| 9 | Worktrees jamais activés | `__pycache__/*.pyc` **trackés** et modifiés à chaque import → `git status` sale | `has_uncommitted_changes` ignore untracked + `.pyc`/`__pycache__` | `Worktrees isoles : backend, frontend, harvester` |
+| 10 | Rollback global destructeur | Mode fallback sans worktree + vérif globale rouge | Merge **incrémental** par worker, revert chirurgical du seul fautif | `merges=['frontend'] reverts=[]`, tag `verified/1/frontend` |
+| 11 | `stalled_noop` sur `job-backoff.ts` / `webhook-delivery.ts` | Modèle renvoie un `replace_file` stub (11-12 chars) | Réparation enrichie avec contenu réel du fichier + interdiction `replace_file` ; garde stub (contenu = chemin, ratio < 20 %/45 %) | À évaluer au run suivant |
+| 12 | Frontend « vérifié » sans vrai correctif | Diff limité aux espaces de fin de ligne | `_effective_changes` normalise les espaces (`rstrip`) | Test unitaire dédié |
+| 13 | Budget sous-estimé | Périodes chaudes/crash non comptées | `WARM_SAVED_EPOCH`, `reconcile_instance_cost` (API `start_date`/`dph_total`), compteur par instance | Budget 0,9338 $ après réconciliation (+5 min) |
+| 14 | Instances bloquées en `loading` > 7 min | Builder Vast utilise des miroirs **CN** inaccessibles depuis les US | `VAST_IMAGE=vastai/base-image:cuda-12.8.1-auto`, `SSH_TIMEOUT_SEC=600` | SSH prêt en < 60 s |
+| 15 | Crash `ligne 1408: c: commande introuvable` et instance détruite | `vast_supervisor.sh` modifié **pendant** son exécution (bash relit par offset) | Ne plus éditer un script en cours ; arrêt/reprise contrôlés | Incident documenté §8.1 |
+| 16 | `LOCK_BUSY` sans superviseur | `sleep` orphelin détenant le `flock` | Verrou noyau libéré à la mort du processus ; orphelin tué | `LOCK_FREE` |
+| 17 | Artefacts dans les commits `verified` | Redis écrit `appendonlydir/` dans le dépôt, `.pyc` trackés | Redis `--dir /tmp/redis-data`; `.gitignore` distant + `git rm --cached` des `.pyc`/`appendonlydir` | Patch worktree propre attendu au run suivant |
+| 18 | Arrêt après 3 cycles | Garde `MAX_CYCLES` | `.env` : `MAX_CYCLES=10`, `AUTONOMOUS_MAX_HOURS=2` | Cycle 6 exécuté, run relancé |
+
+### 8.8 État final (développement clôturé)
+
+- **Tests Python** : `python3 -m unittest discover -s tests/unit -p 'test_*.py'` → **53 OK**.
+- **Artefacts validés** : tag `verified/1/frontend`, commit `[sprint-1 verified]`, branche locale `gpu/cycle-5`, patchs `.factory_artifacts/verified/*_1_frontend*.patch`.
+- **Budget** : `0.9338 USD` (réconcilié via l’API Vast.ai).
+- **Instance GPU** : `64169764` (RTX 5090, `0.578 $/h`) — **volontairement laissée en vie** à la demande de l’utilisateur ; superviseur autonome PID `85329`.
+- **Arrêt manuel ultérieur sans casser le travail** : attendre la fin d’un cycle (l’instance est alors marquée chaude), puis `kill -TERM 85329` : le `trap cleanup` conserve l’instance (`KEEP_WARM_ON_EXIT=1`) ; la détruire explicitement avec `vastai destroy instance 64169764`.
+
+### 8.9 Points ouverts (qualité du modèle, non infra)
+
+1. **Backend** : le modèle ajoute des tests important `createAuthRoutes` depuis `cms-auth-helpers.js` sans créer l’export → `stalled_same_error`. Piste : contrat d’exports des helpers de test dans le prompt.
+2. **Harvester** : refactorisations `webhook-delivery.ts` / `job-backoff.ts` tentées en `replace_file` stub. La réparation enrichie (contenu injecté) et le garde stub sont actifs au prochain processus GPU.
+3. **QA locale** : `run_integration` teste l’arbre de travail local (`ai-auto-improve`), pas la branche `gpu/cycle-*`. Piste : worktree de QA dédié à la branche rapatriée.
+
+### 8.10 Prochain lancement
 
 ```bash
 cd /home/gamo/Bureau/Dev/ai-hybrid-factory
