@@ -441,6 +441,71 @@ cat "$STAGNATION_FILE"
             proc2 = subprocess.run(["bash", "-c", stag_cmd], capture_output=True, text=True, check=True)
             self.assertEqual(proc2.stdout.strip().splitlines()[-1], "2")
 
+    def test_sync_dir_push_retries_after_transient_disconnect(self) -> None:
+        supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            source = root / "source"
+            bin_dir.mkdir()
+            (root / "logs" / "history").mkdir(parents=True)
+            source.mkdir()
+            (source / "file.txt").write_text("payload\n", encoding="utf-8")
+            calls = root / "rsync.calls"
+            (bin_dir / "rsync").write_text(
+                "#!/usr/bin/env bash\n"
+                f"n=$(cat '{calls}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{calls}'\n"
+                "[ \"$n\" -ge 2 ]\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "rsync").chmod(0o755)
+            (bin_dir / "ssh").write_text(
+                "#!/usr/bin/env bash\n"
+                "case \" $* \" in *'tar -C'*) exit 1 ;; *) exit 0 ;; esac\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "ssh").chmod(0o755)
+            cmd = f"""
+export PATH="{bin_dir}:$PATH"
+export SUPERVISOR_LIBRARY_ONLY=1
+export FACTORY_DIR="{root}"
+export SYNC_TRANSFER_RETRIES=3
+export SYNC_RETRY_DELAY_SEC=0
+source "{supervisor_path}"
+SSH_HOST=root@vast.test
+GPU_PORT=2200
+sync_dir_push "{source}" /workspace/frontend
+"""
+            subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            self.assertEqual(calls.read_text(encoding="utf-8").strip(), "2")
+
+    def test_run_remote_uses_separate_preparation_wall_timeout(self) -> None:
+        supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "logs" / "history").mkdir(parents=True)
+            capture = root / "remote-command.txt"
+            cmd = f"""
+export SUPERVISOR_LIBRARY_ONLY=1
+export FACTORY_DIR="{root}"
+export PROJECT_DIR="{root}"
+export CAPTURE="{capture}"
+source "{supervisor_path}"
+TASK_MODE=code
+CYCLE_TIMEOUT_GPU=16m
+GPU_TASK_WALL_TIMEOUT=35m
+GPU_CHECKPOINT_INTERVAL_SEC=0
+SSH_HOST=root@vast.test
+GPU_PORT=2200
+sync_file_push() {{ return 0; }}
+ssh_cmd() {{ printf '%s\\n' "$*" >> "$CAPTURE"; return 0; }}
+run_remote
+"""
+            subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            remote_command = capture.read_text(encoding="utf-8")
+            self.assertIn("timeout --preserve-status --kill-after=30s '35m'", remote_command)
+            self.assertNotIn("timeout --preserve-status --kill-after=30s '16m'", remote_command)
+
     def test_wait_for_ssh_parses_uri_and_flag_formats(self) -> None:
         supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
         with tempfile.TemporaryDirectory() as tmp:
@@ -467,6 +532,75 @@ printf '%s|%s' "$SSH_HOST" "$SSH_PORT"
                 proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
                 expected = "root@10.0.0.5|22022" if fmt.startswith("ssh://") else "root@ssh4.vast.ai|33033"
                 self.assertEqual(proc.stdout, expected)
+
+    def test_wait_for_ssh_falls_back_to_public_direct_port(self) -> None:
+        supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            (root / "logs" / "history").mkdir(parents=True)
+            instance = json.dumps({
+                "actual_status": "running",
+                "ssh_host": "ssh1.vast.ai",
+                "ssh_port": 37390,
+                "public_ipaddr": "179.1.2.3",
+                "ports": {"22/tcp": [{"HostPort": "41339"}]},
+            })
+            (bin_dir / "vastai").write_text(
+                "#!/usr/bin/env bash\n"
+                "if [ \"$1\" = show ] && [ \"$2\" = instance ]; then\n"
+                f"  printf '%s\\n' '{instance}'\n"
+                "else exit 1; fi\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "vastai").chmod(0o755)
+            (bin_dir / "ssh").write_text(
+                "#!/usr/bin/env bash\n"
+                "case \" $* \" in *' root@ssh1.vast.ai '*) exit 255 ;; esac\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "ssh").chmod(0o755)
+            cmd = f"""
+export PATH="{bin_dir}:$PATH"
+export SUPERVISOR_LIBRARY_ONLY=1
+export FACTORY_DIR="{root}"
+source "{supervisor_path}"
+INSTANCE_ID=64197495
+SSH_TIMEOUT_SEC=5
+wait_for_ssh
+printf '%s|%s' "$SSH_HOST" "$SSH_PORT"
+"""
+            proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            self.assertIn("root@179.1.2.3|41339", proc.stdout)
+
+    def test_run_integration_marks_remote_gpu_failure_in_report(self) -> None:
+        supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            factory = root / "factory"
+            project = root / "project"
+            (factory / "logs" / "history").mkdir(parents=True)
+            (factory / "docs").mkdir(parents=True)
+            (factory / "docs" / "09_CYCLE_REPORT.md").write_text("", encoding="utf-8")
+            project.mkdir()
+            cmd = f"""
+export SUPERVISOR_LIBRARY_ONLY=1
+export FACTORY_DIR="{factory}"
+export PROJECT_DIR="{project}"
+export TASK_MODE=media
+export BROWSEROS_ENABLED=false
+export CONTINUOUS_IMPROVEMENT_ENABLED=false
+export HOST_PLANNER_MODE=off
+source "{supervisor_path}"
+run_integration 124
+"""
+            proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            report = (factory / "docs" / "09_CYCLE_REPORT.md").read_text(encoding="utf-8")
+            self.assertIn("Execution GPU distante : ECHEC (code 124; budget des workers depasse", report)
+            self.assertIn("Resultat global : ECHEC", report)
+            self.assertTrue(proc.stdout.strip().endswith("ECHEC"))
 
     def test_pick_offer_blacklists_bad_offers_and_safe_remote_env(self) -> None:
         supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"

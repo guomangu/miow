@@ -616,9 +616,13 @@ class QaDefectReinjectionTests(unittest.TestCase):
 
     def test_remote_cycle_timeout_covers_setup_and_worker_run(self) -> None:
         supervisor = (SCRIPTS_DIR / "vast_supervisor.sh").read_text(encoding="utf-8")
-        self.assertIn("timeout --kill-after=30s '${timeout_gpu}' bash '${remote_runner}'", supervisor)
+        self.assertIn("local wall_timeout=\"${GPU_TASK_WALL_TIMEOUT:-35m}\"", supervisor)
+        self.assertIn("timeout --preserve-status --kill-after=30s '${wall_timeout}' bash '${remote_runner}'", supervisor)
         runner = (SCRIPTS_DIR / "run_gpu_task.sh").read_text(encoding="utf-8")
         self.assertIn('timeout "${CYCLE_TIMEOUT_GPU}" python3 "$SCRIPTS_DIR/gpu_dev_loop.py"', runner)
+        self.assertIn('timeout --kill-after=10s "${OLLAMA_INSTALL_TIMEOUT_SEC:-600}s" sh "$ollama_setup"', runner)
+        self.assertIn("ERREUR: installation Ollama depassee", runner)
+        self.assertIn("ERREUR: apt-get update a echoue", runner)
 
 
 if __name__ == "__main__":

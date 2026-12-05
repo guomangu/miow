@@ -131,20 +131,34 @@ ensure_native_tools() {
     fi
     if [ "${#pkgs[@]}" -gt 0 ]; then
       log "Installation des outils natifs (${pkgs[*]})..."
-      apt-get update -qq
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${pkgs[@]}" || true
+      if ! timeout "${APT_UPDATE_TIMEOUT_SEC:-240}s" apt-get update -qq; then
+        log "ERREUR: apt-get update a echoue ou depasse ${APT_UPDATE_TIMEOUT_SEC:-240}s; preparation GPU arretee"
+        return 1
+      fi
+      if ! DEBIAN_FRONTEND=noninteractive timeout "${APT_INSTALL_TIMEOUT_SEC:-600}s" apt-get install -y -qq "${pkgs[@]}"; then
+        log "ERREUR: installation des outils natifs impossible; verifier les depots APT et l'acces reseau"
+        return 1
+      fi
       if command -v pg_lsclusters >/dev/null 2>&1; then
         local pg_ver
         pg_ver="$(pg_lsclusters -h | awk '{print $1; exit}' || true)"
         if [ -n "$pg_ver" ]; then
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "postgresql-${pg_ver}-postgis-3" "postgresql-${pg_ver}-pgvector" || \
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "postgresql-${pg_ver}-postgis-3" || true
+          if ! DEBIAN_FRONTEND=noninteractive timeout "${APT_INSTALL_TIMEOUT_SEC:-600}s" apt-get install -y -qq "postgresql-${pg_ver}-postgis-3" "postgresql-${pg_ver}-pgvector"; then
+            log "AVERTISSEMENT: pgvector indisponible; reprise avec PostGIS seul"
+            if ! DEBIAN_FRONTEND=noninteractive timeout "${APT_INSTALL_TIMEOUT_SEC:-600}s" apt-get install -y -qq "postgresql-${pg_ver}-postgis-3"; then
+              log "ERREUR: installation PostGIS impossible; preparation GPU arretee"
+              return 1
+            fi
+          fi
         fi
       fi
     fi
 
     if [ -d "$WORKDIR/fossbilling" ] && ! command -v php >/dev/null 2>&1; then
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq php-cli || true
+      if ! DEBIAN_FRONTEND=noninteractive timeout "${APT_INSTALL_TIMEOUT_SEC:-600}s" apt-get install -y -qq php-cli; then
+        log "ERREUR: PHP requis par fossbilling mais installation impossible"
+        return 1
+      fi
     fi
   fi
 
@@ -164,10 +178,25 @@ ensure_native_tools() {
     local node_setup
     node_setup="$(mktemp /tmp/nodesource.XXXXXX.sh)"
     if curl -fsSL https://deb.nodesource.com/setup_22.x -o "$node_setup" >/dev/null 2>&1; then
-      bash "$node_setup" >/dev/null 2>&1 || true
+      if ! timeout "${NODE_SETUP_TIMEOUT_SEC:-180}s" bash "$node_setup" >/dev/null 2>&1; then
+        rm -f "$node_setup"
+        log "ERREUR: configuration NodeSource echouee ou expiree"
+        return 1
+      fi
+    else
+      rm -f "$node_setup"
+      log "ERREUR: telechargement du script NodeSource impossible"
+      return 1
     fi
     rm -f "$node_setup"
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs || true
+    if ! DEBIAN_FRONTEND=noninteractive timeout "${APT_INSTALL_TIMEOUT_SEC:-600}s" apt-get install -y -qq nodejs; then
+      log "ERREUR: installation de Node.js impossible"
+      return 1
+    fi
+    if ! command -v node >/dev/null 2>&1 || [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -lt 20 ]; then
+      log "ERREUR: Node.js 20+ reste indisponible apres installation"
+      return 1
+    fi
   fi
 
   if ! command -v ollama >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
@@ -175,11 +204,27 @@ ensure_native_tools() {
     local ollama_setup
     ollama_setup="$(mktemp /tmp/ollama_install.XXXXXX.sh)"
     if curl -fsSL https://ollama.com/install.sh -o "$ollama_setup" >/dev/null 2>&1; then
-      sh "$ollama_setup" >/dev/null 2>&1 || log "Installation Ollama echouee"
+      local install_status=0
+      timeout --kill-after=10s "${OLLAMA_INSTALL_TIMEOUT_SEC:-600}s" sh "$ollama_setup" >/dev/null 2>&1 || install_status=$?
+      if [ "$install_status" -ne 0 ]; then
+        rm -f "$ollama_setup"
+        if [ "$install_status" -eq 124 ]; then
+          log "ERREUR: installation Ollama depassee ${OLLAMA_INSTALL_TIMEOUT_SEC:-600}s (telechargement/runtime bloque)"
+        else
+          log "ERREUR: installation Ollama echouee (code ${install_status})"
+        fi
+        return 1
+      fi
     else
-      log "Telechargement Ollama echoue"
+      rm -f "$ollama_setup"
+      log "ERREUR: telechargement du script Ollama impossible"
+      return 1
     fi
     rm -f "$ollama_setup"
+    if ! command -v ollama >/dev/null 2>&1; then
+      log "ERREUR: installation terminee sans executable ollama"
+      return 1
+    fi
   fi
 
   if command -v python3 >/dev/null 2>&1; then
@@ -551,7 +596,7 @@ start_ollama() {
 
 run_code_mode() {
   preflight_gpu_host
-  ensure_native_tools
+  ensure_native_tools || return 1
   start_native_postgres
   start_native_redis
   setup_monorepo_deps_and_schema
@@ -617,7 +662,7 @@ run_code_mode() {
 }
 
 run_media_mode() {
-  ensure_native_tools
+  ensure_native_tools || return 1
   start_ollama
   mkdir -p "$WORKDIR/output"
   if command -v ollama >/dev/null 2>&1; then

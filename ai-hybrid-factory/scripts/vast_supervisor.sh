@@ -444,7 +444,7 @@ wait_for_ssh() {
   now_ts="$(date +%s)"
   end_ts=$(( now_ts + timeout_sec ))
   while [ "$(date +%s)" -lt "$end_ts" ]; do
-    local inst_raw parsed=""
+    local inst_raw parsed="" direct_host="" direct_port=""
     inst_raw="$(vastai show instance "$INSTANCE_ID" --raw 2>/dev/null || true)"
     if [ -n "$inst_raw" ]; then
       parsed="$(python3 - "$inst_raw" <<'PY'
@@ -458,7 +458,11 @@ try:
         print(f"__DEAD__ {st}")
         sys.exit(0)
     if st == "running" and d.get("ssh_host") and d.get("ssh_port"):
-        print(f"{d['ssh_host']} {d['ssh_port']}")
+        direct_ip = str(d.get("public_ipaddr") or "")
+        ports = d.get("ports") or {}
+        direct = ports.get("22/tcp") or []
+        direct_port = str(direct[0].get("HostPort") or "") if direct else ""
+        print(f"{d['ssh_host']} {d['ssh_port']} {direct_ip} {direct_port}")
 except Exception:
     pass
 PY
@@ -494,10 +498,22 @@ PY
     if [ -n "$parsed" ]; then
       GPU_HOST="$(printf '%s' "$parsed" | awk '{print $1}')"
       GPU_PORT="$(printf '%s' "$parsed" | awk '{print $2}')"
-      SSH_HOST="$(printf '%s' "$parsed" | awk '{print ($3 != "" ? $3 : "root@" $1)}')"
+      direct_host="$(printf '%s' "$parsed" | awk '{print $3}')"
+      direct_port="$(printf '%s' "$parsed" | awk '{print $4}')"
+      SSH_HOST="root@${GPU_HOST}"
       SSH_PORT="$GPU_PORT"
       if [ -n "$GPU_HOST" ] && [ -n "$GPU_PORT" ] && ssh_cmd "true" >/dev/null 2>&1; then
         return 0
+      fi
+      if [ -n "$direct_host" ] && [ -n "$direct_port" ]; then
+        GPU_HOST="$direct_host"
+        GPU_PORT="$direct_port"
+        SSH_HOST="root@${direct_host}"
+        SSH_PORT="$direct_port"
+        if ssh_cmd "true" >/dev/null 2>&1; then
+          log "Connexion SSH directe activee apres indisponibilite du proxy Vast.ai"
+          return 0
+        fi
       fi
     fi
     sleep 5
@@ -507,45 +523,45 @@ PY
 
 sync_dir_push() {
   local src="$1" dst="$2"
-  local rsh
+  local rsh max_attempts attempt
   rsh="$(ssh_rsh_str)"
-  if command -v rsync >/dev/null 2>&1; then
-    if rsync -az --delete -e "$rsh" \
-      --exclude='node_modules/' \
-      --exclude='dist/' \
-      --exclude='.env' \
-      --exclude='data/' \
-      --exclude='.logs/' \
-      --exclude='logs/' \
-      --exclude='.expo/' \
-      --exclude='.venv/' \
-      --exclude='__pycache__/' \
-      --exclude='.pytest_cache/' \
-      --exclude='.factory_artifacts/' \
-      --exclude='.git/' \
+  max_attempts="${SYNC_TRANSFER_RETRIES:-3}"
+  [[ "$max_attempts" =~ ^[1-9][0-9]*$ ]] || max_attempts=3
+  attempt=1
+  while [ "$attempt" -le "$max_attempts" ]; do
+    if command -v rsync >/dev/null 2>&1 && rsync -az --delete -e "$rsh" \
+      --exclude='node_modules/' --exclude='dist/' --exclude='.env' \
+      --exclude='data/' --exclude='.logs/' --exclude='logs/' \
+      --exclude='.expo/' --exclude='.venv/' --exclude='__pycache__/' \
+      --exclude='.pytest_cache/' --exclude='.factory_artifacts/' --exclude='.git/' \
       "$src/" "${SSH_HOST}:${dst}/"; then
       return 0
     fi
-    warn "Rsync aller echoue (${dst}); reprise par flux tar/SSH"
-    if ! ssh_cmd "mkdir -p '${dst}'"; then
-      return 1
-    fi
-    if tar -C "$src" \
+
+    warn "Transfert rsync echoue (${dst}, tentative ${attempt}/${max_attempts}); essai tar/SSH"
+    if ssh_cmd "mkdir -p '${dst}'" && tar -C "$src" \
       --exclude='node_modules' --exclude='dist' --exclude='.env' --exclude='data' \
       --exclude='.logs' --exclude='logs' --exclude='.expo' --exclude='.venv' \
       --exclude='__pycache__' --exclude='.pytest_cache' -cf - . \
       | ssh_cmd "tar -C '${dst}' -xf -"; then
       return 0
     fi
-    return 1
-  fi
-  ssh_cmd "rm -rf '${dst}' && mkdir -p '${dst}'"
-  tar -C "$src" \
-    --exclude='node_modules' --exclude='dist' --exclude='.env' --exclude='data' \
-    --exclude='.logs' --exclude='logs' --exclude='.expo' --exclude='.venv' \
-    --exclude='__pycache__' --exclude='.pytest_cache' -cf - . \
-    | ssh_cmd "tar -C '${dst}' -xf -"
-  return 0
+
+    if [ "$attempt" -lt "$max_attempts" ]; then
+      warn "Canal SSH interrompu; verification et reprise du transfert (${dst})"
+      if ! ssh_cmd "true" >/dev/null 2>&1; then
+        if ! SSH_TIMEOUT_SEC="${SYNC_RECONNECT_TIMEOUT_SEC:-45}" wait_for_ssh; then
+          warn "Instance Vast.ai indisponible pendant la reprise de ${dst}"
+          return 1
+        fi
+        rsh="$(ssh_rsh_str)"
+      fi
+      sleep "${SYNC_RETRY_DELAY_SEC:-3}"
+    fi
+    attempt=$((attempt + 1))
+  done
+  warn "Echec du transfert de ${src} vers ${dst} apres ${max_attempts} tentatives"
+  return 1
 }
 
 sync_file_push() {
@@ -799,10 +815,11 @@ PY
 run_remote() {
   local model="${OLLAMA_MODEL:-qwen3-coder:30b}"
   local timeout_gpu="${CYCLE_TIMEOUT_GPU:-26m}"
+  local wall_timeout="${GPU_TASK_WALL_TIMEOUT:-35m}"
   local remote_dir="${REMOTE_WORKDIR:-/workspace}"
   local local_remote_env="$FACTORY_DIR/logs/.vast_remote_env"
   local remote_status=0
-  log "Execution GPU (mode=$TASK_MODE, timeout=${timeout_gpu}, modele=${model})"
+  log "Execution GPU (mode=$TASK_MODE, workers=${timeout_gpu}, preparation incluse=${wall_timeout}, modele=${model})"
 
   if [ "$TASK_MODE" = "media" ]; then
     media_pull_loop &
@@ -820,14 +837,18 @@ run_remote() {
     remote_runner="${remote_dir}/.factory-scripts/run_gpu_task.sh"
   fi
 
-  # Timeout complet (preflight, installations, inference et boucle worker inclus).
-  # Le timeout interne de run_gpu_task.sh ne couvre que gpu_dev_loop.py et
-  # laissait une installation Ollama bloquee prolonger une instance facturee.
-  if ssh_cmd "cd '${remote_dir}' && timeout --kill-after=30s '${timeout_gpu}' bash '${remote_runner}'"; then
+  # Le delai externe couvre la preparation froide; timeout_gpu reste reserve aux workers.
+  # Un runtime absent ne doit pas consommer le budget entier avant le premier sprint.
+  if ssh_cmd "cd '${remote_dir}' && timeout --preserve-status --kill-after=30s '${wall_timeout}' bash '${remote_runner}'"; then
     log "Tache GPU terminee normalement"
   else
     remote_status=$?
-    warn "Tache GPU terminee en erreur : rapatriement du code avant destruction"
+    case "$remote_status" in
+      124) warn "Delai des workers depasse (${timeout_gpu}); rapatriement des resultats partiels" ;;
+      143|137) warn "Enveloppe totale de preparation et execution depassee (${wall_timeout}); rapatriement des resultats partiels" ;;
+      255) warn "Connexion SSH interrompue pendant la tache GPU; rapatriement des resultats partiels" ;;
+      *) warn "Tache GPU terminee avec le code ${remote_status}; rapatriement des resultats partiels" ;;
+    esac
   fi
 
   if [ -n "${CKPT_SYNC_PID:-}" ]; then
@@ -1094,7 +1115,13 @@ run_integration() {
     echo "- Moteur inference : \`${INFERENCE_ENGINE:-ollama}\` | structured_output=json_schema | ngram_spec=${VLLM_ENABLE_NGRAM_SPEC:-false} | full_rewrite_max_lines=${FULL_REWRITE_MAX_LINES:-150}"
     if [ "$gpu_status" -ne 0 ]; then
       status="ECHEC"
-      echo "- Execution GPU distante : ECHEC (code ${gpu_status}); toute modification worker non terminee reste non validee"
+      local gpu_failure_reason="echec GPU non classe"
+      case "$gpu_status" in
+        124) gpu_failure_reason="budget des workers depasse; consulter les erreurs de worker et le journal du GPU" ;;
+        143|137) gpu_failure_reason="enveloppe totale de preparation et execution depassee" ;;
+        255) gpu_failure_reason="connexion SSH interrompue; resultats distants potentiellement incomplets" ;;
+      esac
+      echo "- Execution GPU distante : ECHEC (code ${gpu_status}; ${gpu_failure_reason}); toute modification worker non terminee reste non validee"
     else
       echo "- Execution GPU distante : OK"
     fi

@@ -113,6 +113,20 @@ class _MultiRoleMockServer(http.server.BaseHTTPRequestHandler):
 
 
 class GpuMultiAgentTests(unittest.TestCase):
+    def test_llm_health_probe_selects_api_by_engine_and_reports_down_state(self) -> None:
+        response = mock.MagicMock()
+        response.__enter__.return_value.status = 200
+        with mock.patch.object(gpu_multiagent, "urlopen_no_proxy", return_value=response) as probe:
+            self.assertEqual(gpu_multiagent._llm_endpoint_ready("http://127.0.0.1:11434", "ollama"), (True, ""))
+            self.assertEqual(gpu_multiagent._llm_endpoint_ready("http://127.0.0.1:8000/v1", "openai"), (True, ""))
+        self.assertEqual(probe.call_args_list[0].args[0], "http://127.0.0.1:11434/api/tags")
+        self.assertEqual(probe.call_args_list[1].args[0], "http://127.0.0.1:8000/v1/models")
+
+        with mock.patch.object(gpu_multiagent, "urlopen_no_proxy", side_effect=OSError("connection refused")):
+            ready, reason = gpu_multiagent._llm_endpoint_ready("http://127.0.0.1:11434", "ollama")
+        self.assertFalse(ready)
+        self.assertIn("connection refused", reason)
+
     def test_worker_failure_summary_prefers_root_cause_over_code_context(self) -> None:
         error = (
             "STUCK_WARNING: meme erreur\n"
@@ -146,6 +160,24 @@ class GpuMultiAgentTests(unittest.TestCase):
         feedback = gpu_multiagent._retry_feedback(imported)
         self.assertIn(imported["signature"], feedback)
         self.assertIn(imported["remediation"], feedback)
+
+    def test_failure_learning_gives_actionable_feedback_for_root_causes(self) -> None:
+        api_break = gpu_multiagent._failure_learning(
+            "harvester", "apply", "Rollback: Export(s) requis importe(s) ailleurs supprimes: retryDelayMs"
+        )
+        self.assertEqual(api_break["category"], "public_api_break")
+        self.assertIn("conserver les exports", api_break["remediation"])
+
+        syntax = gpu_multiagent._failure_learning(
+            "frontend", "scoped_checks", "src/app/login.tsx(59,3): error TS1109: Expression expected"
+        )
+        self.assertEqual(syntax["category"], "typescript_syntax_error")
+        self.assertIn("premiere erreur TypeScript/JSX", syntax["remediation"])
+
+        rewrite = gpu_multiagent._failure_learning(
+            "frontend", "apply", "INTERDIT : mode replace_file sur ce fichier; utilise search/replace"
+        )
+        self.assertEqual(rewrite["category"], "unsafe_large_rewrite")
 
     def test_structured_failure_memory_returns_worker_scoped_lessons(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -477,6 +509,15 @@ class GpuMultiAgentTests(unittest.TestCase):
         self.assertFalse(gpu_runners.check_policy_guard("backend/src/lib/bad.ts", "eval('1+1')")[0])
         self.assertFalse(gpu_runners.check_policy_guard("scripts/a.sh", "ls | head -n 5")[0])
         self.assertTrue(gpu_runners.check_policy_guard("harvester/src/http.ts", "await fetch('https://x.test')")[0])
+        self.assertFalse(gpu_runners.check_policy_guard(
+            "tests/job-backoff.test.ts", "import('vitest')", workspace_scope=("harvester",)
+        )[0])
+        self.assertFalse(gpu_runners.check_policy_guard(
+            "harvester/tests/job-backoff.test.ts", "require('vitest')"
+        )[0])
+        self.assertTrue(gpu_runners.check_policy_guard(
+            "frontend/tests/home.test.tsx", "import { it } from 'vitest'", workspace_scope=("frontend",)
+        )[0])
 
         # StuckDetector: detects same error repeated even with non-empty changed_files
         det = gpu_runners.StuckDetector(limit=3)
