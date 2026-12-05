@@ -527,7 +527,8 @@ def build_worker_messages(
         "N'assume pas que les scripts de l'orchestrateur ou d'un autre depot sont copies ici; "
         "verifie chaque chemin cible avant de l'importer ou de le lire.",
         "Les tests existants definissent les contrats fonctionnels a conserver. Ne les supprime pas et n'en affaiblis pas les assertions pour faire passer un changement.",
-        "Fichiers <= 150 lignes : reecriture complete (`edits[].mode=replace_file/create_file`).",
+        "Fichier existant de plus de 20 lignes : utilise exclusivement `edits[].mode=search_replace` avec un bloc exact d'au moins 40 caracteres; `replace_file` et `files` sont interdits pour un fichier existant.",
+        "`create_file` est reserve a un chemin qui n'existe pas encore. Pour un fichier existant de 20 lignes ou moins, une reecriture complete n'est permise que si tu conserves son contenu utile et ses exports.",
         "Maximum 2 fichiers modifies par reponse. Ne reduis jamais un fichier existant de plus de 45%.",
     ]
     if worker_name in {"backend", "harvester"}:
@@ -856,7 +857,7 @@ def run_multiagent_session(
         fallbacks_csv=base_env.get("OLLAMA_FALLBACK_MODELS", ""),
     )
     max_sprints = int(base_env.get("GPU_MAX_MICRO_SPRINTS", "12"))
-    max_workers = max(1, int(base_env.get("GPU_WORKERS", "3")))
+    max_workers = max(1, int(base_env.get("GPU_WORKERS", "1")))
     worker_max_iter = max(1, int(base_env.get("GPU_WORKER_MAX_ITER", "5")))
     qa_fix_iter = max(1, int(base_env.get("GPU_QA_FIX_ITER", "2")))
     iterative_expansion = base_env.get("GPU_ITERATIVE_EXPANSION", "true").lower() == "true"

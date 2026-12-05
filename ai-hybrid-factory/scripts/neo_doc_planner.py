@@ -396,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
         f"CYCLE_DURATION_MIN={env.get('CYCLE_DURATION_MIN', '30')}\n"
         f"AUTONOMOUS_MAX_HOURS={env.get('AUTONOMOUS_MAX_HOURS', '72')}\n"
         f"GPU_QUERY={env.get('GPU_QUERY', 'RTX_3090')}\n"
-        f"GPU_WORKERS={env.get('GPU_WORKERS', '3')}\n"
+        f"GPU_WORKERS={env.get('GPU_WORKERS', '1')}\n"
         f"PROJECT_SUBJECT={env.get('PROJECT_SUBJECT', '')}\n"
         f"COMPETITOR_REPOS={env.get('COMPETITOR_REPOS', '')}"
     )

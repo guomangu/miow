@@ -463,6 +463,7 @@ run_single_cycle() {{
   ATTEMPT=$((ATTEMPT + 1))
   INSTANCE_ID=warm-instance KEEP_WARM_ON_EXIT=1
   printf 'INSTANCE_ID=warm-instance\\n' >"$WARM_META_FILE"
+  printf 'timestamp=now stage=ssh reason=mock infrastructure failure\\n' >"$VAST_FAILURE_FILE"
   return 1
 }}
 notify_webhook() {{ :; }}

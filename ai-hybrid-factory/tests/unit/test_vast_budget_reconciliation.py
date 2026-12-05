@@ -42,6 +42,10 @@ class VastBudgetReconciliationTests(unittest.TestCase):
                     "gpu_name": "RTX 3090",
                     "dph_total": 0.2566666666666667,
                     "start_date": int(time.time()) - 665,
+                    "inet_down_billed": 0,
+                    "inet_up_billed": 0,
+                    "inet_down_cost": 0.04,
+                    "inet_up_cost": 0.08,
                 }
             ),
         )
@@ -137,6 +141,42 @@ class VastBudgetReconciliationTests(unittest.TestCase):
         record = json.loads(result.stdout)
         self.assertEqual(record["status"], "cap_reached")
         self.assertGreaterEqual(record["spent_usd"], record["cap_usd"])
+
+    def test_transfer_usage_is_reconciled_incrementally_with_the_budget(self) -> None:
+        detail = json.loads(self.env["MOCK_INSTANCE"])
+        detail["inet_down_billed"] = 3_000_000
+        detail["inet_up_billed"] = 1_500_000
+        self.env["MOCK_INSTANCE"] = json.dumps(detail)
+        (self.root / ".INSTANCE_TRANSFER_BILLED_instance-1").write_text(
+            json.dumps({"down_billed_kb": 500_000, "up_billed_kb": 500_000}),
+            encoding="utf-8",
+        )
+
+        result = self.run_reconciler()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record = json.loads(result.stdout)
+        self.assertEqual(record["transfer_down_gb"], 2.5)
+        self.assertEqual(record["transfer_up_gb"], 1.0)
+        self.assertEqual(record["transfer_added_usd"], 0.18)
+        saved = json.loads((self.root / ".INSTANCE_TRANSFER_BILLED_instance-1").read_text())
+        self.assertEqual(saved, {"down_billed_kb": 3_000_000.0, "up_billed_kb": 1_500_000.0})
+        self.assertGreater(float((self.root / ".BUDGET_SPENT_USD").read_text()), 4.68)
+
+    def test_missing_transfer_counters_fail_closed_without_changing_ledger(self) -> None:
+        detail = json.loads(self.env["MOCK_INSTANCE"])
+        detail.pop("inet_down_billed")
+        self.env["MOCK_INSTANCE"] = json.dumps(detail)
+        before_budget = (self.root / ".BUDGET_SPENT_USD").read_text()
+        before_billed = (self.root / ".INSTANCE_BILLED_instance-1").read_text()
+
+        result = self.run_reconciler()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["status"], "instance_detail_unavailable")
+        self.assertEqual((self.root / ".BUDGET_SPENT_USD").read_text(), before_budget)
+        self.assertEqual((self.root / ".INSTANCE_BILLED_instance-1").read_text(), before_billed)
+        self.assertFalse((self.root / ".BUDGET_RECONCILE_PENDING").exists())
 
     def test_non_finite_live_rate_fails_closed_without_changing_ledger(self) -> None:
         detail = json.loads(self.env["MOCK_INSTANCE"])

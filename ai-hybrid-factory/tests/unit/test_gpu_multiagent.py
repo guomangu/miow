@@ -246,6 +246,17 @@ class GpuMultiAgentTests(unittest.TestCase):
             self.assertIn("40 lignes", guidance)
             self.assertIn("search/replace", guidance)
 
+    def test_worker_prompt_forbids_full_rewrite_of_existing_files_over_20_lines(self) -> None:
+        messages = gpu_multiagent.build_worker_messages(
+            "frontend", ("frontend",), "Corriger le composant", "", "", 1, 3
+        )
+        prompt = "\n".join(message["content"] for message in messages)
+        self.assertIn("plus de 20 lignes", prompt)
+        self.assertIn("mode=search_replace", prompt)
+        self.assertIn("au moins 40 caracteres", prompt)
+        self.assertIn("`replace_file` et `files` sont interdits", prompt)
+        self.assertIn("`create_file` est reserve a un chemin qui n'existe pas encore", prompt)
+
     def test_harvester_worker_prompt_requires_deterministic_jitter_tests(self) -> None:
         messages = gpu_multiagent.build_worker_messages(
             "harvester", ("harvester",), "Ajouter le backoff", "", "", 1, 3

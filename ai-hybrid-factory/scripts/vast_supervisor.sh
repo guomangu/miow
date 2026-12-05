@@ -25,6 +25,7 @@ STAGNATION_FILE="$FACTORY_DIR/.STAGNATION_COUNT"
 LAST_ERR_FILE="$FACTORY_DIR/.LAST_ERROR_HASH"
 ACTIVE_INST_FILE="$FACTORY_DIR/.ACTIVE_INSTANCE_ID"
 WARM_META_FILE="$FACTORY_DIR/.WARM_INSTANCE_META"
+PINNED_INST_FILE="$FACTORY_DIR/.PINNED_INSTANCE_ID"
 KEEP_WARM_ON_EXIT=0
 REPORT_FILE="$(resolve_doc_path "$FACTORY_DIR/docs" "CYCLE_REPORT.md")"
 HISTORY_DIR="$FACTORY_DIR/logs/history"
@@ -44,6 +45,7 @@ SSH_PORT=""
 INSTANCE_IMAGE=""
 VAST_FAILURE_FILE="$FACTORY_DIR/logs/vast_failure_last.log"
 VAST_IMAGE_PREFERENCE_FILE="$FACTORY_DIR/.VAST_IMAGE_PREFERENCE"
+ACCOUNT_MONITOR_STOP_FILE="$FACTORY_DIR/.ACCOUNT_BUDGET_STOP"
 MEDIA_SYNC_PID=""
 CKPT_SYNC_PID=""
 
@@ -54,6 +56,19 @@ if [ -f "$VAST_IMAGE_PREFERENCE_FILE" ]; then
     *) rm -f "$VAST_IMAGE_PREFERENCE_FILE" ;;
   esac
 fi
+
+check_account_credit_guard() {
+  local minutes="${1:-${CYCLE_DURATION_MIN:-10}}"
+  if ! python3 "$SCRIPT_DIR/check_vast_account_floor.py" \
+    --min-balance "${VAST_ACCOUNT_MIN_BALANCE_USD:-10}" \
+    --reserve "${VAST_TRANSFER_RESERVE_USD:-0.60}" \
+    --hourly-rate "${INSTANCE_DPH:-${VAST_MAX_DPH:-0.25}}" \
+    --minutes "$minutes" \
+    >>"$FACTORY_DIR/logs/account_credit_guard.log" 2>&1; then
+    : >"$ACCOUNT_MONITOR_STOP_FILE"
+    die "Garde de credit Vast.ai: seuil minimum ou reserve de transfert atteint; aucune nouvelle depense"
+  fi
+}
 
 mkdir -p "$FACTORY_DIR/logs" "$HISTORY_DIR" "$FACTORY_DIR/outputs_ia"
 
@@ -78,7 +93,7 @@ cleanup() {
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$exit_code" "${CYCLE_START_EPOCH:-0}" "${INSTANCE_ID:-}" "${KEEP_WARM_ON_EXIT:-0}" \
     >> "$FACTORY_DIR/logs/supervisor_cycle.log" 2>/dev/null || true
   if [[ -n "${INSTANCE_ID:-}" ]]; then
-    if [ "${KEEP_WARM_ON_EXIT:-0}" -eq 1 ]; then
+    if [ "${KEEP_WARM_ON_EXIT:-0}" -eq 1 ] && [ ! -f "$ACCOUNT_MONITOR_STOP_FILE" ]; then
       log "Instance Vast.ai ${INSTANCE_ID} conservee chaude pour le cycle suivant (code du cycle=${exit_code})."
     else
       echo "[INFO] Destruction garantie de l'instance Vast.ai ${INSTANCE_ID}..."
@@ -109,6 +124,10 @@ cleanup_orphan_instances() {
     local orphan
     orphan="$(tr -d '[:space:]' < "$ACTIVE_INST_FILE" || true)"
     if [ -n "$orphan" ]; then
+      if [ "${GPU_PIN_INSTANCE:-false}" = "true" ]; then
+        warn "Instance epinglee detectee : aucune destruction ni nouvelle location automatique"
+        return 1
+      fi
       warn "Instance Vast.ai orpheline detectee ($orphan) : destruction de securite"
       INSTANCE_ID="$orphan"
       if ! destroy_instance; then
@@ -213,14 +232,12 @@ check_budget_guard() {
   local max_b="${MAX_BUDGET_USD:-0}"
   local spent
   spent="$(budget_spent)"
-  python3 - "$spent" "$max_b" "${VAST_MAX_DPH:-0.20}" "${CYCLE_DURATION_MIN:-30}" <<'PY' || die "Plafond budgetaire MAX_BUDGET_USD=$max_b atteint (depense=$spent USD)"
-import sys
-spent, max_b, dph, mins = map(float, sys.argv[1:5])
-if max_b > 0:
-    est_next = dph * (mins / 60.0)
-    if spent >= max_b or (spent + est_next) > (max_b * 1.05):
-        sys.exit(1)
-PY
+  python3 "$SCRIPT_DIR/check_cycle_budget.py" \
+    --spent "$spent" \
+    --max-budget "$max_b" \
+    --hourly-rate "${VAST_MAX_DPH:-0.25}" \
+    --minutes "${CYCLE_DURATION_MIN:-10}" \
+    || die "Plafond budgetaire MAX_BUDGET_USD=$max_b atteint (depense=$spent USD)"
 }
 
 check_guards() {
@@ -237,17 +254,35 @@ check_guards() {
     log "MAX_CYCLES=${MAX_CYCLES} atteint (${c}) : arret immediat (code 0)."
     exit 0
   fi
+  if [ "${GPU_PIN_INSTANCE:-false}" = "true" ] && [ -f "$PINNED_INST_FILE" ] \
+      && [ ! -f "$ACTIVE_INST_FILE" ]; then
+    local pinned_id
+    pinned_id="$(tr -d '[:space:]' < "$PINNED_INST_FILE")"
+    if [[ ! "$pinned_id" =~ ^[A-Za-z0-9._-]+$ ]]; then
+      die "Identifiant d'instance epingle invalide; nouvelle location interdite"
+    fi
+    INSTANCE_ID="$pinned_id"
+    printf '%s\n' "$pinned_id" >"$ACTIVE_INST_FILE"
+    chmod 600 "$ACTIVE_INST_FILE"
+    log "Marqueur actif restaure depuis l'identifiant epingle; toute bascule reste interdite"
+  fi
+  check_budget_guard
+  check_account_credit_guard "${CYCLE_DURATION_MIN:-10}"
   local stag=0
   if [ -f "$STAGNATION_FILE" ]; then
     stag="$(tr -d '[:space:]' < "$STAGNATION_FILE" || echo 0)"
   fi
   if [ "${STAGNATION_LIMIT:-3}" -gt 0 ] && [ "$stag" -ge "${STAGNATION_LIMIT:-3}" ]; then
-    notify_webhook "ai-hybrid-factory STAGNATION" "Meme echec repete $stag cycles"
-    die "STAGNATION_LIMIT=${STAGNATION_LIMIT:-3} atteint : intervention requise"
+    if [ "${GPU_PIN_INSTANCE:-false}" = "true" ]; then
+      warn "Stagnation repetee ($stag cycles); reprise continue sur l'instance epinglee"
+      printf '0\n' > "$STAGNATION_FILE"
+    else
+      notify_webhook "ai-hybrid-factory STAGNATION" "Meme echec repete $stag cycles"
+      die "STAGNATION_LIMIT=${STAGNATION_LIMIT:-3} atteint : intervention requise"
+    fi
   fi
-  check_budget_guard
   if [ -n "${VAST_API_KEY:-}" ] && [[ "${VAST_API_KEY}" != mock-* ]]; then
-    vastai set api-key "$VAST_API_KEY" >/dev/null 2>&1 || true
+    python3 "$SCRIPT_DIR/write_vast_cli_key.py" || die "Impossible de mettre a jour la cle CLI Vast.ai"
   elif [ ! -f "$HOME/.vast_api_key" ] && [ ! -f "$HOME/.config/vastai/vast_api_key" ]; then
     die "Cle Vast.ai manquante : renseigner VAST_API_KEY dans .env ou executer vastai set api-key"
   fi
@@ -298,6 +333,21 @@ record_vast_failure() {
   mv "$tmp" "$VAST_FAILURE_FILE"
   record_vast_cycle_event "failure_${stage}"
   return 0
+}
+
+is_infrastructure_failure() {
+  local stage=""
+  if [ -s "$VAST_FAILURE_FILE" ]; then
+    stage="$(sed -n 's/.* stage=\([^ ]*\).*/\1/p' "$VAST_FAILURE_FILE" | head -n 1)"
+  fi
+  case "$stage" in
+    account_budget|create|destroy|offer_selection|preflight|provisioning|pull_back|ssh|sync|warm_preflight)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 record_vast_cycle_event() {
@@ -585,7 +635,17 @@ except Exception:
     return 1
   fi
   INSTANCE_IMAGE="$image"
-  printf '%s\n' "$INSTANCE_ID" > "$ACTIVE_INST_FILE"
+  local marker_tmp
+  marker_tmp="$(mktemp "$FACTORY_DIR/.ACTIVE_INSTANCE_ID.XXXXXX")"
+  printf '%s\n' "$INSTANCE_ID" >"$marker_tmp"
+  chmod 600 "$marker_tmp"
+  mv "$marker_tmp" "$ACTIVE_INST_FILE"
+  if [ "${GPU_PIN_INSTANCE:-false}" = "true" ]; then
+    marker_tmp="$(mktemp "$FACTORY_DIR/.PINNED_INSTANCE_ID.XXXXXX")"
+    printf '%s\n' "$INSTANCE_ID" >"$marker_tmp"
+    chmod 600 "$marker_tmp"
+    mv "$marker_tmp" "$PINNED_INST_FILE"
+  fi
   refresh_instance_rate || warn "Tarif de facturation Vast.ai non disponible; conservation du tarif de l'offre ($INSTANCE_DPH \$/h)"
   CYCLE_START_EPOCH="$(date +%s)"
   CYCLE_BUDGET_START_EPOCH="$CYCLE_START_EPOCH"
@@ -937,6 +997,17 @@ checkpoint_pull_loop() {
   mkdir -p "$local_ollama_dir"
   while true; do
     sleep "$interval"
+    if ! python3 "$SCRIPT_DIR/check_vast_account_floor.py" \
+        --min-balance "${VAST_ACCOUNT_MIN_BALANCE_USD:-10}" \
+        --reserve "${VAST_TRANSFER_RESERVE_USD:-0.60}" \
+        --hourly-rate "${VAST_MAX_DPH:-0.25}" \
+        --minutes "${VAST_ACCOUNT_MONITOR_MINUTES:-2}" \
+        >>"$FACTORY_DIR/logs/account_credit_guard.log" 2>&1; then
+      printf '[%s] credit guard stopped cycle; requesting instance destruction\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$FACTORY_DIR/logs/account_credit_guard.log"
+      : > "$ACCOUNT_MONITOR_STOP_FILE"
+      vastai destroy instance "${INSTANCE_ID:-}" -y >/dev/null 2>&1 || true
+      return 1
+    fi
     if command -v rsync >/dev/null 2>&1; then
       local rsh
       rsh="$(ssh_rsh_str)"
@@ -1021,7 +1092,7 @@ pairs = {
     "OLLAMA_TEMPERATURE": os.environ.get("OLLAMA_TEMPERATURE", "0.1"),
     "OLLAMA_KV_CACHE_TYPE": os.environ.get("OLLAMA_KV_CACHE_TYPE", "q8_0"),
     "OLLAMA_KEEP_ALIVE": os.environ.get("OLLAMA_KEEP_ALIVE", "60m"),
-    "OLLAMA_NUM_PARALLEL": os.environ.get("OLLAMA_NUM_PARALLEL", "3"),
+    "OLLAMA_NUM_PARALLEL": os.environ.get("OLLAMA_NUM_PARALLEL", "1"),
     "MAX_LOOP_ITER": os.environ.get("MAX_LOOP_ITER", "12"),
     "GPU_LLM_TIMEOUT_SEC": os.environ.get("GPU_LLM_TIMEOUT_SEC", "180"),
     "GPU_API_RECOVERY_TIMEOUT_SEC": os.environ.get("GPU_API_RECOVERY_TIMEOUT_SEC", "30"),
@@ -1035,7 +1106,7 @@ pairs = {
     "GPU_ALLOW_NEW_TESTS": os.environ.get("GPU_ALLOW_NEW_TESTS", "true"),
     "GPU_ALLOW_SCHEMA_EDIT": os.environ.get("GPU_ALLOW_SCHEMA_EDIT", "false"),
     "GPU_MULTIAGENT_ENABLED": os.environ.get("GPU_MULTIAGENT_ENABLED", "true"),
-    "GPU_WORKERS": os.environ.get("GPU_WORKERS", "3"),
+    "GPU_WORKERS": os.environ.get("GPU_WORKERS", "1"),
     "GPU_LOCAL_PLANNER": os.environ.get("GPU_LOCAL_PLANNER", "true"),
     "GPU_QA_AUDITOR": os.environ.get("GPU_QA_AUDITOR", "true"),
     "GPU_ITERATIVE_EXPANSION": os.environ.get("GPU_ITERATIVE_EXPANSION", "true"),
@@ -1402,6 +1473,10 @@ destroy_instance() {
   CYCLE_START_EPOCH=0
   CYCLE_BUDGET_START_EPOCH=0
   WARM_CYCLE_USED=0
+  if [ "${GPU_PIN_INSTANCE:-false}" = "true" ] && [ -s "$PINNED_INST_FILE" ] \
+      && [ "$(tr -d '[:space:]' < "$PINNED_INST_FILE")" = "$instance_id" ]; then
+    rm -f "$PINNED_INST_FILE"
+  fi
   INSTANCE_ID=""
   INSTANCE_IMAGE=""
   rm -f "$ACTIVE_INST_FILE" "$WARM_META_FILE"
@@ -1824,6 +1899,80 @@ bump_cycle() {
 }
 
 ensure_warm_instance() {
+  if [ "${GPU_PIN_INSTANCE:-false}" = "true" ]; then
+    local pinned_id=""
+    if [ -s "$PINNED_INST_FILE" ]; then
+      pinned_id="$(tr -d '[:space:]' < "$PINNED_INST_FILE")"
+    elif [ -s "$ACTIVE_INST_FILE" ]; then
+      pinned_id="$(tr -d '[:space:]' < "$ACTIVE_INST_FILE")"
+      if [ -n "$pinned_id" ]; then
+        printf '%s\n' "$pinned_id" >"$PINNED_INST_FILE"
+        chmod 600 "$PINNED_INST_FILE"
+        log "Instance deja active epinglee pour interdire tout remplacement"
+      fi
+    fi
+    if [ -n "$pinned_id" ]; then
+      if [[ ! "$pinned_id" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        record_vast_failure "provisioning" "identifiant d'instance epingle invalide"
+        warn "Identifiant epingle invalide; nouvelle location interdite"
+        return 1
+      fi
+      INSTANCE_ID="$pinned_id"
+      if [ -f "$WARM_META_FILE" ]; then
+        # shellcheck disable=SC1090
+        source "$WARM_META_FILE" || true
+        INSTANCE_ID="$pinned_id"
+        GPU_PORT="${SSH_PORT:-$GPU_PORT}"
+      fi
+      local active_id=""
+      [ ! -s "$ACTIVE_INST_FILE" ] || active_id="$(tr -d '[:space:]' < "$ACTIVE_INST_FILE")"
+      if [ -n "$active_id" ] && [ "$active_id" != "$pinned_id" ]; then
+        record_vast_failure "provisioning" "marqueur actif different de l'instance epinglee"
+        warn "Marqueurs d'instance incoherents; aucune instance ne sera remplacee"
+        return 1
+      fi
+      if [ "$active_id" != "$pinned_id" ]; then
+        printf '%s\n' "$pinned_id" >"$ACTIVE_INST_FILE"
+        chmod 600 "$ACTIVE_INST_FILE"
+      fi
+      local active_status=0
+      instance_is_active "$pinned_id" || active_status=$?
+      if [ "$active_status" -ne 0 ]; then
+        record_vast_failure "warm_preflight" "statut Vast.ai absent ou terminal pour l'instance epinglee"
+        warn "Instance epinglee inaccessible ou terminee (etat=$active_status); attente/reprise sur cette meme instance"
+        return 1
+      fi
+      if [ -z "${SSH_HOST:-}" ] || [ -z "${SSH_PORT:-}" ] || ! ssh_cmd "true" >/dev/null 2>&1; then
+        if ! wait_for_ssh; then
+          record_vast_failure "ssh" "SSH indisponible pour l'instance epinglee"
+          warn "SSH indisponible; l'instance epinglee reste conservee sans bascule vers une autre"
+          return 1
+        fi
+      fi
+      refresh_instance_rate || warn "Tarif de l'instance epinglee indisponible; tarif connu conserve ($INSTANCE_DPH \$/h)"
+      local resumed_epoch="${WARM_SAVED_EPOCH:-0}"
+      local now_ep
+      now_ep="$(date +%s)"
+      if [ "${resumed_epoch:-0}" -gt 0 ] 2>/dev/null && [ "$resumed_epoch" -le "$now_ep" ]; then
+        local idle=$(( now_ep - resumed_epoch ))
+        local max_idle=$(( ${MAX_WARM_IDLE_SEC:-21600} ))
+        [ "$idle" -gt "$max_idle" ] && idle="$max_idle"
+        CYCLE_START_EPOCH=$(( now_ep - idle ))
+      else
+        CYCLE_START_EPOCH="$now_ep"
+      fi
+      CYCLE_BUDGET_START_EPOCH="$now_ep"
+      if preflight_remote_instance; then
+        record_vast_cycle_event warm_preflight_passed
+        log "Reutilisation de la meme instance GPU epinglee $INSTANCE_ID (cycle chaud $((WARM_CYCLE_USED + 1)))"
+        return 0
+      fi
+      record_vast_cycle_event warm_preflight_failed
+      record_vast_failure "warm_preflight" "preflight distant en echec sur l'instance epinglee; aucune destruction ni bascule"
+      warn "Preflight distant en echec; conservation de l'instance et de son cache modele"
+      return 1
+    fi
+  fi
   if [ -z "${INSTANCE_ID:-}" ] && [ -f "$WARM_META_FILE" ]; then
     # shellcheck disable=SC1090
     source "$WARM_META_FILE" || true
@@ -1867,6 +2016,10 @@ ensure_warm_instance() {
     fi
     if ! create_instance; then
       record_vast_failure "create" "creation refusee pour cette offre"
+      if [ "${GPU_PIN_INSTANCE:-false}" = "true" ]; then
+        warn "Creation ambigue/refusee; aucune seconde offre ne sera tentee dans ce cycle"
+        return 1
+      fi
       mark_offer_bad "$OFFER_ID"
       continue
     fi
@@ -1874,6 +2027,10 @@ ensure_warm_instance() {
       record_vast_cycle_event ssh_failed
       warn "SSH de l'instance $INSTANCE_ID indisponible apres ${SSH_TIMEOUT_SEC:-300}s"
       record_vast_failure "ssh" "connexion SSH non prete apres ${SSH_TIMEOUT_SEC:-300}s host=${SSH_HOST:-unknown} port=${SSH_PORT:-unknown}"
+      if [ "${GPU_PIN_INSTANCE:-false}" = "true" ]; then
+        warn "Instance initiale epinglee conservee; attente/reprise sur cette meme machine, sans nouvelle offre"
+        return 1
+      fi
       if [ "${VAST_PREFER_OLLAMA_IMAGE:-true}" = "true" ]; then
         set_vast_image_preference false
         warn "Image Ollama incompatible avec le lancement SSH; prochain essai sur une image generique"
@@ -1889,6 +2046,10 @@ ensure_warm_instance() {
     fi
     record_vast_cycle_event preflight_failed
     record_vast_failure "preflight" "preflight distant en echec; offre ecartee"
+    if [ "${GPU_PIN_INSTANCE:-false}" = "true" ]; then
+      warn "Preflight initial en echec; instance epinglee conservee sans bascule vers une autre offre"
+      return 1
+    fi
     mark_offer_bad "$OFFER_ID"
     if grep -Eq 'FAIL stage=ollama_(installer|asset)' "$FACTORY_DIR/logs/vast_preflight_last.log"; then
       set_vast_image_preference true
@@ -1933,6 +2094,7 @@ run_single_cycle() {
   local code_pushed=0
   local warm_cycle_ready=0
   KEEP_WARM_ON_EXIT=0
+  rm -f "$ACCOUNT_MONITOR_STOP_FILE"
   trap cleanup EXIT INT TERM
   rm -f "$VAST_FAILURE_FILE"
   rm -f "$FACTORY_DIR/logs/vast_preflight_last.log"
@@ -1943,6 +2105,10 @@ run_single_cycle() {
     if push_code; then
       code_pushed=1
       run_remote || remote_status=$?
+      if [ -f "$ACCOUNT_MONITOR_STOP_FILE" ]; then
+        remote_status=1
+        record_vast_failure "account_budget" "credit guard requested shutdown during GPU work"
+      fi
       record_remote_gpu_failure "$remote_status"
       if [ "$remote_status" -eq 0 ]; then
         if pull_back; then
@@ -1977,6 +2143,11 @@ run_single_cycle() {
       && [ "${WARM_CYCLE_USED:-0}" -lt "${GPU_MAX_WARM_CYCLES:-6}" ] \
       && { [ "${MAX_CYCLES:-0}" -le 0 ] || [ "$next_cycle" -lt "${MAX_CYCLES:-0}" ]; } \
       && instance_is_active "$INSTANCE_ID" && ssh_cmd "true" >/dev/null 2>&1; then
+    warm_cycle_ready=1
+  fi
+  if [ "${GPU_PIN_INSTANCE:-false}" = "true" ] && [ -s "$PINNED_INST_FILE" ] \
+      && [ "${INSTANCE_ID:-}" = "$(tr -d '[:space:]' < "$PINNED_INST_FILE")" ] \
+      && [ ! -f "$ACCOUNT_MONITOR_STOP_FILE" ]; then
     warm_cycle_ready=1
   fi
   if [ "$warm_cycle_ready" -eq 1 ]; then
@@ -2021,6 +2192,7 @@ run_autonomous_loop() {
   max_sec=$(( ${AUTONOMOUS_MAX_HOURS:-72} * 3600 ))
   log "Demarrage en mode autonome continu (plafond=${AUTONOMOUS_MAX_HOURS:-72}h, budget=${MAX_BUDGET_USD:-10} USD, warm_reuse=$reuse_warm)"
   while true; do
+    local pinned_infra_retry=0
     if [ -f "$DONE_FILE" ]; then
       destroy_instance
       log "Marqueur .DONE present : arret autonome propre"
@@ -2052,22 +2224,42 @@ run_autonomous_loop() {
       if [ "${KEEP_WARM_ON_EXIT:-0}" -eq 1 ] && [ -s "$WARM_META_FILE" ] \
           && [ -n "${INSTANCE_ID:-}" ] && instance_is_active "$INSTANCE_ID"; then
         log "Cycle invalide : instance chaude conservee pour reprendre le cache modele et retenter au cycle suivant"
+      elif [ "${GPU_PIN_INSTANCE:-false}" = "true" ] && [ -s "$PINNED_INST_FILE" ] \
+          && [ "${INSTANCE_ID:-}" = "$(tr -d '[:space:]' < "$PINNED_INST_FILE")" ] \
+          && [ ! -f "$ACCOUNT_MONITOR_STOP_FILE" ]; then
+        KEEP_WARM_ON_EXIT=1
+        log "Echec de cycle : meme instance epinglee conservee, aucune nouvelle location autorisee"
       else
         destroy_instance
       fi
-      infra_failures=$((infra_failures + 1))
-      warn "Echec transitoire du cycle ($infra_failures/$max_infra) : nouvelle tentative apres pause"
+      if is_infrastructure_failure; then
+        infra_failures=$((infra_failures + 1))
+        [ "${GPU_PIN_INSTANCE:-false}" != "true" ] || pinned_infra_retry=1
+        warn "Echec d'infrastructure consecutif ($infra_failures/$max_infra) : nouvelle tentative apres pause"
+      else
+        infra_failures=0
+        log "Echec worker/QA : reprise bornee par STAGNATION_LIMIT=${STAGNATION_LIMIT:-3}"
+      fi
       if [ "$infra_failures" -ge "$max_infra" ]; then
-        notify_webhook "ai-hybrid-factory ERREUR" "$max_infra echecs d'infrastructure consecutifs"
-        destroy_instance
-        die "Arret autonome apres $max_infra echecs d'infrastructure consecutifs"
+        if [ "${GPU_PIN_INSTANCE:-false}" = "true" ] && [ -s "$PINNED_INST_FILE" ]; then
+          warn "Limite d'echecs infra atteinte; reprise maintenue sur la meme instance epinglee"
+          infra_failures=0
+        else
+          notify_webhook "ai-hybrid-factory ERREUR" "$max_infra echecs d'infrastructure consecutifs"
+          destroy_instance
+          die "Arret autonome apres $max_infra echecs d'infrastructure consecutifs"
+        fi
       fi
     fi
     if [ -f "$DONE_FILE" ]; then
       destroy_instance
       break
     fi
-    sleep "${CYCLE_COOLDOWN_SEC:-15}"
+    if [ "$pinned_infra_retry" -eq 1 ]; then
+      sleep "${GPU_PIN_RETRY_DELAY_SEC:-60}"
+    else
+      sleep "${CYCLE_COOLDOWN_SEC:-15}"
+    fi
   done
   destroy_instance
   return 0

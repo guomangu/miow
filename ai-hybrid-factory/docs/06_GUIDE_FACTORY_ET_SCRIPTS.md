@@ -25,15 +25,18 @@
 | Catégorie | Variables clés | Rôle |
 | :--- | :--- | :--- |
 | **Cible externe** | `TARGET_PROJECT_DIR` | Chemin du projet cible (ex. `../realstackCMS`), vide = monorepo intégré |
-| **Cycle & durée** | `CYCLE_DURATION_MIN`, `CYCLE_GPU_MARGIN_MIN`, `CYCLE_TIMEOUT_GPU`, `AUTONOMOUS_MAX_HOURS`, `MAX_CYCLES`, `MAX_BUDGET_USD` | Calibre les tranches GPU et l'enveloppe budgétaire/horaire |
+| **Cycle & durée** | `CYCLE_DURATION_MIN`, `CYCLE_GPU_MARGIN_MIN`, `CYCLE_TIMEOUT_GPU`, `AUTONOMOUS_MAX_HOURS`, `MAX_CYCLES`, `MAX_BUDGET_USD` | Calibre les tranches GPU et le plafond cumulatif strict, sans tolérance de dépassement |
+| **Crédit Vast** | `VAST_ACCOUNT_MIN_BALANCE_USD`, `VAST_TRANSFER_RESERVE_USD`, `VAST_ACCOUNT_MONITOR_MINUTES` | Vérifie le crédit à chaque minute, avec le tarif réel de l'instance et une réserve de fin de cycle; arrête la location en échec fermé |
 | **GPU & LLM** | `GPU_QUERY`, `VAST_STRICT_GPU`, `VAST_MIN_VRAM_GB`, `VAST_MAX_DPH`, `VAST_MIN_DISK_GB`, `VAST_MIN_INET_DOWN`, `VAST_IMAGE`, `OLLAMA_MODEL` | Sélection matérielle Vast.ai stricte et modèle résident VRAM |
-| **Session chaude** | `GPU_REUSE_WARM_INSTANCE`, `GPU_MAX_WARM_CYCLES`, `GPU_CHECKPOINT_INTERVAL_SEC` | Réutilisation d'instance entre cycles + checkpoints toutes les 60 s, dont les diagnostics Ollama |
+| **Session chaude** | `GPU_REUSE_WARM_INSTANCE`, `GPU_PIN_INSTANCE`, `GPU_PIN_RETRY_DELAY_SEC`, `GPU_MAX_WARM_CYCLES`, `GPU_CHECKPOINT_INTERVAL_SEC` | Réutilisation du disque entre cycles; l'épinglage conserve le même identifiant et interdit toute relocalisation après une erreur; checkpoints toutes les 60 s |
 | **Clés & sujet** | `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `PROJECT_SUBJECT`, `COMPETITOR_REPOS` | Identifiants hôte uniquement + cadrage produit |
 | **Moteur d'inférence** | `INFERENCE_ENGINE` (`ollama`/`vllm`), `VLLM_MODEL`, `VLLM_MAX_MODEL_LEN`, `VLLM_MAX_NUM_SEQS`, `VLLM_ENABLE_NGRAM_SPEC`, `VLLM_NGRAM_PROMPT_LOOKUP_MAX`, `OLLAMA_FLASH_ATTENTION` | Routage OpenAI-compatible vLLM ou Ollama, avec fallback borné |
 | **Image GPU & qualité hôte** | `VAST_OLLAMA_IMAGE`, `VAST_PREFER_OLLAMA_IMAGE`, `VAST_IMAGE`, `MIN_RELIABILITY`, `VAST_MIN_INET_DOWN` | Image Ollama prioritaire, image générique de repli et seuils Vast de fiabilité/réseau |
 | **Délais et reprises** | `GPU_TASK_WALL_TIMEOUT`, `CYCLE_TIMEOUT_GPU`, `GPU_API_RECOVERY_TIMEOUT_SEC`, `OLLAMA_INSTALL_TIMEOUT_SEC`, `OLLAMA_PULL_TIMEOUT_SEC`, `APT_UPDATE_TIMEOUT_SEC`, `APT_INSTALL_TIMEOUT_SEC`, `NODE_SETUP_TIMEOUT_SEC`, `SYNC_TRANSFER_RETRIES` | Borne toute la préparation au cycle, la reprise de l'API, le runtime/modèle et les transferts |
 
 Le superviseur lance `scripts/vast_remote_preflight.sh` après l'authentification SSH et avant la synchronisation du projet. Le rapport `logs/vast_preflight_last.log` consigne l'hôte, l'étape, la durée, le statut HTTP et le code de sortie. Il vérifie l'installateur et les assets Ollama réellement servis depuis `ollama.com/download` ainsi que le manifeste du modèle dans le registre Ollama. Une URL bloquée écarte l'offre avant le transfert du code.
+
+La garde `scripts/check_vast_account_floor.py` relit le solde de l'API pendant le travail GPU, récupère le tarif `dph_total` de l'instance active et exige le plancher, la réserve de transfert et le coût du délai d'arrêt. En cas de solde ou de tarif indisponible, elle détruit l'instance et bloque le cycle. `scripts/write_vast_cli_key.py` met à jour la clé locale en mode `0600` sans la placer dans les arguments d'un processus.
 
 Quand `GPU_TASK_WALL_TIMEOUT` est vide, le superviseur transmet au worker le temps qui reste dans `CYCLE_DURATION_MIN`, calculé depuis la création (ou la reprise) de l'instance. Une valeur explicite surcharge ce calcul. Après une coupure, le client attend au plus `GPU_API_RECOVERY_TIMEOUT_SEC` (30 s par défaut), sans dépasser sa marge GPU, pour laisser le watchdog relancer Ollama. Les derniers journaux Ollama, du watchdog et de la sonde sont rapatriés dans `logs/ollama/` pour diagnostiquer une perte d'API après le cycle.
 
@@ -46,10 +49,10 @@ Les sorties détaillées de l'intégration locale sont archivées par cycle dans
 
 ## 2 bis. Réglages de pipeline GPU (profil courant : RTX 3090)
 
-Le profil de reprise est volontairement conservateur : `GPU_QUERY=RTX_3090`, `VAST_STRICT_GPU=true`, `OLLAMA_NUM_CTX=8192`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_NUM_PARALLEL=1`, `GPU_WORKERS=1` et `GPU_MAX_OUTPUT_TOKENS=4096`. Sur 3090, valider la résidence GPU avant d'augmenter la concurrence; un modèle signalé `100% CPU` ne compte pas comme un test GPU réussi. Les chiffres de débit avancés pour 3090/5090 ne remplacent pas cette mesure.
+Le profil de reprise est volontairement conservateur : `GPU_QUERY=RTX_3090`, `VAST_STRICT_GPU=true`, `OLLAMA_NUM_CTX=8192`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_NUM_PARALLEL=1`, `GPU_WORKERS=1` et `GPU_MAX_OUTPUT_TOKENS=4096`. Sur 3090, garder un worker et une séquence de génération à la fois jusqu'à validation de la résidence GPU et de la mémoire; un modèle signalé `100% CPU` ne compte pas comme un test GPU réussi. Les chiffres de débit avancés pour 3090/5090 ne remplacent pas cette mesure.
 
 1. **Structured Outputs :** schéma strict et validation locale avant d'accepter un plan ou un patch.
-2. **Concurrence :** workers applicatifs et séquences Ollama doivent être calibrés séparément; démarrer à trois et réduire dès qu'une file échoue par pression mémoire.
+2. **Concurrence :** workers applicatifs et séquences Ollama doivent être calibrés séparément; sur une RTX 3090 avec un modèle 30B, démarrer à un worker et une séquence, puis n'augmenter qu'après mesure de la VRAM et tests sans OOM.
 3. **Budget :** garder le délai d'initialisation, le transfert et la destruction dans l'enveloppe murale; réutiliser l'instance chaude seulement après confirmation Vast + SSH.
 4. **Patchs :** reprendre l'erreur complète et le diff du worker; utiliser l'édition minimale permise, lancer les vérifications ciblées, puis exiger une QA approuvée.
 
@@ -99,6 +102,8 @@ node scripts/reset_project.mjs --dry-run     # Prévisualiser la réinitialisati
 Le rapprochement de budget exige un seul GPU actif correspondant à `.ACTIVE_INSTANCE_ID`, lit le tarif `dph_total` depuis Vast.ai et écrit le ledger avec verrou et journal de reprise atomique. Un statut `multiple_instances`, un marqueur divergent ou une donnée de facturation invalide bloque la mise à jour; aucun GPU n'est créé ou détruit par cette commande.
 
 `CYCLE_DURATION_MIN=10` borne la fenêtre de travail GPU d'un cycle; ce réglage ne démarre pas le superviseur. Quand `vast_supervisor.sh --autonomous` est actif, chaque cycle GPU réussi appelle `pull_back()` avant la QA locale. Le rapatriement des dossiers source est réessayé selon `SYNC_TRANSFER_RETRIES`; s'il reste incomplet, le cycle échoue et la QA ainsi que le checkpoint sont bloqués. Si un worker a démarré mais échoue transitoirement alors que Vast.ai et SSH confirment l'instance chaude, le superviseur la conserve pour reprendre le cache modèle au cycle suivant. Après le nombre maximal d'échecs, l'instance est détruite. Si le worker échoue, le superviseur rapatrie le bundle `sprint/*` et les journaux, puis bloque l'intégration. Le transfert complet se produit donc à la fin de chaque cycle réussi, après le temps de démarrage et le délai de reprise éventuels.
+
+Le compteur `MAX_CONSECUTIVE_INFRA_ERRORS` ne s'incrémente que pour les erreurs Vast/SSH/synchronisation identifiées. Avec `GPU_PIN_INSTANCE=true`, l'échec laisse l'instance et son cache en place, puis la connexion est retentée après `GPU_PIN_RETRY_DELAY_SEC`; une instance inaccessible bloque toute nouvelle location. Les refus worker ou QA sont retentés sous la limite distincte `STAGNATION_LIMIT`, afin qu'un échec de patch ne soit pas confondu avec une panne d'infrastructure. `AUTONOMOUS_MAX_HOURS=0` enlève la limite horaire; le plafond budgétaire et le plancher de crédit restent actifs.
 
 ## 3 bis. Que Faire si `--preflight` Signale un Écart ou des Clés Manquantes ?
 - **Clé `VAST_API_KEY`, clé SSH ou crédit manquant :** ne pas louer de GPU ; informer clairement l'utilisateur des éléments absents et l'inviter à les configurer localement (dans `.env` + `vastai set api-key` / `vastai create ssh-key`).
