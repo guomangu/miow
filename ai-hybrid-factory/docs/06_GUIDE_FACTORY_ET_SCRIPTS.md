@@ -46,7 +46,7 @@ Les sorties détaillées de l'intégration locale sont archivées par cycle dans
 
 ## 2 bis. Réglages de pipeline GPU (profil courant : RTX 3090)
 
-Le profil de reprise est volontairement conservateur : `GPU_QUERY=RTX_3090`, `VAST_STRICT_GPU=true`, `OLLAMA_NUM_CTX=8192`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_NUM_PARALLEL=3` et `GPU_MAX_OUTPUT_TOKENS=4096`. Vérifier le chargement et mesurer le débit réel avant toute hausse. Les chiffres de débit avancés pour 3090/5090 ne remplacent pas cette mesure.
+Le profil de reprise est volontairement conservateur : `GPU_QUERY=RTX_3090`, `VAST_STRICT_GPU=true`, `OLLAMA_NUM_CTX=8192`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_NUM_PARALLEL=1`, `GPU_WORKERS=1` et `GPU_MAX_OUTPUT_TOKENS=4096`. Sur 3090, valider la résidence GPU avant d'augmenter la concurrence; un modèle signalé `100% CPU` ne compte pas comme un test GPU réussi. Les chiffres de débit avancés pour 3090/5090 ne remplacent pas cette mesure.
 
 1. **Structured Outputs :** schéma strict et validation locale avant d'accepter un plan ou un patch.
 2. **Concurrence :** workers applicatifs et séquences Ollama doivent être calibrés séparément; démarrer à trois et réduire dès qu'une file échoue par pression mémoire.
@@ -98,7 +98,7 @@ node scripts/reset_project.mjs --dry-run     # Prévisualiser la réinitialisati
 
 Le rapprochement de budget exige un seul GPU actif correspondant à `.ACTIVE_INSTANCE_ID`, lit le tarif `dph_total` depuis Vast.ai et écrit le ledger avec verrou et journal de reprise atomique. Un statut `multiple_instances`, un marqueur divergent ou une donnée de facturation invalide bloque la mise à jour; aucun GPU n'est créé ou détruit par cette commande.
 
-`CYCLE_DURATION_MIN=20` borne la fenêtre de travail GPU d'un cycle; ce réglage ne démarre pas le superviseur. Quand `vast_supervisor.sh --autonomous` est actif, chaque cycle GPU réussi appelle `pull_back()` avant la QA locale. Le rapatriement des dossiers source est réessayé selon `SYNC_TRANSFER_RETRIES`; s'il reste incomplet, le cycle échoue et la QA ainsi que le checkpoint sont bloqués. Si le worker échoue, le superviseur rapatrie le bundle `sprint/*` et les journaux, puis bloque l'intégration. Le transfert complet se produit donc à la fin de chaque cycle réussi, après le temps de démarrage et le délai de reprise éventuels.
+`CYCLE_DURATION_MIN=10` borne la fenêtre de travail GPU d'un cycle; ce réglage ne démarre pas le superviseur. Quand `vast_supervisor.sh --autonomous` est actif, chaque cycle GPU réussi appelle `pull_back()` avant la QA locale. Le rapatriement des dossiers source est réessayé selon `SYNC_TRANSFER_RETRIES`; s'il reste incomplet, le cycle échoue et la QA ainsi que le checkpoint sont bloqués. Si un worker a démarré mais échoue transitoirement alors que Vast.ai et SSH confirment l'instance chaude, le superviseur la conserve pour reprendre le cache modèle au cycle suivant. Après le nombre maximal d'échecs, l'instance est détruite. Si le worker échoue, le superviseur rapatrie le bundle `sprint/*` et les journaux, puis bloque l'intégration. Le transfert complet se produit donc à la fin de chaque cycle réussi, après le temps de démarrage et le délai de reprise éventuels.
 
 ## 3 bis. Que Faire si `--preflight` Signale un Écart ou des Clés Manquantes ?
 - **Clé `VAST_API_KEY`, clé SSH ou crédit manquant :** ne pas louer de GPU ; informer clairement l'utilisateur des éléments absents et l'inviter à les configurer localement (dans `.env` + `vastai set api-key` / `vastai create ssh-key`).

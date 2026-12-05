@@ -403,6 +403,102 @@ run_single_cycle false'''
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), ["pull_back", "incremental_qa"])
 
+    def test_autonomous_loop_keeps_verified_warm_instance_after_transient_cycle_failure(self) -> None:
+        script = ROOT / "scripts" / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "logs").mkdir()
+            events = root / "events.log"
+            cmd = f'''export SUPERVISOR_LIBRARY_ONLY=1 FACTORY_DIR="{root}"
+source "{script}"
+EVENTS="{events}"
+ATTEMPT=0
+AUTONOMOUS_MAX_HOURS=0 MAX_CYCLES=0 MAX_CONSECUTIVE_INFRA_ERRORS=5 CYCLE_COOLDOWN_SEC=0
+check_guards() {{ :; }}
+instance_is_active() {{ [ "${{1:-}}" = "warm-instance" ]; }}
+destroy_instance() {{
+  if [ -n "${{INSTANCE_ID:-}}" ]; then
+    printf 'destroy_at_attempt_%s\\n' "$ATTEMPT" >>"$EVENTS"
+    INSTANCE_ID=""
+  fi
+}}
+run_single_cycle() {{
+  ATTEMPT=$((ATTEMPT + 1))
+  if [ "$ATTEMPT" -eq 1 ]; then
+    INSTANCE_ID=warm-instance KEEP_WARM_ON_EXIT=1
+    printf 'INSTANCE_ID=warm-instance\\n' >"$WARM_META_FILE"
+    return 1
+  fi
+  touch "$DONE_FILE"
+  return 0
+}}
+sleep() {{ :; }}
+run_autonomous_loop
+cat "$EVENTS"'''
+            result = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.strip().splitlines()[-1], "destroy_at_attempt_2")
+            self.assertIn("instance chaude conservee", result.stdout)
+
+    def test_autonomous_loop_destroys_warm_instance_at_infrastructure_failure_limit(self) -> None:
+        script = ROOT / "scripts" / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "logs").mkdir()
+            events = root / "events.log"
+            cmd = f'''export SUPERVISOR_LIBRARY_ONLY=1 FACTORY_DIR="{root}"
+source "{script}"
+EVENTS="{events}"
+ATTEMPT=0
+AUTONOMOUS_MAX_HOURS=0 MAX_CYCLES=0 MAX_CONSECUTIVE_INFRA_ERRORS=1 CYCLE_COOLDOWN_SEC=0
+check_guards() {{ :; }}
+instance_is_active() {{ [ "${{1:-}}" = "warm-instance" ]; }}
+destroy_instance() {{
+  if [ -n "${{INSTANCE_ID:-}}" ]; then
+    printf 'destroy_at_attempt_%s\\n' "$ATTEMPT" >>"$EVENTS"
+    INSTANCE_ID=""
+  fi
+}}
+run_single_cycle() {{
+  ATTEMPT=$((ATTEMPT + 1))
+  INSTANCE_ID=warm-instance KEEP_WARM_ON_EXIT=1
+  printf 'INSTANCE_ID=warm-instance\\n' >"$WARM_META_FILE"
+  return 1
+}}
+notify_webhook() {{ :; }}
+die() {{ touch "$DONE_FILE"; return 0; }}
+sleep() {{ :; }}
+run_autonomous_loop
+cat "$EVENTS"'''
+            result = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.strip().splitlines()[-1], "destroy_at_attempt_1")
+
+    def test_new_single_cycle_clears_stale_warm_exit_flag(self) -> None:
+        script = ROOT / "scripts" / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "logs" / "history").mkdir(parents=True)
+            flag = root / "warm-flag"
+            cmd = f'''export SUPERVISOR_LIBRARY_ONLY=1 FACTORY_DIR="{root}"
+source "{script}"
+INSTANCE_ID=warm-instance KEEP_WARM_ON_EXIT=1
+check_guards() {{ :; }}
+ensure_warm_instance() {{ return 1; }}
+flush_instance_cost() {{ :; }}
+destroy_instance() {{ printf '%s' "$KEEP_WARM_ON_EXIT" >"{flag}"; INSTANCE_ID=""; return 0; }}
+archive_vast_cycle_logs() {{ :; }}
+run_integration() {{ echo ECHEC; }}
+cycle_passed_validation() {{ return 1; }}
+bump_cycle() {{ :; }}
+if run_single_cycle false; then :; fi
+trap - EXIT INT TERM
+printf '%s' "$KEEP_WARM_ON_EXIT"'''
+            result = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(result.stdout.strip().endswith("0"), result.stdout)
+            self.assertEqual(flag.read_text(encoding="utf-8"), "0")
+
     def test_pull_back_transfer_failure_is_reported_after_rsync_and_tar_fail(self) -> None:
         script = ROOT / "scripts" / "vast_supervisor.sh"
         with tempfile.TemporaryDirectory() as tmp:

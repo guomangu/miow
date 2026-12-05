@@ -1932,6 +1932,7 @@ run_single_cycle() {
   local remote_status=0
   local code_pushed=0
   local warm_cycle_ready=0
+  KEEP_WARM_ON_EXIT=0
   trap cleanup EXIT INT TERM
   rm -f "$VAST_FAILURE_FILE"
   rm -f "$FACTORY_DIR/logs/vast_preflight_last.log"
@@ -2048,11 +2049,17 @@ run_autonomous_loop() {
     if run_single_cycle "$reuse_warm"; then
       infra_failures=0
     else
-      destroy_instance
+      if [ "${KEEP_WARM_ON_EXIT:-0}" -eq 1 ] && [ -s "$WARM_META_FILE" ] \
+          && [ -n "${INSTANCE_ID:-}" ] && instance_is_active "$INSTANCE_ID"; then
+        log "Cycle invalide : instance chaude conservee pour reprendre le cache modele et retenter au cycle suivant"
+      else
+        destroy_instance
+      fi
       infra_failures=$((infra_failures + 1))
       warn "Echec transitoire du cycle ($infra_failures/$max_infra) : nouvelle tentative apres pause"
       if [ "$infra_failures" -ge "$max_infra" ]; then
         notify_webhook "ai-hybrid-factory ERREUR" "$max_infra echecs d'infrastructure consecutifs"
+        destroy_instance
         die "Arret autonome apres $max_infra echecs d'infrastructure consecutifs"
       fi
     fi
