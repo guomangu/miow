@@ -27,7 +27,7 @@
 | **Cible externe** | `TARGET_PROJECT_DIR` | Chemin du projet cible (ex. `../realstackCMS`), vide = monorepo intégré |
 | **Cycle & durée** | `CYCLE_DURATION_MIN`, `CYCLE_GPU_MARGIN_MIN`, `CYCLE_TIMEOUT_GPU`, `AUTONOMOUS_MAX_HOURS`, `MAX_CYCLES`, `MAX_BUDGET_USD` | Calibre les tranches GPU et l'enveloppe budgétaire/horaire |
 | **GPU & LLM** | `GPU_QUERY`, `VAST_STRICT_GPU`, `VAST_MIN_VRAM_GB`, `VAST_MAX_DPH`, `VAST_MIN_DISK_GB`, `VAST_MIN_INET_DOWN`, `VAST_IMAGE`, `OLLAMA_MODEL` | Sélection matérielle Vast.ai stricte et modèle résident VRAM |
-| **Session chaude** | `GPU_REUSE_WARM_INSTANCE`, `GPU_MAX_WARM_CYCLES`, `GPU_CHECKPOINT_INTERVAL_SEC` | Réutilisation d'instance entre cycles + checkpoints périodiques |
+| **Session chaude** | `GPU_REUSE_WARM_INSTANCE`, `GPU_MAX_WARM_CYCLES`, `GPU_CHECKPOINT_INTERVAL_SEC` | Réutilisation d'instance entre cycles + checkpoints toutes les 60 s, dont les diagnostics Ollama |
 | **Clés & sujet** | `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `PROJECT_SUBJECT`, `COMPETITOR_REPOS` | Identifiants hôte uniquement + cadrage produit |
 | **Moteur d'inférence** | `INFERENCE_ENGINE` (`ollama`/`vllm`), `VLLM_MODEL`, `VLLM_MAX_MODEL_LEN`, `VLLM_MAX_NUM_SEQS`, `VLLM_ENABLE_NGRAM_SPEC`, `VLLM_NGRAM_PROMPT_LOOKUP_MAX`, `OLLAMA_FLASH_ATTENTION` | Routage OpenAI-compatible vLLM ou Ollama, avec fallback borné |
 | **Image GPU & qualité hôte** | `VAST_OLLAMA_IMAGE`, `VAST_PREFER_OLLAMA_IMAGE`, `VAST_IMAGE`, `MIN_RELIABILITY`, `VAST_MIN_INET_DOWN` | Image Ollama prioritaire, image générique de repli et seuils Vast de fiabilité/réseau |

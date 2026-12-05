@@ -78,8 +78,8 @@ cleanup() {
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$exit_code" "${CYCLE_START_EPOCH:-0}" "${INSTANCE_ID:-}" "${KEEP_WARM_ON_EXIT:-0}" \
     >> "$FACTORY_DIR/logs/supervisor_cycle.log" 2>/dev/null || true
   if [[ -n "${INSTANCE_ID:-}" ]]; then
-    if [ "${KEEP_WARM_ON_EXIT:-0}" -eq 1 ] && [ "${exit_code}" -eq 0 ]; then
-      log "Instance Vast.ai ${INSTANCE_ID} conservee chaude pour le cycle suivant."
+    if [ "${KEEP_WARM_ON_EXIT:-0}" -eq 1 ]; then
+      log "Instance Vast.ai ${INSTANCE_ID} conservee chaude pour le cycle suivant (code du cycle=${exit_code})."
     else
       echo "[INFO] Destruction garantie de l'instance Vast.ai ${INSTANCE_ID}..."
       if ! destroy_instance; then
@@ -866,13 +866,15 @@ PY
 }
 
 checkpoint_pull_loop() {
-  local interval="${GPU_CHECKPOINT_INTERVAL_SEC:-1200}"
+  local interval="${GPU_CHECKPOINT_INTERVAL_SEC:-60}"
   if [ "$interval" -le 0 ] 2>/dev/null; then
     return 0
   fi
   local remote_dir="${REMOTE_WORKDIR:-/workspace}"
   local ckpt_dir="$FACTORY_DIR/logs/checkpoint_mirror"
+  local local_ollama_dir="$FACTORY_DIR/logs/ollama"
   mkdir -p "$ckpt_dir"
+  mkdir -p "$local_ollama_dir"
   while true; do
     sleep "$interval"
     if command -v rsync >/dev/null 2>&1; then
@@ -883,6 +885,14 @@ checkpoint_pull_loop() {
     else
       scp -P "$GPU_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q "${SSH_HOST}:${remote_dir}/logs/gpu_memory.json" "$ckpt_dir/" >/dev/null 2>&1 || true
       scp -P "$GPU_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q "${SSH_HOST}:${remote_dir}/docs/openapi.json" "$ckpt_dir/" >/dev/null 2>&1 || true
+    fi
+    local remote_dir_quoted
+    printf -v remote_dir_quoted '%q' "$remote_dir"
+    ssh_cmd "diag_dir=${remote_dir_quoted}/logs/ollama; mkdir -p \"\$diag_dir\"; for name in ollama.log ollama-watchdog.log ollama_probe.log ollama_install.log; do if [ -f \"/tmp/\$name\" ]; then tail -n 200 \"/tmp/\$name\" > \"\$diag_dir/\.\$name.tmp\" && mv \"\$diag_dir/\.\$name.tmp\" \"\$diag_dir/\$name\" && chmod 600 \"\$diag_dir/\$name\"; fi; done" >/dev/null 2>&1 || true
+    if command -v rsync >/dev/null 2>&1; then
+      rsync -az -e "$(ssh_rsh_str)" "${SSH_HOST}:${remote_dir}/logs/ollama/" "$local_ollama_dir/" >/dev/null 2>&1 || true
+    else
+      scp -P "$GPU_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -r -q "${SSH_HOST}:${remote_dir}/logs/ollama/." "$local_ollama_dir/" >/dev/null 2>&1 || true
     fi
   done
 }
@@ -1005,6 +1015,7 @@ run_remote() {
   local local_remote_env="$FACTORY_DIR/logs/.vast_remote_env"
   local task_log="$FACTORY_DIR/logs/gpu_task_session.log"
   local remote_status=0
+  local wall_deadline_epoch wall_timeout_sec
   : > "$task_log"
   if [ -z "${GPU_TASK_WALL_TIMEOUT:-}" ]; then
     if ! wall_timeout="$(remote_task_wall_timeout)"; then
@@ -1013,12 +1024,26 @@ run_remote() {
       return 143
     fi
   fi
+  wall_timeout_sec="$(python3 - "$wall_timeout" <<'PY'
+import re, sys
+match = re.fullmatch(r"(\d+)([smh]?)", sys.argv[1].strip().lower())
+if not match:
+    raise SystemExit(2)
+value = int(match.group(1))
+factor = {"": 1, "s": 1, "m": 60, "h": 3600}[match.group(2)]
+print(value * factor)
+PY
+  )" || {
+    warn "Duree murale illisible pour borner les workers GPU: $wall_timeout"
+    return 1
+  }
+  wall_deadline_epoch=$(( $(date +%s) + wall_timeout_sec ))
   log "Execution GPU (mode=$TASK_MODE, workers=${timeout_gpu}, preparation incluse=${wall_timeout}, modele=${model})"
 
   if [ "$TASK_MODE" = "media" ]; then
     media_pull_loop &
     MEDIA_SYNC_PID=$!
-  elif [ "${GPU_CHECKPOINT_INTERVAL_SEC:-1200}" -gt 0 ] 2>/dev/null; then
+  elif [ "${GPU_CHECKPOINT_INTERVAL_SEC:-60}" -gt 0 ] 2>/dev/null; then
     checkpoint_pull_loop &
     CKPT_SYNC_PID=$!
   fi
@@ -1033,7 +1058,7 @@ run_remote() {
 
   # Le delai externe couvre la preparation froide; timeout_gpu reste reserve aux workers.
   # Un runtime absent ne doit pas consommer le budget entier avant le premier sprint.
-  if ssh_cmd "cd '${remote_dir}' && timeout --preserve-status --kill-after=30s '${wall_timeout}' bash '${remote_runner}'" 2>&1 | tee -a "$task_log"; then
+  if ssh_cmd "cd '${remote_dir}' && GPU_TASK_WALL_DEADLINE_EPOCH='${wall_deadline_epoch}' timeout --preserve-status --kill-after=30s '${wall_timeout}' bash '${remote_runner}'" 2>&1 | tee -a "$task_log"; then
     log "Tache GPU terminee normalement"
   else
     remote_status=$?
@@ -1046,9 +1071,17 @@ run_remote() {
           warn "Enveloppe totale de preparation et execution depassee (${wall_timeout}); rapatriement des resultats partiels"
         fi
         ;;
-      255) warn "Connexion SSH interrompue pendant la tache GPU; rapatriement des resultats partiels" ;;
+      255)
+        if grep -Eqi 'API LLM indisponible|Connection refused|Arret anticipe' "$task_log"; then
+          warn "API Ollama devenue indisponible; SSH interrompu pendant le rapatriement des resultats partiels"
+        else
+          warn "Connexion SSH interrompue pendant la tache GPU; rapatriement des resultats partiels"
+        fi
+        ;;
       1)
-        if grep -Eqi 'ERREUR: installation Ollama|Reparation Ollama echouee|Telechargement de l.installateur Ollama echoue|telechargement/runtime bloque|ERREUR.*(asset Ollama|ollama.com/download)|curl.*timed out' "$task_log"; then
+        if grep -Eqi 'Marge temporelle atteinte|Fenetre worker insuffisante' "$task_log"; then
+          warn "Budget GPU atteint proprement avant l'enveloppe globale; rapatriement des sprints verifies"
+        elif grep -Eqi 'ERREUR: installation Ollama|Reparation Ollama echouee|Telechargement de l.installateur Ollama echoue|telechargement/runtime bloque|ERREUR.*(asset Ollama|ollama.com/download)|curl.*timed out' "$task_log"; then
           warn "Runtime Ollama impossible a installer depuis cet hote (acces de telechargement bloque); l'offre sera ecartee"
         else
           warn "Preparation GPU en echec (code 1); consulter $task_log pour le diagnostic detaille"
@@ -1363,9 +1396,17 @@ classify_gpu_failure() {
         printf '%s' "enveloppe totale de preparation et execution depassee"
       fi
       ;;
-    255) printf '%s' "connexion SSH interrompue; resultats distants potentiellement incomplets" ;;
+    255)
+      if grep -Eqi 'API LLM indisponible|Connection refused|Arret anticipe' "$task_log" 2>/dev/null; then
+        printf '%s' "API Ollama devenue indisponible avant interruption SSH; consulter les diagnostics Ollama checkpointes"
+      else
+        printf '%s' "connexion SSH interrompue; resultats distants potentiellement incomplets"
+      fi
+      ;;
     1)
-      if grep -Eqi 'ERREUR: installation Ollama|Reparation Ollama echouee|Telechargement de l.installateur Ollama echoue|ERREUR: telechargement du modele|telechargement/runtime bloque|FAIL stage=ollama_|FAIL stage=model_manifest' "$task_log" "$preflight_log" 2>/dev/null; then
+      if grep -Eqi 'Marge temporelle atteinte|Fenetre worker insuffisante' "$task_log" 2>/dev/null; then
+        printf '%s' "fenetre workers arretee proprement avant l'echeance globale; resultats verifies conserves"
+      elif grep -Eqi 'ERREUR: installation Ollama|Reparation Ollama echouee|Telechargement de l.installateur Ollama echoue|ERREUR: telechargement du modele|telechargement/runtime bloque|FAIL stage=ollama_|FAIL stage=model_manifest' "$task_log" "$preflight_log" 2>/dev/null; then
         printf '%s' "acces aux assets GitHub/ollama.com ou au registre du modele impossible depuis cette offre; image Ollama preinstallee a privilegier"
       elif grep -Eqi 'ERREUR: installation des outils natifs|apt-get update a echoue|Unable to locate package|Failed to fetch .*\[IP:' "$task_log" 2>/dev/null; then
         printf '%s' "preparation APT impossible; verifier les depots de l'hote et choisir une autre offre"
@@ -1792,6 +1833,10 @@ record_remote_gpu_failure() {
   local task_log="${2:-$FACTORY_DIR/logs/gpu_task_session.log}"
   [ "$remote_status" -ne 0 ] || return 0
   record_vast_cycle_event "remote_failed_code_${remote_status}"
+  if grep -Eqi 'Marge temporelle atteinte|Fenetre worker insuffisante' "$task_log" 2>/dev/null; then
+    log "Budget workers termine avant l'enveloppe globale : offre et preference d'image conservees"
+    return 0
+  fi
   mark_offer_bad "$OFFER_ID"
   if grep -Eqi 'ERREUR: installation Ollama|Reparation Ollama echouee|Telechargement de l.installateur Ollama echoue|telechargement/runtime bloque|ERREUR.*(asset Ollama|ollama.com/download)|curl.*timed out' "$task_log" 2>/dev/null; then
     if [ "${VAST_PREFER_OLLAMA_IMAGE:-true}" = "false" ]; then
@@ -1802,13 +1847,7 @@ record_remote_gpu_failure() {
       log "Echec des assets Ollama sur l'image preinstallee : prochaine offre avec l'image generique"
     fi
   elif grep -Eqi 'API LLM indisponible|Modele Ollama non operationnel|llama-server binary not found' "$task_log" 2>/dev/null; then
-    if [ "${VAST_PREFER_OLLAMA_IMAGE:-true}" = "true" ]; then
-      set_vast_image_preference false
-      log "Echec du runtime Ollama preinstalle : prochaine offre avec l'image generique"
-    else
-      set_vast_image_preference true
-      log "Echec du runtime Ollama installe : prochaine offre avec l'image Ollama preinstallee"
-    fi
+    log "Panne runtime Ollama apres preflight : offre ecartee, preference d'image conservee (cause runtime non attribuable a l'image)"
   fi
   return 0
 }
@@ -1817,10 +1856,13 @@ run_single_cycle() {
   local keep_warm="${1:-false}"
   local remote_status=0
   local code_pushed=0
+  local warm_cycle_ready=0
   trap cleanup EXIT INT TERM
   rm -f "$VAST_FAILURE_FILE"
   rm -f "$FACTORY_DIR/logs/vast_preflight_last.log"
   check_guards
+  rm -rf "$FACTORY_DIR/logs/ollama"
+  install -d -m 700 "$FACTORY_DIR/logs/ollama"
   if ensure_warm_instance; then
     if push_code; then
       code_pushed=1
@@ -1845,12 +1887,19 @@ run_single_cycle() {
   fi
   local next_cycle
   next_cycle=$(( $(current_cycle "$CYCLE_FILE") + 1 ))
-  if [ "$keep_warm" = "true" ] && [ "$remote_status" -eq 0 ] && [ "$WARM_CYCLE_USED" -lt "${GPU_MAX_WARM_CYCLES:-6}" ] && { [ "${MAX_CYCLES:-0}" -le 0 ] || [ "$next_cycle" -lt "${MAX_CYCLES:-0}" ]; }; then
+  if [ "$keep_warm" = "true" ] && [ "$code_pushed" -eq 1 ] \
+      && grep -Eq '\[gpu-task\] Demarrage natif|Session multi-agent GPU demarree' "$FACTORY_DIR/logs/gpu_task_session.log" \
+      && [ "${WARM_CYCLE_USED:-0}" -lt "${GPU_MAX_WARM_CYCLES:-6}" ] \
+      && { [ "${MAX_CYCLES:-0}" -le 0 ] || [ "$next_cycle" -lt "${MAX_CYCLES:-0}" ]; } \
+      && instance_is_active "$INSTANCE_ID" && ssh_cmd "true" >/dev/null 2>&1; then
+    warm_cycle_ready=1
+  fi
+  if [ "$warm_cycle_ready" -eq 1 ]; then
     KEEP_WARM_ON_EXIT=1
     record_vast_cycle_event warm_instance_retained
     printf 'INSTANCE_ID=%q\nOFFER_ID=%q\nSSH_HOST=%q\nSSH_PORT=%q\nGPU_PORT=%q\nINSTANCE_DPH=%q\nWARM_CYCLE_USED=%q\nWARM_SAVED_EPOCH=%q\n' \
       "$INSTANCE_ID" "$OFFER_ID" "$SSH_HOST" "$SSH_PORT" "$GPU_PORT" "$INSTANCE_DPH" "$WARM_CYCLE_USED" "$(date +%s)" > "$WARM_META_FILE"
-    log "Instance chaude ${INSTANCE_ID} mise en attente pour le prochain cycle."
+    log "Instance chaude ${INSTANCE_ID} conservee apres validation SSH/Vast pour reutiliser Ollama et le modele au prochain cycle."
   else
     KEEP_WARM_ON_EXIT=0
     rm -f "$WARM_META_FILE"

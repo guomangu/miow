@@ -138,6 +138,31 @@ def _parse_duration_sec(raw: str, fallback_sec: int) -> int:
         return fallback_sec
 
 
+def _gpu_soft_budget_seconds(
+    env_cfg: dict[str, str],
+    runtime_env: dict[str, str] | None = None,
+    now_epoch: float | None = None,
+) -> tuple[int, int, int, int]:
+    """Calcule le budget workers en privilegiant les limites runtime du superviseur."""
+    runtime = os.environ if runtime_env is None else runtime_env
+    cycle_min = int(runtime.get("CYCLE_DURATION_MIN", env_cfg.get("CYCLE_DURATION_MIN", str(CYCLE_DURATION_MIN))))
+    fallback = max(cycle_min * 60 - 240, 120)
+    configured_timeout = runtime.get("CYCLE_TIMEOUT_GPU") or env_cfg.get("CYCLE_TIMEOUT_GPU", "")
+    configured_budget = _parse_duration_sec(configured_timeout, fallback)
+    margin = max(0, int(runtime.get("GPU_DEADLINE_MARGIN_SEC", env_cfg.get("GPU_DEADLINE_MARGIN_SEC", "90"))))
+
+    effective_budget = configured_budget
+    wall_deadline = runtime.get("GPU_TASK_WALL_DEADLINE_EPOCH", "").strip()
+    if wall_deadline:
+        try:
+            wall_remaining = max(0, int(float(wall_deadline) - (time.time() if now_epoch is None else now_epoch)))
+        except ValueError:
+            wall_remaining = 0
+        effective_budget = min(configured_budget, wall_remaining)
+
+    return configured_budget, effective_budget, margin, max(0, effective_budget - margin)
+
+
 def _step_typecheck(env: dict[str, str]) -> tuple[bool, list[str]]:
     outputs: list[str] = []
     ok = True
@@ -719,10 +744,17 @@ def _write_summary(status: str, iterations: int, changed: list[str], note: str) 
 def main() -> int:
     start_ts = time.monotonic()
     env_cfg = _parse_env_file()
-    margin_sec = int(env_cfg.get("GPU_DEADLINE_MARGIN_SEC", "90"))
-    cycle_min = int(env_cfg.get("CYCLE_DURATION_MIN", str(CYCLE_DURATION_MIN)))
-    gpu_budget_sec = _parse_duration_sec(env_cfg.get("CYCLE_TIMEOUT_GPU", ""), max(cycle_min * 60 - 240, 120))
-    soft_deadline = start_ts + max(gpu_budget_sec - margin_sec, 60)
+    configured_budget, effective_budget, margin_sec, worker_budget = _gpu_soft_budget_seconds(env_cfg)
+    soft_deadline = start_ts + worker_budget
+    log(
+        f"Budget workers: configure={configured_budget}s, restant_global={effective_budget}s, "
+        f"marge={margin_sec}s, fenetre_soft={worker_budget}s"
+    )
+    if worker_budget < 60:
+        note = f"Fenetre worker insuffisante apres la marge de securite ({worker_budget}s)."
+        log(note)
+        _write_summary("timeout_soft", 0, [], note)
+        return 1
 
     test_roots = [
         WORKDIR / "tests" / "unit",

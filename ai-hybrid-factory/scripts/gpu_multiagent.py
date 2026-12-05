@@ -327,8 +327,10 @@ def _worker_failure_summary(error_text: str) -> str:
         r"Contrat Write-First viole\s*:\s*[^\n]+",
         r"Error \[ERR_MODULE_NOT_FOUND\]:[^\n]+",
         r"Error \[[A-Z0-9_]+\]:[^\n]+",
+        r"[^\s:]+\.(?:tsx?|jsx?)\(\d+,\d+\):\s*TS\d{4}[^\n]*",
         r"\bTS\d{4}\b[^\n]*",
         r"error TS\d+:[^\n]+",
+        r"Expected values to be (?:strictly )?deep-equal:[^\n]*",
         r"AssertionError:[^\n]+",
         r"ERR_ASSERTION[^\n]*",
         r"The expression evaluated to a falsy value:[^\n]*",
@@ -347,7 +349,19 @@ def _failure_learning(worker: str, stage: str, error_text: str) -> dict[str, Any
     """Classifie un echec, produit une remediation concrete et une signature stable."""
     cause = _worker_failure_summary(error_text)
     normalized = re.sub(r"\s+", " ", cause.lower()).strip()
-    if "vitest" in normalized or "node:test" in normalized:
+    if "enoent" in normalized or "no such file or directory" in normalized:
+        category, remediation = (
+            "missing_worktree_path",
+            "Le chemin manque dans le worktree isole. N'ajoute pas une dependance vers un autre depot ou vers la factory; "
+            "base le changement sur les fichiers presents dans ce scope, puis corrige ou retire le test genere qui lit ce chemin absent.",
+        )
+    elif "expected values to be deep-equal" in normalized or "expected values to be strictly deep-equal" in normalized or "err_assertion" in normalized:
+        category, remediation = (
+            "behavioral_assertion_mismatch",
+            "Le changement ne respecte pas un contrat verifie par les tests existants. Lis ensemble les valeurs attendue et obtenue; "
+            "corrige le comportement de production, conserve les garanties de retry/securite et ne supprime ni n'affaiblis le test.",
+        )
+    elif "vitest" in normalized or "node:test" in normalized:
         category, remediation = "test_runner_mismatch", "reutiliser le runner configure du workspace (node:test pour backend/harvester); verifier imports et exports existants."
     elif "export(s) requis" in normalized or ("export" in normalized and "supprim" in normalized):
         category, remediation = "public_api_break", "conserver les exports publics existants; ajouter une implementation compatible sans supprimer ni renommer le symbole utilise par les tests ou appelants."
@@ -481,6 +495,10 @@ def build_worker_messages(
         "Contrat Write-First : au moins une edition reelle et differente du contenu source.",
         "Avant d'ajouter un import de test, verifie que les modules et les exports existent dans ce worktree; "
         "copie la convention d'un test deja vert et ne cree pas de stub pour cacher un import casse.",
+        "Les tests et le code doivent utiliser uniquement des fichiers presents dans ce worktree. "
+        "N'assume pas que les scripts de l'orchestrateur ou d'un autre depot sont copies ici; "
+        "verifie chaque chemin cible avant de l'importer ou de le lire.",
+        "Les tests existants definissent les contrats fonctionnels a conserver. Ne les supprime pas et n'en affaiblis pas les assertions pour faire passer un changement.",
         "Fichiers <= 150 lignes : reecriture complete (`edits[].mode=replace_file/create_file`).",
         "Maximum 2 fichiers modifies par reponse. Ne reduis jamais un fichier existant de plus de 45%.",
     ]
@@ -685,9 +703,11 @@ def _run_worker_task(
                 effective = _effective_changes(sandbox, workdir, changed)
                 if changed and not effective:
                     failure_stage = "write_first"
+                    unchanged_paths = ", ".join(str(path) for path in changed[:4]) or "cible non identifiee"
                     msg = (
-                        "Contrat Write-First viole : le contenu produit est identique au fichier source. "
-                        "Tu dois implementer l'evolution attendue (pas de diff vide)."
+                        "Contrat Write-First viole : le contenu produit est identique au fichier source "
+                        f"pour {unchanged_paths}. Identifie l'exigence encore non satisfaite et implemente-la "
+                        "dans un fichier autorise (pas de diff vide ni de changement arbitraire)."
                     )
                     stuck, reason, hint = detector.observe(sandbox, [], False, msg)
                     prev = last_error[-1000:] if last_error and not last_error.startswith("Contrat Write-First") else ""
@@ -1031,7 +1051,23 @@ def run_multiagent_session(
                     continue
                 retry_task = dict(original_task)
                 retry_task.pop("worktree_path", None)
-                retry_task["goal"] = f"{retry_task.get('goal', '')}\n\n{_retry_feedback(event)}"
+                retry_feedback = _retry_feedback(event)
+                if event.get("category") == "empty_or_noop_edit":
+                    retry_targets = [
+                        str(path).strip()
+                        for path in (original_task.get("target_files") or original_task.get("allowed_paths") or [])
+                        if str(path).strip() and not any(ch in str(path) for ch in "*?[")
+                    ]
+                    retry_scope = original_task.get("scope", [])
+                    if isinstance(retry_scope, str):
+                        retry_scope = [retry_scope]
+                    target_note = ", ".join(retry_targets[:4]) or ", ".join(retry_scope[:3])
+                    retry_feedback += (
+                        "\nPour cette relance, traite directement l'exigence ci-dessus dans les chemins autorises. "
+                        f"Cibles prioritaires deja definies : {target_note}. "
+                        "Le dernier resultat a remis un contenu identique; ne renvoie pas ce fichier sans changement utile."
+                    )
+                retry_task["goal"] = f"{retry_task.get('goal', '')}\n\n{retry_feedback}"
                 log_fn(
                     f"[Sprint {sprint_idx}] Relance apprenante `{event['worker']}` "
                     f"(signature={event['signature']}, marge={remaining_now}s)"

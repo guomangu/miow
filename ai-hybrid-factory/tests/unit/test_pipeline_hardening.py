@@ -147,6 +147,29 @@ class StructuredOutputTests(unittest.TestCase):
             self.assertIn('"token_count": 42', text)
 
 
+class GpuDeadlineBudgetTests(unittest.TestCase):
+    def test_worker_timeout_uses_runtime_values_over_target_dotenv(self) -> None:
+        configured, effective, margin, worker = gpu_dev_loop._gpu_soft_budget_seconds(
+            {"CYCLE_TIMEOUT_GPU": "26m", "CYCLE_DURATION_MIN": "30", "GPU_DEADLINE_MARGIN_SEC": "300"},
+            {"CYCLE_TIMEOUT_GPU": "16m", "CYCLE_DURATION_MIN": "20", "GPU_DEADLINE_MARGIN_SEC": "90"},
+            now_epoch=1_000,
+        )
+        self.assertEqual((configured, effective, margin, worker), (960, 960, 90, 870))
+
+    def test_absolute_cycle_deadline_caps_worker_budget_after_setup(self) -> None:
+        configured, effective, margin, worker = gpu_dev_loop._gpu_soft_budget_seconds(
+            {"CYCLE_TIMEOUT_GPU": "26m", "CYCLE_DURATION_MIN": "30"},
+            {
+                "CYCLE_TIMEOUT_GPU": "16m",
+                "CYCLE_DURATION_MIN": "20",
+                "GPU_DEADLINE_MARGIN_SEC": "90",
+                "GPU_TASK_WALL_DEADLINE_EPOCH": "1500",
+            },
+            now_epoch=1_000,
+        )
+        self.assertEqual((configured, effective, margin, worker), (960, 500, 90, 410))
+
+
 class SandboxHardeningTests(unittest.TestCase):
     def test_deterministic_path_and_isolated_env(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
