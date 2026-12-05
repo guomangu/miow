@@ -8,7 +8,7 @@ Document d'architecture synchronisé sur le projet cible réel **`../realstackCM
 
 ## Vue d'ensemble des Couches (`RealStackCMS`)
 
-| Couche | Technologies réelles (`../realstackCMS`) | Exécution sur Poste Hôte (Podman rootless) | Exécution sur GPU Vast.ai (`RTX_5090`) |
+| Couche | Technologies réelles (`../realstackCMS`) | Exécution sur Poste Hôte (Podman rootless) | Exécution GPU Vast.ai (RTX 3090 visée pour la prochaine campagne) |
 | :--- | :--- | :--- | :--- |
 | **Frontend & Studio** | Expo / React Native Web / Expo Router (`frontend/src/app/`, `frontend/src/cms/`) | `./start.sh` -> export statique `frontend/dist` servi par `scripts/serve-static.mjs` (`:8081`) + QA BrowserOS | `tsc --noEmit`, `vitest run`, `expo lint`, build Expo Web |
 | **Backend API & CMS** | Hono / Drizzle / Zod / sharp (`backend/src/cms/`, `backend/src/routes/`, `backend/src/mcp/`) | Conteneur `backend` (`:3000`, `/health/live`, `/health/ready`, `/metrics`, `/api/v1/*`) | `tsc --noEmit`, `tsx --test tests/*.test.ts`, PostgreSQL natif éphémère |
@@ -17,16 +17,16 @@ Document d'architecture synchronisé sur le projet cible réel **`../realstackCM
 | **Base / Queues** | PostgreSQL 16 + PostGIS + `pgvector` (`infra/postgres`), Redis 7 (`compose.yaml`) | Conteneurs Podman (`USER root` dans `infra/postgres/Dockerfile`) | Démarrage natif sans systemd + bases isolées `factory_wt_*` |
 | **Supervision IA** | **Gemini Hydrogen (High)** sur hôte <-> `qwen3-coder:30b` sur Vast.ai | `scripts/vast_supervisor.sh` (cycles 20m) + contrôle humain/agent entre cycles | `scripts/run_gpu_task.sh` + `scripts/gpu_multiagent.py` (3 workers parallèles) |
 
-> **Modèle workers :** `qwen3-coder:30b` (Qwen3-Coder-30B-A3B-Instruct), MoE **30,5B** paramètres totaux / **3,3B** actifs par token, ~**19 Go** en Q4_K_M, **110–130+ tok/s** sur RTX 5090, laissant ~**14 Go** de VRAM pour le KV-cache des workers parallèles.
+> **Modèle workers :** `qwen3-coder:30b`. Le cycle 5090 a confirmé le chargement et plusieurs réponses API, mais ses journaux ne certifient pas un benchmark reproductible. La prochaine validation utilise une RTX 3090 avec un contexte de 8K et cache KV `q8_0`; mesurer VRAM, stabilité et débit avant d'augmenter contexte ou parallélisme. Les tailles de variantes publiées dépendent du quant choisi ([catalogue des tags Ollama](https://ollama.com/library/qwen3-coder/tags)).
 
 ---
 
-## Réglages Code-Only RTX 5090 (4 clés)
+## Réglages d'inférence et garde-fous
 
-1. **Paralléliser l'exécution avec vLLM ou SGLang (Continuous Batching) :** une seule requête sur une RTX 5090 sous-exploite ses cœurs de calcul et reste limitée par la bande passante mémoire ; en envoyant **4 à 8 sous-tâches indépendantes** en parallèle à Qwen3-Coder-30B-A3B servi via vLLM en NVFP4/MXFP4, le débit cumulé de la carte grimpe à **500–800+ tokens/s**.
-2. **Forcer les Structured Outputs (JSON Schema / Grammaires GBNF) :** contraindre la sortie au niveau du moteur d'inférence avec un schéma strict (par ex. `{"path": "...", "content": "..."}`) et une température de **0.0 à 0.1** élimine le texte conversationnel inutile et tout risque d'erreur de parsing dans l'orchestrateur.
-3. **Activer le Prompt-Lookup / N-gram Speculative Decoding :** dans du code, une grande partie des tokens générés (noms de variables, types, imports, signatures) figure déjà mot pour mot dans le plan d'action fourni en entrée ; le décodage spéculatif par n-grams, supporté nativement par vLLM et llama.cpp sans modèle draft supplémentaire, accélère la génération de **+30 % à +60 %** à coût VRAM quasi nul.
-4. **Calibrer la taille des fichiers cibles :** pour des fichiers modulaires courts (**< 150 lignes**), demander au worker de **réécrire le fichier entier** est plus rapide et évite les erreurs d'alignement de lignes ; pour des fichiers plus longs, imposer un format **Search / Replace ciblé** afin de diviser par 4 le nombre de tokens à générer.
+1. **Sorties structurées :** transmettre un JSON Schema strict au moteur (Ollama `format` ou API compatible OpenAI), valider côté orchestrateur et conserver un unique micro-retry avec le diagnostic exact.
+2. **Mémoire :** commencer sur la RTX 3090 avec `OLLAMA_NUM_CTX=8192`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_NUM_PARALLEL=3`; confirmer chargement GPU complet, mémoire disponible et absence d'OOM avant toute hausse.
+3. **Concurrence :** `GPU_WORKERS` et `OLLAMA_NUM_PARALLEL` n'ont pas la même fonction. Garder trois workers applicatifs au maximum, mesurer la concurrence réelle du serveur, puis réduire si le KV cache sature la VRAM.
+4. **Éditions :** préserver le contrat Write-First; petites cibles peuvent utiliser une réécriture complète seulement si la politique l'autorise, sinon utiliser Search/Replace exact. Refuser les no-op et les remplacements larges interdits.
 
 ---
 

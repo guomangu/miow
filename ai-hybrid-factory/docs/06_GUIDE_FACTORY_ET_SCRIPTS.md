@@ -44,14 +44,14 @@ Les sorties détaillées de l'intégration locale sont archivées par cycle dans
 
 ---
 
-## 2 bis. Réglages Code-Only RTX 5090 (pipeline agents)
+## 2 bis. Réglages de pipeline GPU (profil courant : RTX 3090)
 
-Pour maximiser le débit et la fiabilité des workers code sur une RTX 5090 :
+Le profil de reprise est volontairement conservateur : `GPU_QUERY=RTX_3090`, `VAST_STRICT_GPU=true`, `OLLAMA_NUM_CTX=8192`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_NUM_PARALLEL=3` et `GPU_MAX_OUTPUT_TOKENS=4096`. Vérifier le chargement et mesurer le débit réel avant toute hausse. Les chiffres de débit avancés pour 3090/5090 ne remplacent pas cette mesure.
 
-1. **Parallélisation vLLM / SGLang (Continuous Batching) :** une requête unique sous-exploite la carte (limitée par la bande passante mémoire) ; envoyer **4 à 8 sous-tâches indépendantes** en parallèle à `Qwen3-Coder-30B-A3B` servi en NVFP4/MXFP4 permet d'atteindre **500–800+ tokens/s** cumulés. Utiliser un endpoint OpenAI-compatible (`LOCAL_LLM_STYLE=vllm` ou équivalent) et dimensionner `GPU_WORKERS` en conséquence.
-2. **Structured Outputs (JSON Schema / GBNF) :** imposer au moteur un schéma strict (`{"path": "...", "content": "..."}`) et une température de **0.0 à 0.1** ; cela supprime le texte conversationnel et les erreurs de parsing dans l'orchestrateur.
-3. **Prompt-Lookup / N-gram Speculative Decoding :** activer le décodage spéculatif par n-grams (vLLM, llama.cpp) ; les noms de variables, types, imports et signatures déjà présents dans le plan sont réutilisés, ce qui accélère la génération de **+30 % à +60 %** sans modèle draft ni coût VRAM significatif.
-4. **Calibration des fichiers :** **< 150 lignes** → réécriture complète via `files` (plus rapide, zéro erreur d'alignement) ; **>= 150 lignes** → `edits` Search/Replace ciblés pour diviser par 4 les tokens générés.
+1. **Structured Outputs :** schéma strict et validation locale avant d'accepter un plan ou un patch.
+2. **Concurrence :** workers applicatifs et séquences Ollama doivent être calibrés séparément; démarrer à trois et réduire dès qu'une file échoue par pression mémoire.
+3. **Budget :** garder le délai d'initialisation, le transfert et la destruction dans l'enveloppe murale; réutiliser l'instance chaude seulement après confirmation Vast + SSH.
+4. **Patchs :** reprendre l'erreur complète et le diff du worker; utiliser l'édition minimale permise, lancer les vérifications ciblées, puis exiger une QA approuvée.
 
 ---
 

@@ -104,6 +104,26 @@ def _derive_allowed_paths(task: dict[str, Any], scope: tuple[str, ...]) -> list[
     return [f"{s}/**" for s in scope]
 
 
+def _qa_fix_allowed_paths(worker: str, changed_files: list[str]) -> list[str]:
+    """Autorise une correction QA ciblee et un module source voisin si le refactor en cree un."""
+    allowed: set[str] = {f"{worker}/tests/**", "tests/unit/**"}
+    for changed in changed_files:
+        rel = str(changed).removeprefix("deleted:").strip()
+        if not rel.startswith(f"{worker}/"):
+            continue
+        allowed.add(rel)
+        suffix = Path(rel).suffix
+        parent = str(Path(rel).parent)
+        if suffix and parent != worker:
+            allowed.add(f"{parent}/*{suffix}")
+    return sorted(allowed)
+
+
+def _qa_outcome_verified(initial: dict[str, Any], post_fix: dict[str, Any] | None = None) -> bool:
+    """Un sprint est publiable seulement si l'audit initial ou son re-audit approuve le diff."""
+    return bool(initial.get("approved")) or bool(post_fix and post_fix.get("approved"))
+
+
 def _llm_endpoint_ready(api_url: str, style: str, timeout_sec: float = 3.0) -> tuple[bool, str]:
     """Sonde l'API du modele avant de consommer un micro-sprint et ses workers."""
     base = api_url.rstrip("/")
@@ -318,7 +338,7 @@ def _effective_changes(sandbox: Path, workdir: Path, changed: list[str]) -> list
     return effective
 
 
-def _worker_failure_summary(error_text: str) -> str:
+def _worker_failure_summary(error_text: str, stage: str = "") -> str:
     """Extrait la cause utile sans confondre une ligne de code avec un diagnostic."""
     patterns = (
         r"PolicyGuard\s*:\s*[^\n]+",
@@ -341,13 +361,21 @@ def _worker_failure_summary(error_text: str) -> str:
         match = re.search(pattern, error_text or "")
         if match:
             return match.group(0).strip()[:360]
-    lines = [line.strip() for line in (error_text or "").splitlines() if line.strip()]
+    lines = [
+        line.strip()
+        for line in (error_text or "").splitlines()
+        if line.strip()
+        and "VITE_CONFIG_NATIVE_IGNORE_WARNING" not in line
+        and "planned to become the default in a future major version of Vite" not in line
+    ]
+    if stage == "write_first":
+        return "Contrat Write-First viole : aucune edition effective n'a ete produite."
     return (lines[-1] if lines else "Cause non detaillee")[:360]
 
 
 def _failure_learning(worker: str, stage: str, error_text: str) -> dict[str, Any]:
     """Classifie un echec, produit une remediation concrete et une signature stable."""
-    cause = _worker_failure_summary(error_text)
+    cause = _worker_failure_summary(error_text, stage)
     normalized = re.sub(r"\s+", " ", cause.lower()).strip()
     if "enoent" in normalized or "no such file or directory" in normalized:
         category, remediation = (
@@ -845,6 +873,7 @@ def run_multiagent_session(
 
     all_changed: list[str] = []
     last_note = ""
+    qa_unverified = False
     expansion_rounds = 0
     log_fn(f"Session multi-agent GPU demarree (style={style}, model={model}, workers={max_workers}, kv={prefix_hash})")
     if git_transactions_enabled(workdir) and not has_uncommitted_changes(workdir):
@@ -1133,8 +1162,8 @@ def run_multiagent_session(
                 merged, collisions, rejected = merge_worker_outputs_transactional(workdir, worker_results)
             for res in worker_results:
                 if not res.get("passed"):
-                    cause = _worker_failure_summary(str(res.get("last_error") or ""))
                     stage = str(res.get("failure_stage") or "unknown")
+                    cause = _worker_failure_summary(str(res.get("last_error") or ""), stage)
                     log_fn(
                         f"[Sprint {sprint_idx}] Worker `{res.get('worker')}` echec "
                         f"(stage={stage}, changed={len(res.get('changed', []))}): {cause}"
@@ -1169,6 +1198,7 @@ def run_multiagent_session(
             log_fn(f"[Sprint {sprint_idx}] Verification globale en echec : workspace restaure au snapshot")
             continue
 
+        sprint_qa_verified = True
         if use_qa and sprint_changed:
             diff_txt = compute_workspace_diff(pre_snap, workdir, sprint_changed)
             qa_res = audit_diff_with_qa(
@@ -1183,6 +1213,7 @@ def run_multiagent_session(
                 timeout_sec=llm_timeout,
                 max_file_lines=max_lines,
             )
+            sprint_qa_verified = _qa_outcome_verified(qa_res)
             log_fn(f"[Sprint {sprint_idx}] QA Auditor : approved={qa_res['approved']} ({len(qa_res['defects'])} remarque(s))")
             if not qa_res["approved"] and qa_res["defects"]:
                 touched_workers = {rel.removeprefix("deleted:").split("/", 1)[0] for rel in sprint_changed}
@@ -1195,8 +1226,8 @@ def run_multiagent_session(
                         "worker": w,
                         "scope": [w],
                         "goal": "Corriger retours QA:\n" + "\n".join(msgs),
-                        "allowed_paths": [rel for rel in sprint_changed if rel.startswith(f"{w}/")]
-                        + [f"{w}/tests/**", "tests/unit/**"],
+                        "allowed_paths": _qa_fix_allowed_paths(w, sprint_changed),
+                        "qa_defect": True,
                     }
                     for w, msgs in defects_by_worker.items()
                     if (workdir / w).is_dir()
@@ -1253,13 +1284,19 @@ def run_multiagent_session(
                             max_file_lines=max_lines,
                         )
                         log_fn(f"[Sprint {sprint_idx}] Re-audit post-QA : approved={re_qa['approved']}")
-                        if re_qa["approved"] and git_transactions_enabled(workdir):
-                            commit_verified_worker(workdir, str(sprint_idx), "qa-fix", "QA post-merge fixes")
+                        if re_qa["approved"]:
+                            sprint_qa_verified = True
+                            if git_transactions_enabled(workdir):
+                                commit_verified_worker(workdir, str(sprint_idx), "qa-fix", "QA post-merge fixes")
                         elif not re_qa["approved"]:
                             log_fn(
                                 f"[Sprint {sprint_idx}] Corrections QA conservees pour la suite, "
                                 "mais non marquees verified tant que l'audit reste en echec"
                             )
+
+        if use_qa and sprint_changed and not sprint_qa_verified:
+            qa_unverified = True
+            log_fn(f"[Sprint {sprint_idx}] Sprint non publie : l'audit QA final n'a pas approuve le diff")
 
         if any(p.startswith("backend/") for p in sprint_changed):
             oa_script = workdir / "scripts" / "generate_openapi.mjs"
@@ -1273,4 +1310,6 @@ def run_multiagent_session(
         last_note = sprint["sprint_title"]
 
     ok_end, out_end = full_verify_fn()
-    return (0 if ok_end else 1), sorted(set(all_changed)), (last_note or out_end[-500:])
+    if qa_unverified:
+        log_fn("Session incomplete : au moins un sprint conserve un audit QA non approuve")
+    return (0 if ok_end and not qa_unverified else 1), sorted(set(all_changed)), (last_note or out_end[-500:])

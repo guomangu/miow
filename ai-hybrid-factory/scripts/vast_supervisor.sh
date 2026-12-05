@@ -1216,6 +1216,16 @@ pull_back_bundle() {
   return 0
 }
 
+pull_back_logs() {
+  local remote_dir="${REMOTE_WORKDIR:-/workspace}"
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -az -e "$(ssh_rsh_str)" "${SSH_HOST}:${remote_dir}/logs/" "$FACTORY_DIR/logs/" || true
+  else
+    ssh_cmd "tar -C '${remote_dir}/logs' -cf - ." | tar -C "$FACTORY_DIR/logs" -xf - || true
+  fi
+  return 0
+}
+
 pull_back() {
   log "Rapatriement cible Vast.ai -> Hote (${PROJECT_DIR}) et verification des symlinks"
   local remote_dir="${REMOTE_WORKDIR:-/workspace}"
@@ -1234,11 +1244,7 @@ pull_back() {
     fi
   done
 
-  if command -v rsync >/dev/null 2>&1; then
-    rsync -az -e "$(ssh_rsh_str)" "${SSH_HOST}:${remote_dir}/logs/" "$FACTORY_DIR/logs/" || true
-  else
-    ssh_cmd "tar -C '${remote_dir}/logs' -cf - ." | tar -C "$FACTORY_DIR/logs" -xf - || true
-  fi
+  pull_back_logs
 
   if [[ -d "$PROJECT_DIR/harvester" ]] && [[ -d "$PROJECT_DIR/backend/src/db" ]]; then
     ensure_symlink_or_copy "../backend/src/db" "$PROJECT_DIR/harvester/shared-db" "$PROJECT_DIR/backend/src/db"
@@ -1709,6 +1715,10 @@ run_incremental_qa() {
   return 1
 }
 
+cycle_passed_validation() {
+  [ "${1:-1}" -eq 0 ] && [ "${2:-}" = "OK" ]
+}
+
 auto_git_checkpoint() {
   if [ "${AUTO_GIT_COMMIT:-true}" != "true" ]; then
     return 0
@@ -1868,8 +1878,14 @@ run_single_cycle() {
       code_pushed=1
       run_remote || remote_status=$?
       record_remote_gpu_failure "$remote_status"
-      pull_back
-      run_incremental_qa || true
+      if [ "$remote_status" -eq 0 ]; then
+        pull_back
+        run_incremental_qa || remote_status=1
+      else
+        log "Cycle GPU non valide : code et sources distantes gardes dans la branche d'audit, sans integration dans le projet"
+        pull_back_bundle || true
+        pull_back_logs || true
+      fi
     else
       remote_status=1
       record_vast_failure "sync" "synchronisation hote vers Vast.ai incomplete"
@@ -1910,8 +1926,12 @@ run_single_cycle() {
   archive_vast_cycle_logs
   local result
   result="$(run_integration "$remote_status")"
+  if cycle_passed_validation "$remote_status" "$result"; then
+    auto_git_checkpoint
+  else
+    log "Checkpoint Git ignore : GPU ou integration non valides (cycle $(current_cycle "$CYCLE_FILE"))"
+  fi
   bump_cycle
-  auto_git_checkpoint
   if [ "$remote_status" -ne 0 ]; then
     warn "Cycle termine avec echec GPU (code ${remote_status}). Rapport : docs/$(basename "$REPORT_FILE")"
     return 1

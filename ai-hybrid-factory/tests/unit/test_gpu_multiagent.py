@@ -165,6 +165,29 @@ class GpuMultiAgentTests(unittest.TestCase):
         error = "STUCK_WARNING: meme erreur\nINTERDIT : mode replace_file sur ce fichier. Utilise search/replace."
         self.assertTrue(gpu_multiagent._worker_failure_summary(error).startswith("INTERDIT :"))
 
+    def test_worker_failure_summary_ignores_nonfatal_vite_hint_for_empty_edit(self) -> None:
+        error = "Vite config warning\nSet `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning."
+        summary = gpu_multiagent._worker_failure_summary(error, "write_first")
+        self.assertIn("Contrat Write-First viole", summary)
+        self.assertNotIn("VITE_CONFIG_NATIVE_IGNORE_WARNING", summary)
+
+    def test_qa_fix_allows_only_changed_files_and_typed_siblings(self) -> None:
+        allowed = gpu_multiagent._qa_fix_allowed_paths(
+            "harvester", ["harvester/src/core/webhook-delivery.ts", "backend/src/lib/retry.ts"]
+        )
+        self.assertIn("harvester/src/core/webhook-delivery.ts", allowed)
+        self.assertIn("harvester/src/core/*.ts", allowed)
+        self.assertIn("harvester/tests/**", allowed)
+        self.assertNotIn("backend/src/lib/retry.ts", allowed)
+        self.assertFalse(any(path == "harvester/**" for path in allowed))
+        self.assertTrue(gpu_dev_loop._matches_allowed_path("harvester/src/core/log-backup.ts", allowed))
+        self.assertFalse(gpu_dev_loop._matches_allowed_path("harvester/src/other/log-backup.ts", allowed))
+
+    def test_qa_rejection_requires_cycle_to_remain_unverified(self) -> None:
+        self.assertFalse(gpu_multiagent._qa_outcome_verified({"approved": False}))
+        self.assertTrue(gpu_multiagent._qa_outcome_verified({"approved": False}, {"approved": True}))
+        self.assertTrue(gpu_multiagent._qa_outcome_verified({"approved": True}, {"approved": False}))
+
     def test_failure_learning_classifies_errors_and_blocks_baseline_retry(self) -> None:
         imported = gpu_multiagent._failure_learning(
             "backend", "scoped_checks", "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vitest'"

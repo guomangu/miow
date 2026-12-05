@@ -1,12 +1,12 @@
-# Sprint massif — Cycle 2 / 3 (Supervision Gemini Hydrogen High)
+# Reprise de développement — après audit des cycles RTX 5090
 
-> **Priorité active au 2026-12-05 : fiabiliser `ai-hybrid-factory` elle-même.** Le sprint RealStackCMS ci-dessous est historique et en pause tant que la sélection d'hôtes, le bootstrap Ollama/SSH et le diagnostic réseau ne sont pas validés en conditions réelles. Le prochain agent doit suivre exclusivement le noyau prioritaire ci-dessous.
+> **Priorité active : fiabiliser `ai-hybrid-factory` elle-même.** Le sprint RealStackCMS ci-dessous est en pause tant que la sélection d'hôtes, le bootstrap Ollama/SSH, le contrat QA et l'intégration après un cycle GPU réussi n'ont pas été validés. Voir [`RAPPORT_COMPLET_AI_HYBRID_FACTORY.md`](../RAPPORT_COMPLET_AI_HYBRID_FACTORY.md) pour le transfert complet.
 
-> **Verrou du planner :** traiter les priorités P0/P1 ci-dessous dans l'ordre. Tant que les critères P0 ne sont pas validés, ne sélectionner aucune tâche des sections produit A/B/C et ne modifier aucun fichier du projet cible. Un cycle de validation Vast ne vaut pas autorisation de reprendre le sprint RealStackCMS.
+> **Verrou du planner :** traiter les priorités P0/P1 ci-dessous dans l'ordre. Tant que les critères P0 ne sont pas validés, ne sélectionner aucune tâche des sections produit A/B/C et ne modifier aucun fichier du projet cible. Aucun démarrage GPU n'est en cours dans cette conversation; le prochain démarrage autorisé est une RTX 3090 stricte dans la conversation suivante.
 
 - **Superviseur hôte :** `Gemini Hydrogen (High)` (remplace Gemini Neon)
-- **GPU dédiée & exécuteur :** `RTX_5090` -> `qwen3-coder:30b` (`GPU_WORKERS=3`, `OLLAMA_NUM_CTX=32768`, session chaude conservée)
-- **Budget temps :** 20 min par cycle, enveloppe 1 h (3 cycles)
+- **GPU dédiée & exécuteur :** prochaine instance `RTX_3090` stricte -> `qwen3-coder:30b` (`OLLAMA_NUM_CTX=8192`, cache `q8_0`, `GPU_WORKERS=3`, réutilisation chaude)
+- **Budget** : plafond cumulatif local `14.88 USD`; dépense lue `4.5449 USD`, reste `10.3351 USD`; vérifier ces fichiers à chaque reprise
 - **Projet cible :** `RealStackCMS` (`../realstackCMS`)
 - **Doctrine :** `03_CULTURE_COPIER_ET_FAIRE_MIEUX.md` (§4 Anti-Akira) + `04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md` + `docs/14_ux_tdah_zero_friction.md`
 
@@ -15,15 +15,16 @@
 
 **But :** résoudre les causes racines avant tout nouveau sprint produit. Les scores Vast (verified, reliability, débit) sont des indices, pas des garanties de SSH, GitHub Release ou accès au registre du modèle.
 
-1. **P0 — Préflight réseau exact :** sonder depuis l'instance SSH authentifié, l'installateur Ollama, l'asset courant `ollama.com/download` avec redirection comprise, et le manifeste du modèle dans le registre Ollama. Enregistrer durée, étape, hôte, statut HTTP et code de sortie avant le transfert massif ou les workers. **Implémenté et passé lors du cycle Vast du 2026-12-05** (`logs/vast_preflight_last.log`).
-2. **P0 — Image préinstallée :** l'image `docker.io/ollama/ollama:latest` a passé SSH, `ollama --version`, accès au manifeste et sonde réelle d'inférence ; l'API s'est toutefois arrêtée au sprint 4. Le code bascule maintenant vers l'image générique après panne explicite de runtime Ollama et mémorise ce choix ; son acceptation GPU reste à refaire.
-3. **P0 — Repli fiable :** bascule d'image, blacklist d'offre et sélection d'une nouvelle offre sont testées avec Vast simulé ; l'image générique avec installation Ollama et sa stabilité après plusieurs sprints ne sont pas validées sur GPU.
-4. **P1 — Contrats de rapports :** les tests couvrent les codes 124, 143/137, 255, réseau GitHub, APT et téléchargement Ollama. Les commandes locales bruyantes sont archivées dans `logs/history/cycle_NNNN.integration.log` et gardées hors du résumé de cycle.
-5. **P1 — Acceptation locale et réelle :** `scripts/vast_supervisor.sh --dry-run` affiche le plan sans appel API ni location ; les tests unitaires vérifient les filtres et replis. Le seul cycle Vast borné a échoué à l'API Ollama et a été détruit proprement. Une nouvelle validation réelle nécessite un nouvel accord de dépense ; ne reprendre RealStackCMS qu'après succès des P0.
+1. **P0 — Préflight réseau exact :** sonder depuis SSH authentifié Ollama, l'asset d'installation avec redirections et le manifeste du modèle; enregistrer durée, étape, hôte, HTTP et code avant transfert/workers. **Passé sur l'offre 5090** (`logs/history/cycle_0022.preflight.log`); refaire sur la 3090 sélectionnée.
+2. **P0 — Limite murale cohérente :** les cycles précédents ont montré que les workers doivent consommer la limite d'exécution réellement transmise, jamais une valeur venant du `.env` du projet cible. L'échéance absolue et sa marge sont maintenant propagées jusqu'à `gpu_dev_loop.py`; tests locaux passés. La validation réelle sur 3090 reste à faire.
+3. **P0 — Diagnostics et réutilisation :** checkpoints Ollama/watchdog toutes les 60 s; préserver le bundle de code et les logs d'un cycle échoué sans intégrer ses sources. Réutiliser l'instance chaude pour éviter reinstall/reload, mais détruire et vérifier l'absence dès le plafond, une panne non récupérable ou la fin de la campagne.
+4. **P0 — QA finale obligatoire :** un worker échoué, une QA refusée ou un audit final absent ne peut pas produire un succès publiable. Les corrections QA doivent rester dans leur portée et être réauditées. Les nouveaux garde-fous sont testés localement; validation GPU restante.
+5. **P0 — Checkpoint Git conditionnel :** le checkpoint du projet cible est autorisé seulement après code GPU réussi **et** intégration/QA locale réussie. Le nom de cycle est pris avant l'incrément du compteur.
+6. **P1 — 3090 :** rester sur l'image Ollama préinstallée si elle passe le préflight; le fallback générique ne doit s'activer qu'après échec SSH/préflight/installation clairement attribué, pas après une QA produit en échec.
 
-**Dernière validation bornée (2026-12-05) :** l'offre RTX 5090 à 0,65 $/h a passé SSH, préflight réseau, `ollama --version`, téléchargement de `qwen3-coder:30b` et sonde d'inférence. Les workers ont démarré ; le cycle s'est arrêté à la limite de 20 min lorsque l'API Ollama a refusé la connexion au sprint 4. Le coût ajouté est de 0,2608 USD, l'instance a été détruite et aucune instance ne reste active. Le code local laisse désormais jusqu'à 30 s au watchdog pour rétablir l'API (non revalidé sur GPU). La stabilité prolongée et le repli générique restent à valider avant de reprendre RealStackCMS.
+**Derniers cycles (2026-12-05) :** cycle 22 sur RTX 5090 (instance `64247626`, offre `50771590`) : préflight SSH/Ollama/modèle passé et modèle opérationnel; fenêtre workers bornée à `644s` après réserve de marge. Échec QA et erreurs de workers, sans panne d'API ni OOM constatés dans les traces conservées. Le superviseur a cependant importé et auto-commité du code non validé; commit produit révoqué par `086ff94`. Cycle chaud partiel suivant : erreurs Write-First/no-op, assertion de normalisation URL incorrecte et QA `CORRECTIONS REQUISES`; arrêt manuel, logs partiels gardés. RTX 5090 détruite et absence vérifiée. Aucune 3090 n'a été lancée.
 
-**Critères :** diagnostic lisible en cas d'échec, temporisation bornée à chaque étape, cause et instance conservées dans le rapport, offre fautive écartée, et aucune instance laissée active après le test.
+**Critères de sortie avant reprise produit :** préflight 3090 passé; `ollama ps`/`nvidia-smi` confirment le modèle chargé intégralement sur le GPU sans OOM/offload; au moins 3 sprints réels observés; échéance worker inférieure au budget mural restant; logs Ollama/watchdog archivés; chaque sprint retenu a QA approuvée; échec GPU/QA n'intègre et ne commit rien; réutilisation chaude sans rechargement; budget respecté; absence d'instance confirmée après arrêt.
 <!-- PLANNER-CORE:END -->
 
 ## Règles impératives

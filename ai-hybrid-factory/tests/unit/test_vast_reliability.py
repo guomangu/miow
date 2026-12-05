@@ -232,11 +232,12 @@ printf 'ollama=%s\\n' "$(classify_gpu_failure 1 "$task_log")"'''
             self.assertIn("APT", reasons["apt"])
             self.assertIn("assets GitHub/ollama.com", reasons["ollama"])
 
-    def test_runtime_failure_persists_generic_image_preference_and_blacklists_offer(self) -> None:
+    def test_runtime_failure_preserves_ollama_image_preference_and_blacklists_offer(self) -> None:
         script = ROOT / "scripts" / "vast_supervisor.sh"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "logs" / "history").mkdir(parents=True)
+            (root / ".VAST_IMAGE_PREFERENCE").write_text("true\n", encoding="utf-8")
             task_log = root / "task.log"
             task_log.write_text("API LLM indisponible: Connection refused\n", encoding="utf-8")
             cmd = f'''export SUPERVISOR_LIBRARY_ONLY=1 FACTORY_DIR="{root}"
@@ -248,9 +249,21 @@ printf 'saved=%s\\n' "$(cat "$VAST_IMAGE_PREFERENCE_FILE")"
 printf 'bad=%s\\n' "$(cat "$BAD_OFFERS_FILE")"'''
             result = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
             values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-            self.assertEqual(values["preference"], "false")
-            self.assertEqual(values["saved"], "false")
+            self.assertEqual(values["preference"], "true")
+            self.assertEqual(values["saved"], "true")
             self.assertEqual(values["bad"], "offer-1")
+
+    def test_git_checkpoint_requires_gpu_and_integration_success(self) -> None:
+        script = ROOT / "scripts" / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = f'''export SUPERVISOR_LIBRARY_ONLY=1 FACTORY_DIR="{tmp}"
+source "{script}"
+printf 'valid=%s\\n' "$(cycle_passed_validation 0 OK && echo true || echo false)"
+printf 'gpu_failed=%s\\n' "$(cycle_passed_validation 1 OK && echo true || echo false)"
+printf 'integration_failed=%s\\n' "$(cycle_passed_validation 0 ECHEC && echo true || echo false)"'''
+            result = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            values = dict(line.split("=", 1) for line in result.stdout.splitlines())
+            self.assertEqual(values, {"valid": "true", "gpu_failed": "false", "integration_failed": "false"})
 
     def test_next_process_loads_persisted_image_preference(self) -> None:
         script = ROOT / "scripts" / "vast_supervisor.sh"

@@ -13,7 +13,7 @@ En ingénierie produit et logicielle d'élite, l'innovation ne consiste pas à t
 
 ### Les 4 Piliers de la Culture
 1. **L'Humilité Analytique (Ciblée sur la Même Niche) :** Partir du principe que si 10 projets concurrents existent dans la **même niche produit**, chacun a probablement résolu au moins un problème — conceptuel, visuel (UI), ergonomique (UX), fonctionnel, d'intégration tierce ou de parcours utilisateur — mieux que notre projet actuel.
-2. **La Synthèse Sélective (Ne pas tout prendre) :** Copier aveuglément mène au *feature bloat* (surcharge fonctionnelle et visuelle). Il faut agir comme un curateur : ne prélever que les mécanismes à haute valeur ajoutée cohérents avec `PROJECT_SUBJECT` et `docs/WHITE_PAPER.md`.
+2. **La Synthèse Sélective (Ne pas tout prendre) :** Copier aveuglément mène au *feature bloat* (surcharge fonctionnelle et visuelle). Il faut agir comme un curateur : ne prélever que les mécanismes à haute valeur ajoutée cohérents avec `PROJECT_SUBJECT` et `docs/01_WHITE_PAPER.md`.
 3. **La Règle d'Or de l'ADN (Préserver la nature du projet) :** Chaque ajout ou correction doit servir la vision originelle, la philosophie et l'architecture de notre projet. **Nous ne créons pas un clone hybride ; nous élevons notre propre projet.**
 4. **La Transmutation (« Faire Mieux ») :** Une idée extraite d'un concurrent de la même niche n'est jamais intégrée telle quelle. Elle doit être :
    * Adaptée à notre modèle métier, nos design tokens, nos conventions de nommage et notre stack technique.

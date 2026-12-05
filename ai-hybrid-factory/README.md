@@ -21,7 +21,8 @@ Copiez [`.env.example`](.env.example) vers `.env` (ou lancez `./start.sh` / `.\s
 
 - **Temps d'un cycle :** `CYCLE_DURATION_MIN=30`, `CYCLE_GPU_MARGIN_MIN=4`, `CYCLE_TIMEOUT_GPU=""` (calcule automatiquement si vide).
 - **Temps de developpement complet :** `AUTONOMOUS_MAX_HOURS=72` (alias `TOTAL_DEV_HOURS`), `MAX_CYCLES=0`, `MAX_BUDGET_USD=10.00`.
-- **Carte graphique dediee & LLM :** `GPU_QUERY="RTX_3090"` (alias `DEDICATED_GPU`), `VAST_MIN_VRAM_GB=24`, `VAST_MAX_DPH="0.20"`, `OLLAMA_MODEL="qwen3-coder:30b"`.
+- **Carte graphique dediee & LLM :** profil actuel `GPU_QUERY="RTX_3090"`, `VAST_STRICT_GPU=true`, `VAST_MIN_VRAM_GB=24`, `VAST_MAX_DPH="0.25"`, `OLLAMA_MODEL="qwen3-coder:30b"`.
+- **Mémoire RTX 3090 :** profil initial prudent `OLLAMA_NUM_CTX=8192`, `OLLAMA_KV_CACHE_TYPE="q8_0"`, `OLLAMA_NUM_PARALLEL=3`; vérifier le placement GPU et mesurer avant d'augmenter le contexte ou la concurrence.
 - **Images / qualité Vast :** `VAST_OLLAMA_IMAGE` est prioritaire, `VAST_IMAGE` sert de repli ; `MIN_RELIABILITY` et `VAST_MIN_INET_DOWN` filtrent les offres.
 - **Délais et reprises :** `GPU_TASK_WALL_TIMEOUT=35m` couvre le démarrage et le worker ; `CYCLE_TIMEOUT_GPU` limite les workers ; `OLLAMA_INSTALL_TIMEOUT_SEC` et `SYNC_TRANSFER_RETRIES` bornent les blocages.
 - **Cles des services & sujet :** `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `NOTIFY_WEBHOOK_URL`, `PROJECT_SUBJECT`, `COMPETITOR_REPOS`.
