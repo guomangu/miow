@@ -419,12 +419,14 @@ def _is_safe_target(
     if not _matches_allowed_path(rel_path, allowed_paths):
         return False, f"Chemin hors allowed_paths pour ce worker : {rel_path}"
     top = norm.parts[0] if norm.parts else ""
+    roots = allowed_roots if allowed_roots is not None else ALLOWED_TOP_DIRS
     if top == "harvester" and len(norm.parts) >= 2 and norm.parts[1] == "shared-db":
         return False, f"Lien symbolique shared-db protege (editer backend/src/db/) : {rel_path}"
     if top == "harvester" and len(norm.parts) >= 3 and norm.parts[1] == "src" and norm.parts[2] == "db":
         return False, f"Schema partage harvester protege (editer backend/src/db/) : {rel_path}"
-    roots = allowed_roots if allowed_roots is not None else ALLOWED_TOP_DIRS
     is_test_path = (
+        (len(norm.parts) >= 2 and norm.parts[0] == "tests" and bool({"backend", "harvester", "frontend"}.intersection(roots)))
+        or
         (len(norm.parts) >= 2 and norm.parts[0] == "tests" and norm.parts[1] == "unit")
         or (len(norm.parts) >= 2 and norm.parts[0] in {"backend", "harvester", "frontend"} and norm.parts[1] == "tests")
         or (len(norm.parts) >= 3 and norm.parts[0] == "packages" and norm.parts[2] == "tests")
@@ -589,7 +591,7 @@ def apply_plan_with_rollback(
                     rejected_msgs.append(f"Cible introuvable pour edit : {rel}")
                     continue
                 _validate_written_content(rel, replace, None, is_full_rewrite=True)
-                pol_ok, pol_reason = check_policy_guard(rel, replace)
+                pol_ok, pol_reason = check_policy_guard(rel, replace, workspace_scope=allowed_roots or ())
                 if not pol_ok:
                     raise ValueError(pol_reason)
                 backups.setdefault(target, None)
@@ -620,7 +622,7 @@ def apply_plan_with_rollback(
                 allow_shrink=bool(patch.get("allow_shrink", False)),
                 root=root,
             )
-            pol_ok, pol_reason = check_policy_guard(rel, updated)
+            pol_ok, pol_reason = check_policy_guard(rel, updated, workspace_scope=allowed_roots or ())
             if not pol_ok:
                 raise ValueError(pol_reason)
             backups.setdefault(target, current)
@@ -650,7 +652,7 @@ def apply_plan_with_rollback(
             if not ok:
                 rejected_msgs.append(reason)
                 continue
-            pol_ok, pol_reason = check_policy_guard(rel, content)
+            pol_ok, pol_reason = check_policy_guard(rel, content, workspace_scope=allowed_roots or ())
             if not pol_ok:
                 raise ValueError(pol_reason)
             target = (root / rel).resolve()

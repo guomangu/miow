@@ -112,6 +112,43 @@ class _MultiRoleMockServer(http.server.BaseHTTPRequestHandler):
 
 
 class GpuMultiAgentTests(unittest.TestCase):
+    def test_worker_failure_summary_prefers_root_cause_over_code_context(self) -> None:
+        error = (
+            "STUCK_WARNING: meme erreur\n"
+            "  error: res.ok ? null : `HTTP ${res.status}`,\n"
+            "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vitest' imported from tests/a.test.ts"
+        )
+        self.assertIn("Cannot find package 'vitest'", gpu_multiagent._worker_failure_summary(error))
+
+    def test_worker_failure_summary_reports_policy_guard_directly(self) -> None:
+        error = "STUCK_WARNING: meme erreur\nINTERDIT : mode replace_file sur ce fichier. Utilise search/replace."
+        self.assertTrue(gpu_multiagent._worker_failure_summary(error).startswith("INTERDIT :"))
+
+    def test_existing_large_targets_get_patch_guidance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "backend" / "src" / "router.ts"
+            target.parent.mkdir(parents=True)
+            target.write_text("\n".join(f"line {i}" for i in range(40)), encoding="utf-8")
+            guidance = gpu_multiagent._edit_size_guidance(root, ["backend/src/router.ts"])
+            self.assertIn("40 lignes", guidance)
+            self.assertIn("search/replace", guidance)
+
+    def test_harvester_worker_prompt_requires_deterministic_jitter_tests(self) -> None:
+        messages = gpu_multiagent.build_worker_messages(
+            "harvester", ("harvester",), "Ajouter le backoff", "", "", 1, 3
+        )
+        prompt = "\n".join(message["content"] for message in messages)
+        self.assertIn("injecte une source aleatoire deterministe", prompt)
+        self.assertIn("plafond final inclus", prompt)
+
+    def test_worker_prompt_requires_existing_test_imports(self) -> None:
+        messages = gpu_multiagent.build_worker_messages(
+            "backend", ("backend",), "Ajouter tests", "", "", 1, 3
+        )
+        prompt = "\n".join(message["content"] for message in messages)
+        self.assertIn("modules et les exports existent dans ce worktree", prompt)
+
     def test_context_surgery_memory_proxy_and_model_detection(self) -> None:
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MultiRoleMockServer)
         port = server.server_address[1]

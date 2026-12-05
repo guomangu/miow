@@ -115,6 +115,27 @@ def _preinject_target_files(workdir: Path, target_files: list[str], max_chars: i
     return "\n".join(chunks)
 
 
+def _edit_size_guidance(sandbox: Path, target_files: list[str]) -> str:
+    """Indique au worker quand une reecriture complete sera rejetee par l'anti-troncature."""
+    notes: list[str] = []
+    for rel in target_files:
+        path = sandbox / rel
+        if not path.is_file():
+            continue
+        try:
+            lines = len(path.read_text(encoding="utf-8", errors="ignore").splitlines())
+        except OSError:
+            continue
+        if lines > 20:
+            notes.append(
+                f"`{rel}` contient {lines} lignes : reecriture complete risquee/rejetee par anti-troncature; "
+                "utilise une edition search/replace exacte, conserve les exports et extrais un helper si la modularisation est demandee."
+            )
+    if not notes:
+        return ""
+    return "=== CONTRAINTES DE TAILLE DES FICHIERS EXISTANTS ===\n" + "\n".join(notes)
+
+
 def _dump_worker_error(
     workdir: Path,
     sprint_id: str,
@@ -250,6 +271,27 @@ def _effective_changes(sandbox: Path, workdir: Path, changed: list[str]) -> list
     return effective
 
 
+def _worker_failure_summary(error_text: str) -> str:
+    """Extrait la cause utile sans confondre une ligne de code avec un diagnostic."""
+    patterns = (
+        r"PolicyGuard\s*:\s*[^\n]+",
+        r"INTERDIT\s*:\s*[^\n]+",
+        r"Reecriture suspecte\s*\([^\n]+",
+        r"Contrat Write-First viole\s*:\s*[^\n]+",
+        r"Error \[ERR_MODULE_NOT_FOUND\]:[^\n]+",
+        r"Error \[[A-Z0-9_]+\]:[^\n]+",
+        r"error TS\d+:[^\n]+",
+        r"not ok \d+ - [^\n]+",
+        r"(?i:timeout)[^\n]*",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, error_text or "")
+        if match:
+            return match.group(0).strip()[:360]
+    lines = [line.strip() for line in (error_text or "").splitlines() if line.strip()]
+    return (lines[-1] if lines else "Cause non detaillee")[:360]
+
+
 def _merge_worker_outputs(workdir: Path, worker_results: list[dict[str, Any]]) -> list[str]:
     merged, _collisions, _rejected = merge_worker_outputs_transactional(workdir, worker_results, allow_failed=True)
     return merged
@@ -339,9 +381,23 @@ def build_worker_messages(
         f"Worker `{worker_name}` | Scope exclusif: {', '.join(scope)} | Iteration {iteration}/{max_iter}",
         f"Objectif: {goal}",
         "Contrat Write-First : au moins une edition reelle et differente du contenu source.",
+        "Avant d'ajouter un import de test, verifie que le module et les exports existent dans ce worktree; "
+        "copie la convention d'un test deja vert et ne cree pas de stub pour cacher un import casse.",
         "Fichiers <= 150 lignes : reecriture complete (`edits[].mode=replace_file/create_file`).",
         "Maximum 2 fichiers modifies par reponse. Ne reduis jamais un fichier existant de plus de 45%.",
     ]
+    if worker_name in {"backend", "harvester"}:
+        tail_parts.append(
+            "Tests TypeScript : utilise exclusivement `node:test` et `node:assert/strict` dans ce scope; "
+            "`vitest` est interdit et bloque par PolicyGuard."
+        )
+    if worker_name == "harvester":
+        tail_parts.append(
+            "Tests de jitter/backoff : n'assertes jamais une plage etroite autour de `Math.random`; "
+            "injecte une source aleatoire deterministe ou verifies toute la plage autorisee, plafond final inclus."
+        )
+    elif worker_name == "frontend":
+        tail_parts.append("Tests frontend : suis le runner et les imports deja configures dans `frontend/package.json`.")
     if preinjected:
         tail_parts.append(preinjected)
     if inspection_notes:
@@ -420,6 +476,7 @@ def _run_worker_task(
                 "scope": scope,
                 "passed": False,
                 "status": "INFRA_ERROR",
+                "failure_stage": "infra_baseline",
                 "changed": [],
                 "staged_files": {},
                 "last_error": f"Pre-Flight Baseline KO : {baseline.reason}\n{baseline.output[-1200:]}",
@@ -427,6 +484,7 @@ def _run_worker_task(
             }
         locked = lock_protected_paths(sandbox)
         last_error = f"Objectif worker `{worker_name}` : {goal}"
+        failure_stage = "worker_response"
         inspection_notes = ""
         inspect_used = 0
         changed_all: list[str] = []
@@ -434,6 +492,9 @@ def _run_worker_task(
         repair_used = False
         detector = StuckDetector(limit=3)
         preinjected = _preinject_target_files(sandbox, target_files)
+        size_guidance = _edit_size_guidance(sandbox, target_files)
+        if size_guidance:
+            preinjected = f"{preinjected}\n{size_guidance}" if preinjected else size_guidance
 
         try:
             for it in range(1, max_iter + 1):
@@ -467,6 +528,7 @@ def _run_worker_task(
                     sprint_id=sprint_id,
                 )
                 if not plan:
+                    failure_stage = "llm_response"
                     last_error = "Reponse LLM invalide ou timeout."
                     continue
 
@@ -478,6 +540,7 @@ def _run_worker_task(
                         inspection_notes = insp
                         continue
                 if not has_edits and not (it == 1 and plan.get("done")):
+                    failure_stage = "write_first"
                     msg = (
                         "Contrat Write-First viole : ton JSON ne contient aucune edition ('edits'/'files'/'deletes'). "
                         "Tu DOIS modifier ou creer au moins un fichier cible."
@@ -498,6 +561,7 @@ def _run_worker_task(
                     allow_protected=(worker_name == "contract"),
                 )
                 if not ok_apply:
+                    failure_stage = "apply"
                     _dump_worker_error(workdir, sprint_id, worker_name, "apply", note)
                     stuck, reason, hint = detector.observe(sandbox, [], False, note)
                     last_error = f"{hint}\n{note}".strip()
@@ -519,6 +583,7 @@ def _run_worker_task(
                     continue
                 effective = _effective_changes(sandbox, workdir, changed)
                 if changed and not effective:
+                    failure_stage = "write_first"
                     msg = (
                         "Contrat Write-First viole : le contenu produit est identique au fichier source. "
                         "Tu dois implementer l'evolution attendue (pas de diff vide)."
@@ -534,6 +599,7 @@ def _run_worker_task(
 
                 chk_ok, chk_out = run_scoped_checks(sandbox, scope, worker_env, cmd_timeout=cmd_timeout)
                 if not chk_ok:
+                    failure_stage = "scoped_checks"
                     _dump_worker_error(workdir, sprint_id, worker_name, "scoped_checks", chk_out)
                     try:
                         (workdir / "logs").mkdir(parents=True, exist_ok=True)
@@ -584,8 +650,10 @@ def _run_worker_task(
                             if re_ok:
                                 passed = True
                                 break
+                            failure_stage = "repair_checks"
                             chk_out = re_out
                         else:
+                            failure_stage = "repair_apply"
                             chk_out = f"{rep_note}\n{chk_out}"
 
                 stuck, reason, hint = detector.observe(sandbox, effective, chk_ok, chk_out)
@@ -612,6 +680,7 @@ def _run_worker_task(
             "scope": scope,
             "passed": passed,
             "status": "VERIFIED" if passed else "FAILED",
+            "failure_stage": "" if passed else failure_stage,
             "changed": sorted(set(changed_all)),
             "staged_files": staged_files,
             "last_error": last_error[-1200:],
@@ -834,18 +903,19 @@ def run_multiagent_session(
                 merged, collisions, rejected = merge_worker_outputs_transactional(workdir, worker_results)
             for res in worker_results:
                 if not res.get("passed"):
-                    err_lines = str(res.get("last_error") or "").strip().splitlines()
-                    keys = ("FAIL", "Error", "error", "not found", "✗", "×", "TS", "error TS")
-                    interesting = [ln for ln in err_lines if any(k in ln for k in keys)][:6]
-                    err_snip = interesting or (err_lines[:4] + (["…"] if len(err_lines) > 9 else []) + err_lines[-5:])
-                    log_fn(f"[Sprint {sprint_idx}] Worker `{res.get('worker')}` echec (changed={len(res.get('changed', []))}): {' | '.join(err_snip)[:900]}")
+                    cause = _worker_failure_summary(str(res.get("last_error") or ""))
+                    stage = str(res.get("failure_stage") or "unknown")
+                    log_fn(
+                        f"[Sprint {sprint_idx}] Worker `{res.get('worker')}` echec "
+                        f"(stage={stage}, changed={len(res.get('changed', []))}): {cause}"
+                    )
                     # Memoire inter-sprints : evite que le planner rejoue a l'identique une tache deja echouee.
                     record_gpu_memory(
                         workdir,
                         failed_attempt=(
                             f"Sprint {sprint_idx} worker {res.get('worker')} echec "
                             f"(fichiers={', '.join(str(c) for c in res.get('changed', [])[:4])}): "
-                            f"{' | '.join(err_snip)[:300]} -> change d'approche (search/replace, tests minimaux)"
+                            f"stage={stage}: {cause} -> corriger la cause racine et changer d'approche"
                         ),
                     )
             if rejected:

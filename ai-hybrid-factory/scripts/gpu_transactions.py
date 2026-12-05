@@ -422,11 +422,18 @@ def create_worker_worktree(workdir: Path, sprint_id: str, worker: str) -> Path:
     """Cree un git worktree isole pour un worker sur la branche worker/<sprint>/<worker>."""
     branch = f"worker/{sprint_id}/{worker}"
     path = worktrees_root(workdir) / f"{sprint_id}_{worker}"
-    prune_worktrees(workdir)
     if path.exists():
+        # Retirer l'entree Git avant d'effacer le dossier; sinon l'admin worktree garde
+        # un chemin enregistre et le prochain `worktree add` echoue.
+        _git(workdir, "worktree", "remove", "--force", str(path), check=False)
         shutil.rmtree(path, ignore_errors=True)
+    prune_worktrees(workdir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _git(workdir, "worktree", "add", "-f", "-B", branch, str(path), f"sprint/{sprint_id}")
+    try:
+        _git(workdir, "worktree", "add", "-f", "-B", branch, str(path), f"sprint/{sprint_id}")
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or str(exc)).strip()
+        raise RuntimeError(f"git worktree add ({branch}) a echoue: {detail}") from exc
     shared = path / "harvester" / "shared-db"
     if (path / "harvester" / "src" / "db").exists():
         if shared.is_symlink() and not shared.exists():

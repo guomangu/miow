@@ -274,6 +274,31 @@ class SandboxHardeningTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_worker_baseline_runs_existing_tests_before_llm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backend = root / "backend"
+            (backend / "tests").mkdir(parents=True)
+            (backend / "tsconfig.json").write_text("{}", encoding="utf-8")
+            (backend / "package.json").write_text('{"scripts":{"test":"tsx --test"}}', encoding="utf-8")
+            bin_dir = root / "node_modules" / ".bin"
+            bin_dir.mkdir(parents=True)
+            for name in ("node", "tsc", "tsx"):
+                path = bin_dir / name
+                path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                path.chmod(0o755)
+            npm = bin_dir / "npm"
+            npm.write_text(
+                "#!/bin/sh\ncase \" $* \" in *' tsc '*) exit 0;; *) echo 'test baseline failure'; exit 1;; esac\n",
+                encoding="utf-8",
+            )
+            npm.chmod(0o755)
+            env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+            result = gpu_runners.verify_sandbox_baseline(root, "backend", env)
+            self.assertFalse(result.ok)
+            self.assertEqual(result.reason, "tests baseline en echec")
+            self.assertIn("test baseline failure", result.output)
+
     def test_whitespace_only_edit_is_not_effective(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "src"
@@ -448,6 +473,22 @@ class GitIncrementalTransactionTests(unittest.TestCase):
             gpu_transactions.prune_worktrees(root)
             after = gpu_transactions.list_worktrees(root)
             self.assertFalse(any(str(wt) in p for p in after))
+
+    def test_worktree_recreation_removes_registered_path_before_reusing_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            self._git_repo(root)
+            gpu_transactions.ensure_sprint_branch(root, "9")
+            first = gpu_transactions.create_worker_worktree(root, "9", "backend")
+            second = gpu_transactions.create_worker_worktree(root, "9", "backend")
+            try:
+                self.assertEqual(first, second)
+                self.assertTrue(second.is_dir())
+                self.assertEqual(sum(path == str(second) for path in gpu_transactions.list_worktrees(root)), 1)
+            finally:
+                gpu_transactions.remove_worker_worktree(root, second)
+                gpu_transactions.prune_worktrees(root)
 
 
 class SupervisorLockTests(unittest.TestCase):

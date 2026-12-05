@@ -148,6 +148,36 @@ class WorkerGuardAndErrorDumpTests(unittest.TestCase):
             self.assertEqual(changed, [])
             self.assertIn("node:test", note)
 
+    def test_vitest_import_blocked_when_worker_scope_hides_workspace_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            for scope in ("backend", "harvester"):
+                ok, changed, note = gpu_dev_loop.apply_plan_with_rollback(
+                    {"files": [{"path": "tests/a.test.ts", "content": "import { it } from 'vitest';\n"}]},
+                    set(),
+                    target_workdir=root,
+                    allowed_roots=(scope,),
+                    allowed_paths=("tests/**",),
+                )
+                self.assertFalse(ok)
+                self.assertEqual(changed, [])
+                self.assertIn("node:test", note)
+
+    def test_vitest_remains_allowed_in_frontend_worker_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            ok, changed, note = gpu_dev_loop.apply_plan_with_rollback(
+                {"files": [{"path": "tests/a.test.ts", "content": "import { it } from 'vitest';\n"}]},
+                set(),
+                target_workdir=root,
+                allowed_roots=("frontend",),
+                allowed_paths=("tests/**",),
+            )
+            self.assertTrue(ok, note)
+            self.assertEqual(changed, ["tests/a.test.ts"])
+
     def test_required_export_preservation_blocks_drop_and_allows_reexport(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -186,7 +186,7 @@ def verify_sandbox_baseline(
     env: dict[str, str] | None = None,
     timeout_sec: int = 120,
 ) -> BaselineResult:
-    """Pre-Flight Baseline Gate : verifie les binaires et un tsc --noEmit a blanc."""
+    """Pre-Flight : verifie les binaires, le typecheck et les tests existants du worktree."""
     ws_dir = sandbox_root / workspace_name
     if not ws_dir.is_dir() or not (ws_dir / "tsconfig.json").exists():
         return BaselineResult(True, skipped=True, reason="workspace sans tsconfig (baseline ignoree)")
@@ -196,6 +196,10 @@ def verify_sandbox_baseline(
     required = ["node", "npm", "tsc"]
     pkg_file = ws_dir / "package.json"
     pkg_text = pkg_file.read_text(encoding="utf-8", errors="ignore") if pkg_file.exists() else ""
+    try:
+        package_scripts = (json.loads(pkg_text).get("scripts") or {}) if pkg_text else {}
+    except (json.JSONDecodeError, AttributeError):
+        return BaselineResult(False, reason=f"package.json invalide: {pkg_file}")
     if "vitest" in pkg_text or any((ws_dir / n).exists() for n in ("vitest.config.ts", "vitest.config.js", "vitest.config.mjs")):
         required.append("vitest")
     if "tsx" in pkg_text:
@@ -204,7 +208,16 @@ def verify_sandbox_baseline(
     if missing:
         return BaselineResult(False, reason=f"binaires introuvables: {', '.join(missing)}", missing_binaries=missing)
     ok, out = run_tsc_checked(sandbox_root, workspace_name, use_env, timeout_sec)
-    return BaselineResult(ok, reason="" if ok else "tsc baseline en echec", output=out)
+    if not ok:
+        return BaselineResult(False, reason="tsc baseline en echec", output=out)
+    tests_dir = ws_dir / "tests"
+    if tests_dir.is_dir() and "test" in package_scripts:
+        tests_ok, tests_out = run_cmd(
+            ["npm", "test"], ws_dir, use_env, timeout_sec, f"baseline-tests:{workspace_name}"
+        )
+        if not tests_ok:
+            return BaselineResult(False, reason="tests baseline en echec", output=tests_out)
+    return BaselineResult(True, output=out)
 
 
 def assert_sandbox_baseline(sandbox_root: Path, workspace_name: str, env: dict[str, str] | None = None) -> BaselineResult:
@@ -950,7 +963,11 @@ def apply_flexible_edit(rel_path: str, current_text: str, search_block: str, rep
     raise ValueError(format_search_miss_feedback(rel_path, current_text, search_block))
 
 
-def check_policy_guard(rel_path: str, content: str) -> tuple[bool, str]:
+def check_policy_guard(
+    rel_path: str,
+    content: str,
+    workspace_scope: tuple[str, ...] | list[str] = (),
+) -> tuple[bool, str]:
     """Garde-fou temps reel multi-couches (secrets, HTTP synchrone backend/, SQL/eval, pieges Bash)."""
     if SECRET_TOKEN_RE.search(content):
         return False, f"PolicyGuard : secret ou cle privee detectee dans {rel_path}"
@@ -960,7 +977,10 @@ def check_policy_guard(rel_path: str, content: str) -> tuple[bool, str]:
         return False, f"PolicyGuard : appel HTTP externe synchrone interdit dans {rel_path} (pousser en BullMQ 202)"
     if norm.startswith(("backend/", "harvester/", "frontend/")) and UNSAFE_CODE_RE.search(content):
         return False, f"PolicyGuard : primitive dangereuse (`sql.raw`/`eval`/`new Function`) interdite dans {rel_path}"
-    if norm.startswith(("backend/tests/", "harvester/tests/")) and re.search(r"""\bfrom\s+['"]vitest['"]""", content):
+    test_scopes = {"backend", "harvester"}.intersection(workspace_scope)
+    scoped_node_test = norm.startswith("tests/") and bool(test_scopes)
+    qualified_node_test = norm.startswith(("backend/tests/", "harvester/tests/"))
+    if (qualified_node_test or scoped_node_test) and re.search(r"""\bfrom\s+['"]vitest['"]""", content):
         return False, f"PolicyGuard : {rel_path} ne doit pas importer 'vitest' ; utilise 'node:test' et 'node:assert/strict'"
     if norm.endswith(".sh"):
         if DANGEROUS_SH_RE.search(content):
