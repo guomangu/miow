@@ -131,6 +131,7 @@ API_CHEATSHEETS = """=== API_CHEATSHEETS (Context7 Local) ===
 - Zod ^4.6: `z.object({...})`, `Schema.parse(raw)` -> ZodError interceptee par `registerErrorHandlers`.
 - Drizzle ^0.45: `getDb().insert(tbl).values({...}).onConflictDoUpdate({ target, set })`, PostGIS `ST_SetSRID(ST_MakePoint(lng, lat), 4326)`.
 - BullMQ ^5.81: `queue.add(name, data, { jobId })` / `queue.addBulk(...)`; `BaseAdapter` supporte `execute()` et `executeBatch?()`.
+- Tests Node (`backend/tests/`, `harvester/tests/`): `import { describe, it } from 'node:test'` + `import assert from 'node:assert/strict'` (JAMAIS `vitest`, reserve a `frontend/tests/`).
 - Frontend Expo ~57: fichiers <= 100 lignes, `Theme` (`src/constants/theme.ts`), `agentProps(action, context, busy)` + `emitAgentEvent(action, status, context, msg)`.
 """
 

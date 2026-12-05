@@ -1,18 +1,18 @@
-# Rapport de cycle 2026-12-05T02:02:32Z (cycle 5)
+# Rapport de cycle 2026-12-05T02:29:11Z (cycle 6)
 
-- Projet cible : `/home/gamo/Bureau/Dev/realstackCMS` | Mode : `code` | Modele GPU : `qwen3-coder:30b` | Budget cumule : `0.9338 USD`
+- Projet cible : `/home/gamo/Bureau/Dev/realstackCMS` | Mode : `code` | Modele GPU : `qwen3-coder:30b` | Budget cumule : `1.1636 USD`
 - Moteur inference : `ollama` | structured_output=json_schema | ngram_spec=true | full_rewrite_max_lines=150
-- Debit/usage LLM : calls=234 prompt_tokens=1914491 completion_tokens=269740 latency_ms=1936701
+- Debit/usage LLM : calls=348 prompt_tokens=2729275 completion_tokens=420266 latency_ms=3408136
 
 
 [1;36m🐳 Moteur de conteneurs : podman-compose[0m
 
 [1;36m🛑 Arrêt de l'infrastructure (compose down)...[0m
-Error: no container with name or ID "realstackcms_backend_1" found: no such container
 Error: no container with name or ID "realstackcms_harvester_1" found: no such container
+Error: no container with name or ID "realstackcms_backend_1" found: no such container
 Error: no container with name or ID "realstackcms_database_1" found: no such container
-Error: no container with name or ID "realstackcms_caddy_1" found: no such container
 Error: no container with name or ID "realstackcms_redis_1" found: no such container
+Error: no container with name or ID "realstackcms_caddy_1" found: no such container
 Error: no container with ID or name "realstackcms_caddy_1" found: no such container
 Error: no container with ID or name "realstackcms_harvester_1" found: no such container
 Error: no container with ID or name "realstackcms_backend_1" found: no such container
@@ -31,18 +31,18 @@ Error: no pod with name or ID pod_realstackcms found: no such pod
 [1;36m🔌 Ports : Web=8081 API=3000 DB=5432 Redis=6379 Harv=3001 HTTP=8080 HTTPS=8443[0m
 
 [1;36m🔨 Build des images (cache moteur ; ~1 min la première fois)...[0m
-STEP 1/11: FROM docker.io/node:20-alpine
 STEP 1/8: FROM docker.io/node:20-alpine
+STEP 1/11: FROM docker.io/node:20-alpine
 STEP 1/3: FROM docker.io/library/postgres:16-bookworm
-STEP 2/8: WORKDIR /app
 STEP 2/11: WORKDIR /app
+STEP 2/8: WORKDIR /app
 STEP 2/3: USER root
 --> Using cache db6b6d4200a975cc39b60d61c22f6bb1f9fdf095d243da6e3eba2f3b5a3bfeaf
 --> db6b6d4200a9
 --> Using cache db6b6d4200a975cc39b60d61c22f6bb1f9fdf095d243da6e3eba2f3b5a3bfeaf
 --> db6b6d4200a9
-STEP 3/8: COPY package*.json ./
 STEP 3/11: COPY harvester/package*.json ./
+STEP 3/8: COPY package*.json ./
 --> Using cache 10501c40298bb5ee0507627bcfc46c84fc2e4b8b5eeb4bdb4062fb51f8103340
 --> 10501c40298b
 STEP 3/3: RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends postgresql-16-postgis-3 postgresql-16-pgvector && rm -rf /var/lib/apt/lists/*
@@ -51,66 +51,66 @@ COMMIT realstack/postgres-pgvector-postgis:16-3.4
 --> 6256a7dad8d8
 Successfully tagged localhost/realstack/postgres-pgvector-postgis:16-3.4
 6256a7dad8d8f272bc10662d4742ddb710436c6baf63c673e8bc7d0bdf9e869e
---> Using cache d1402559774d2ee080dc768f7c63265b53d844e449d2a7db738553dbcff746e2
---> d1402559774d
 --> Using cache ebfe4891b4afdcec0d3f4085cbab1d159463681cee4d43c94fbb7e719c009378
 --> ebfe4891b4af
-STEP 4/8: RUN apk add --no-cache python3 make g++
+--> Using cache d1402559774d2ee080dc768f7c63265b53d844e449d2a7db738553dbcff746e2
+--> d1402559774d
 STEP 4/11: RUN npm ci --no-audit --no-fund  && cat package.json package-lock.json | sha256sum | cut -d' ' -f1 > node_modules/.deps-hash
---> Using cache d4968186deca898ce97a633b21c627c4df2db3fb6308c3033aa7c2420bdedfee
---> d4968186deca
-STEP 5/8: RUN npm ci --no-audit --no-fund  && cat package.json package-lock.json | sha256sum | cut -d' ' -f1 > node_modules/.deps-hash
+STEP 4/8: RUN apk add --no-cache python3 make g++
 --> Using cache 213104ae6028435687740c70b29365e9d0efa641f47d6183de2f9d3dcd26b7ab
 --> 213104ae6028
 STEP 5/11: COPY harvester/tsconfig.json ./
+--> Using cache d4968186deca898ce97a633b21c627c4df2db3fb6308c3033aa7c2420bdedfee
+--> d4968186deca
+STEP 5/8: RUN npm ci --no-audit --no-fund  && cat package.json package-lock.json | sha256sum | cut -d' ' -f1 > node_modules/.deps-hash
 --> Using cache dd13650b2c9396bb8e28703981ae403fd2d0cc86a91d0e8b523693aad8ec693e
 --> dd13650b2c93
 STEP 6/8: COPY . .
 --> Using cache 5e05cfa0ae1b5d9882f207f2b4748982a9effcec4c763eb976fbd5d6d3d9e6fc
 --> 5e05cfa0ae1b
 STEP 6/11: COPY harvester/src ./src
---> Using cache 38f7f0dd7c2c3b85c278b95c7a1a7111489a90ceea8cd66b866fd9c9161fed8f
---> 38f7f0dd7c2c
+--> Using cache 8b38ef89742c215775d9e0882b0d194181901731aa0f5c8c54f9b9d809bcb7e9
+--> 8b38ef89742c
 STEP 7/8: EXPOSE 3000
---> Using cache 4016fe8c4cc570602c2a52be2e5bb7191704b276d3c724c31c101fa64e4ccba1
---> 4016fe8c4cc5
+--> Using cache 4ef6e66ba35bbf90cb0212b678ef83bfe77803e4689a9e39a1cdbe5e839a0d1e
+--> 4ef6e66ba35b
 STEP 8/8: CMD ["npm", "run", "dev"]
---> Using cache f6d7c22c56b4d277d1523a59785e8caa5142bc25db839b6f223051332e51b082
+--> Using cache ec11cdff2f9dabba6be9156460209aff05981f872e5502f9c1a33c96e787aa51
+--> ec11cdff2f9d
+--> Using cache 135eab0eeb4add5ba2e4808c7be6ed5515c1d0339a1821f044592aabb4fd7352
 COMMIT realstackcms_backend
---> Using cache d75c0faf60140f1aa6cff7c190a64be47b8c1ee625833dd1d85722c4e7b998ea
---> d75c0faf6014
 STEP 7/11: COPY harvester/docker-entrypoint.sh ./docker-entrypoint.sh
---> f6d7c22c56b4
+--> 135eab0eeb4a
 Successfully tagged localhost/realstackcms_backend:latest
-f6d7c22c56b4d277d1523a59785e8caa5142bc25db839b6f223051332e51b082
---> Using cache 0cb0cbd8acd6df0732ef26cda38ce4b6ceb5a099b1e035af3a178ce9d0c2d2aa
---> 0cb0cbd8acd6
+135eab0eeb4add5ba2e4808c7be6ed5515c1d0339a1821f044592aabb4fd7352
+--> Using cache a323cf8688e1df7258c3b927c167400b63acaf9346582407ac97d9da76154cf5
+--> a323cf8688e1
 STEP 8/11: RUN chmod +x ./docker-entrypoint.sh
---> Using cache d66363e542bf5baee729c61b2ee055b19476f6aaef21b3198432f40ab820ea5f
---> d66363e542bf
+--> Using cache b288cc87c34dff85f52984db92189667c56092963ddbcfb6a919eb66c8bf5453
+--> b288cc87c34d
 STEP 9/11: COPY backend/src/db ./shared-db
---> Using cache 1216c28ae8dd470e673d3a98323a84ffef67ee2279d6c83c6fb9b10e2e1964fc
---> 1216c28ae8dd
+--> Using cache 012b11d58b9bd0f5d8ca5416451f7b6331dcaff582e7deab8adc24790b49192c
+--> 012b11d58b9b
 STEP 10/11: EXPOSE 3001
---> Using cache cb1b9cdd4fee47ecec7c20c03ea6ccb3ed1a2ae9d668aab129fab02715f2e823
---> cb1b9cdd4fee
+--> Using cache 21b82f2b80b6be60e612b8dd04ad67c8e86dbbf5846624c608f65999ef6c063c
+--> 21b82f2b80b6
 STEP 11/11: CMD ["npm", "run", "dev"]
---> Using cache 65dbb3ea88e328aab66eae1d32af77107ccf501ea0446bc4e05a89bd0f245fac
+--> Using cache d53eaaeee6d8dbeb89977cc8fe9f4d8e52d27435f29d4c9154acc9ce8a03c29b
 COMMIT realstackcms_harvester
---> 65dbb3ea88e3
+--> d53eaaeee6d8
 Successfully tagged localhost/realstackcms_harvester:latest
-65dbb3ea88e328aab66eae1d32af77107ccf501ea0446bc4e05a89bd0f245fac
+d53eaaeee6d8dbeb89977cc8fe9f4d8e52d27435f29d4c9154acc9ce8a03c29b
 
 [1;36m🚀 Démarrage détaché de PostgreSQL/PostGIS, Redis, API et Harvester (restart: always)...[0m
 5813f7eb9b94fac4970f9f576695fe1ed1d53d41586fd3eaa350caf7c4627d9c
 5509c0097c6064aa8a3b1df58f1d950e67090fffa6678ae8f3f1dc2385f12deb
 6256a7dad8d8f272bc10662d4742ddb710436c6baf63c673e8bc7d0bdf9e869e
-5cebae86f50faa1aa3d9a2d0f1624335f153a6b36173588cafbcac7eada1edf8
-d32b736b8c0b1de2f4d547fa4af211b2e4a47a65ac33f440abc6ffb6c7f48841
-6b0a69a07a0b7115a221ac679a520df6bf2998840633f53a2fbb6bc879d1484a
-ba74260eba1ea8b2dcc3b861f7541216e6c325c21d02d86d2cea7f967c8f6f5c
-5105f2c90afadf9e34efae8da08816b963de0f6fd178cd74d72760f68d83ceb3
-e13564d208165b3061656158f1af4f4bfa0f9cde4839f51e072ca02df9a3d3a1
+c8ff6fc7ad60dedda9d0e43056fabff737ea9a7d0d4d1c76477af690cfbae2b8
+655f1ccfe15d27a41cf3db2e8fbae225b127ff7d75694c06030ad8c48a5f4982
+366fe5b917747b56887236087b1e36ba1df1cb8bc6b83645780e60e2e4e26579
+0b760f7cafe1f647c1d5f1526f7f28527ad3a85e536cad60ea16d26aef2f22f2
+b45dc9cbf63310e0818e80a31af13a8e1eab33309d7deb42a7f56b9ec1d2cdcc
+6963b69761d2bd3e7093579197e6e13fa9888949f5933fe1ca0c013f4f51f9b0
 realstackcms_redis_1
 realstackcms_database_1
 realstackcms_backend_1
@@ -131,13 +131,13 @@ Expo Autolinking module resolution enabled
 Starting Metro Bundler
 
 Static rendering is enabled. Learn more: https://docs.expo.dev/router/web/static-rendering/
-λ Bundled 1597ms frontend/node_modules/expo/node_modules/@expo/cli/node_modules/@expo/router-server/node/render.js (856 modules)
-Web Bundled 1975ms frontend/node_modules/expo-router/entry.js (1271 modules)
+λ Bundled 1474ms frontend/node_modules/expo/node_modules/@expo/cli/node_modules/@expo/router-server/node/render.js (966 modules)
+Web Bundled 1861ms frontend/node_modules/expo-router/entry.js (1271 modules)
 
 › web bundles (3):
 _expo/static/css/animated-icon.module-eec65aa47fc61787231f45ae14d688f6.css (121B)
 _expo/static/css/global-102583351484cba56fc4100a92f08bcb.css (490B)
-_expo/static/js/web/entry-0b8c38ad492394c7f41e3d85e46a8e1d.js (2.2MB)
+_expo/static/js/web/entry-e2fe1f975ecef39f08f5563265a4272e.js (2.2MB)
 
 › Static routes (23):
 / (index) (22KB)
@@ -188,7 +188,7 @@ Exported: dist
 
 [1;36m▶ npm ci (workspaces, racine)[0m
 
-added 960 packages in 27s
+added 960 packages in 37s
 
 [1;36m▶ Typecheck (backend, harvester, frontend)[0m
 
@@ -218,491 +218,491 @@ TAP version 13
     # Subtest: reuses fallback when port is missing or blank instead of binding port 0
     ok 1 - reuses fallback when port is missing or blank instead of binding port 0
       ---
-      duration_ms: 4.461148
+      duration_ms: 11.040804
       type: 'test'
       ...
     # Subtest: parses CORS_ORIGINS and REDIS_URL cleanly
     ok 2 - parses CORS_ORIGINS and REDIS_URL cleanly
       ---
-      duration_ms: 6.203511
+      duration_ms: 5.693993
       type: 'test'
       ...
     # Subtest: parses ENABLED_PLUGINS as a clean comma list
     ok 3 - parses ENABLED_PLUGINS as a clean comma list
       ---
-      duration_ms: 1.170887
+      duration_ms: 0.964178
       type: 'test'
       ...
     1..3
 ok 1 - env helpers
   ---
-  duration_ms: 16.489289
+  duration_ms: 24.902692
   type: 'suite'
   ...
 # Subtest: queue helpers
     # Subtest: normalizes queue names and avoids delimiter collisions in jobId
     ok 1 - normalizes queue names and avoids delimiter collisions in jobId
       ---
-      duration_ms: 1.546128
+      duration_ms: 1.374721
       type: 'test'
       ...
     1..1
 ok 2 - queue helpers
   ---
-  duration_ms: 2.449687
+  duration_ms: 2.07886
   type: 'suite'
   ...
 # Subtest: HTTP API core (sans plugin)
     # Subtest: reports 200 on /health when db and redis are healthy, 503 when degraded
     ok 1 - reports 200 on /health when db and redis are healthy, 503 when degraded
       ---
-      duration_ms: 277.169037
+      duration_ms: 308.549217
       type: 'test'
       ...
     # Subtest: ne monte aucune route legacy sans plugin : 404 sur /api/locations et /api/harvest
     ok 2 - ne monte aucune route legacy sans plugin : 404 sur /api/locations et /api/harvest
       ---
-      duration_ms: 36.92291
+      duration_ms: 11.661014
       type: 'test'
       ...
     # Subtest: applies CORS headers only for allowed origins
     ok 3 - applies CORS headers only for allowed origins
       ---
-      duration_ms: 15.891819
+      duration_ms: 13.095951
       type: 'test'
       ...
     1..3
 ok 3 - HTTP API core (sans plugin)
   ---
-  duration_ms: 332.109497
+  duration_ms: 334.514097
   type: 'suite'
   ...
 # Subtest: Phase 4 — sécurité tokens
     # Subtest: 401 sans token, 403 avec scope insuffisant, 200 avec bootstrap
     ok 1 - 401 sans token, 403 avec scope insuffisant, 200 avec bootstrap
       ---
-      duration_ms: 537.700803
+      duration_ms: 336.979037
       type: 'test'
       ...
     1..1
 ok 4 - Phase 4 — sécurité tokens
   ---
-  duration_ms: 544.065034
+  duration_ms: 343.041765
   type: 'suite'
   ...
 # Subtest: Phase 4 — blueprint IA bout en bout
     # Subtest: dryRun n’écrit rien, apply crée le site complet, idempotencyKey évite les doublons, export + rollback + MCP
     ok 1 - dryRun n’écrit rien, apply crée le site complet, idempotencyKey évite les doublons, export + rollback + MCP
       ---
-      duration_ms: 257.606369
+      duration_ms: 295.741092
       type: 'test'
       ...
     1..1
 ok 5 - Phase 4 — blueprint IA bout en bout
   ---
-  duration_ms: 258.411029
+  duration_ms: 296.448239
   type: 'suite'
   ...
 # Subtest: auth utilisateurs (register/login/refresh/logout)
     # Subtest: premier compte = admin, suivants sur invitation ; login faux mot de passe = 401
     ok 1 - premier compte = admin, suivants sur invitation ; login faux mot de passe = 401
       ---
-      duration_ms: 267.027345
+      duration_ms: 413.084451
       type: 'test'
       ...
     # Subtest: status public (inscription du 1er admin) + session tolérante sans cookie
     ok 2 - status public (inscription du 1er admin) + session tolérante sans cookie
       ---
-      duration_ms: 23.575351
+      duration_ms: 23.338932
       type: 'test'
       ...
     # Subtest: refresh rotatif : ancien refresh réutilisé = session révoquée (détection vol)
     ok 3 - refresh rotatif : ancien refresh réutilisé = session révoquée (détection vol)
       ---
-      duration_ms: 4.70165
+      duration_ms: 3.951454
       type: 'test'
       ...
     # Subtest: logout révoque la session (me -> 401 ensuite)
     ok 4 - logout révoque la session (me -> 401 ensuite)
       ---
-      duration_ms: 19.139747
+      duration_ms: 15.135158
       type: 'test'
       ...
     1..4
 ok 6 - auth utilisateurs (register/login/refresh/logout)
   ---
-  duration_ms: 319.016769
+  duration_ms: 467.432909
   type: 'suite'
   ...
 # Subtest: RBAC ligne/champ
     # Subtest: field rules : masque en lecture, bloque en écriture (403 FIELD_FORBIDDEN)
     ok 1 - field rules : masque en lecture, bloque en écriture (403 FIELD_FORBIDDEN)
       ---
-      duration_ms: 2.961266
+      duration_ms: 3.200661
       type: 'test'
       ...
     # Subtest: row rules : ownOnly filtre les documents des autres auteurs
     ok 2 - row rules : ownOnly filtre les documents des autres auteurs
       ---
-      duration_ms: 0.813021
+      duration_ms: 0.814732
       type: 'test'
       ...
     # Subtest: user authorizer : session valide + scopes du rôle ; membre de site attache rowRules/fieldRules
     ok 3 - user authorizer : session valide + scopes du rôle ; membre de site attache rowRules/fieldRules
       ---
-      duration_ms: 12.32691
+      duration_ms: 11.833523
       type: 'test'
       ...
     # Subtest: authorizer composite : token API d’abord, session ensuite
     ok 4 - authorizer composite : token API d’abord, session ensuite
       ---
-      duration_ms: 8.614341
+      duration_ms: 8.533882
       type: 'test'
       ...
     1..4
 ok 7 - RBAC ligne/champ
   ---
-  duration_ms: 26.217287
+  duration_ms: 25.73398
   type: 'suite'
   ...
 # Subtest: OIDC (state signé + URL d’autorisation)
     # Subtest: state HMAC vérifié/expiré/invalide + authorization URL conforme
     ok 1 - state HMAC vérifié/expiré/invalide + authorization URL conforme
       ---
-      duration_ms: 5.749696
+      duration_ms: 4.982952
       type: 'test'
       ...
     # Subtest: login OIDC sans config = 501
     ok 2 - login OIDC sans config = 501
       ---
-      duration_ms: 5.221989
+      duration_ms: 4.738299
       type: 'test'
       ...
     1..2
 ok 8 - OIDC (state signé + URL d’autorisation)
   ---
-  duration_ms: 12.028339
+  duration_ms: 10.62524
   type: 'suite'
   ...
 # Subtest: rate limiter auth
     # Subtest: bloque au-delà du max sur la fenêtre
     ok 1 - bloque au-delà du max sur la fenêtre
       ---
-      duration_ms: 5.083861
+      duration_ms: 1.352608
       type: 'test'
       ...
     1..1
 ok 9 - rate limiter auth
   ---
-  duration_ms: 5.425646
+  duration_ms: 1.690249
   type: 'suite'
   ...
 # Subtest: hashToken / sessions (unitaire)
     # Subtest: hash sha256 stable + révocation par access token
     ok 1 - hash sha256 stable + révocation par access token
       ---
-      duration_ms: 4.995823
+      duration_ms: 2.235606
       type: 'test'
       ...
     1..1
 ok 10 - hashToken / sessions (unitaire)
   ---
-  duration_ms: 6.611476
+  duration_ms: 2.591585
   type: 'suite'
   ...
 # Subtest: Phase 3 — cartes récursives
     # Subtest: valide 3 cartes imbriquées (categorie→article→auteur) et warn DEPTH_FALLBACK_TO_CHIP au 4e niveau
     ok 1 - valide 3 cartes imbriquées (categorie→article→auteur) et warn DEPTH_FALLBACK_TO_CHIP au 4e niveau
       ---
-      duration_ms: 28.42781
+      duration_ms: 30.321755
       type: 'test'
       ...
     # Subtest: extractPopulateFromCard génère l’arbre PopulateInput depuis les nested_card
     ok 2 - extractPopulateFromCard génère l’arbre PopulateInput depuis les nested_card
       ---
-      duration_ms: 5.749969
+      duration_ms: 13.845885
       type: 'test'
       ...
     1..2
 ok 11 - Phase 3 — cartes récursives
   ---
-  duration_ms: 38.264
+  duration_ms: 48.204699
   type: 'suite'
   ...
 # Subtest: Phase 3 — vues, pages, render
     # Subtest: executeView fusionne query_config + filtres exposés (rejette un filtre non exposé)
     ok 1 - executeView fusionne query_config + filtres exposés (rejette un filtre non exposé)
       ---
-      duration_ms: 37.652291
+      duration_ms: 70.610297
       type: 'test'
       ...
     # Subtest: matchPath supporte les chemins statiques et paramétrés
     ok 2 - matchPath supporte les chemins statiques et paramétrés
       ---
-      duration_ms: 5.875854
+      duration_ms: 10.649383
       type: 'test'
       ...
     # Subtest: resolve: page statique, entity_detail, alias 301, ETag/304, sitemap.xml
     ok 3 - resolve: page statique, entity_detail, alias 301, ETag/304, sitemap.xml
       ---
-      duration_ms: 294.137404
+      duration_ms: 469.853042
       type: 'test'
       ...
     1..3
 ok 12 - Phase 3 — vues, pages, render
   ---
-  duration_ms: 339.506503
+  duration_ms: 552.286639
   type: 'suite'
   ...
 # Subtest: Chantier 9 — workflow de statuts
     # Subtest: matrice de transitions + scope RBAC + clamp TTL
     ok 1 - matrice de transitions + scope RBAC + clamp TTL
       ---
-      duration_ms: 5.101313
+      duration_ms: 5.95433
       type: 'test'
       ...
     # Subtest: route transition : draft -> in_review -> published, transition invalide 409, événement émis
     ok 2 - route transition : draft -> in_review -> published, transition invalide 409, événement émis
       ---
-      duration_ms: 287.738247
+      duration_ms: 263.125009
       type: 'test'
       ...
     1..2
 ok 13 - Chantier 9 — workflow de statuts
   ---
-  duration_ms: 296.562125
+  duration_ms: 273.161331
   type: 'suite'
   ...
 # Subtest: Chantier 9 — verrous souples + présence
     # Subtest: acquire 201, conflit 409 (autre user), heartbeat, release, presence
     ok 1 - acquire 201, conflit 409 (autre user), heartbeat, release, presence
       ---
-      duration_ms: 48.476587
+      duration_ms: 49.895166
       type: 'test'
       ...
     1..1
 ok 14 - Chantier 9 — verrous souples + présence
   ---
-  duration_ms: 49.026488
+  duration_ms: 50.629198
   type: 'suite'
   ...
 # Subtest: Chantier 9 — diff et restauration de révisions
     # Subtest: diffData champ par champ + GET diff + POST restore sélectif
     ok 1 - diffData champ par champ + GET diff + POST restore sélectif
       ---
-      duration_ms: 44.111064
+      duration_ms: 27.056726
       type: 'test'
       ...
     1..1
 ok 15 - Chantier 9 — diff et restauration de révisions
   ---
-  duration_ms: 44.635748
+  duration_ms: 27.519574
   type: 'suite'
   ...
 # Subtest: Phase 3 lot 3.1 — composants & blocs (D08)
     # Subtest: validation Zod : blocks polymorphe (union sur _type), composant requis, type inconnu rejeté
     ok 1 - validation Zod : blocks polymorphe (union sur _type), composant requis, type inconnu rejeté
       ---
-      duration_ms: 45.654644
+      duration_ms: 34.947356
       type: 'test'
       ...
     # Subtest: buildSearchText indexe le texte imbriqué des blocs
     ok 2 - buildSearchText indexe le texte imbriqué des blocs
       ---
-      duration_ms: 1.691425
+      duration_ms: 7.132889
       type: 'test'
       ...
     # Subtest: dataComponentNodes : sérialise les blocs en nœuds SDUI ComponentBlock
     ok 3 - dataComponentNodes : sérialise les blocs en nœuds SDUI ComponentBlock
       ---
-      duration_ms: 1.897462
+      duration_ms: 3.411559
       type: 'test'
       ...
     # Subtest: blueprint : export/apply des composants (création puis mise à jour idempotente)
     ok 4 - blueprint : export/apply des composants (création puis mise à jour idempotente)
       ---
-      duration_ms: 14.450046
+      duration_ms: 9.435592
       type: 'test'
       ...
     # Subtest: routes admin CRUD composants + service documents valide les blocs via le store
     ok 5 - routes admin CRUD composants + service documents valide les blocs via le store
       ---
-      duration_ms: 393.741006
+      duration_ms: 339.787868
       type: 'test'
       ...
     1..5
 ok 16 - Phase 3 lot 3.1 — composants & blocs (D08)
   ---
-  duration_ms: 467.171547
+  duration_ms: 402.575259
   type: 'suite'
   ...
 # Subtest: Phase 2 lot 2.3 — DLQ (D17)
     # Subtest: liste les entrées par site, rejeu webhook (ré-enfile + markReplayed), purge
     ok 1 - liste les entrées par site, rejeu webhook (ré-enfile + markReplayed), purge
       ---
-      duration_ms: 244.757732
+      duration_ms: 329.708899
       type: 'test'
       ...
     # Subtest: rejeu job générique + 404 entrée inconnue
     ok 2 - rejeu job générique + 404 entrée inconnue
       ---
-      duration_ms: 12.324314
+      duration_ms: 18.607345
       type: 'test'
       ...
     1..2
 ok 17 - Phase 2 lot 2.3 — DLQ (D17)
   ---
-  duration_ms: 261.019029
+  duration_ms: 357.882163
   type: 'suite'
   ...
 # Subtest: Phase 2 lot 2.3 — requestId & logs structurés (D17)
     # Subtest: middleware : relaie x-request-id reçu, sinon généré + header de réponse
     ok 1 - middleware : relaie x-request-id reçu, sinon généré + header de réponse
       ---
-      duration_ms: 5.972207
+      duration_ms: 7.578413
       type: 'test'
       ...
     # Subtest: logJson émet une ligne JSON avec level/ts/requestId
     ok 2 - logJson émet une ligne JSON avec level/ts/requestId
       ---
-      duration_ms: 1.283973
+      duration_ms: 2.093122
       type: 'test'
       ...
     1..2
 ok 18 - Phase 2 lot 2.3 — requestId & logs structurés (D17)
   ---
-  duration_ms: 8.454962
+  duration_ms: 11.455401
   type: 'suite'
   ...
 # Subtest: Phase 2 — Document Service Engine
     # Subtest: reproduit la requête Strapi findMany avec filtres, tri, limit et populate
     ok 1 - reproduit la requête Strapi findMany avec filtres, tri, limit et populate
       ---
-      duration_ms: 184.048058
+      duration_ms: 133.328291
       type: 'test'
       ...
     # Subtest: filtres composés $or + filtre sur relation imbriquée
     ok 2 - filtres composés $or + filtre sur relation imbriquée
       ---
-      duration_ms: 86.745348
+      duration_ms: 33.583782
       type: 'test'
       ...
     # Subtest: filtre géospatial $near (filtre) + param near (tri par distance, ordre lng,lat)
     ok 3 - filtre géospatial $near (filtre) + param near (tri par distance, ordre lng,lat)
       ---
-      duration_ms: 38.632306
+      duration_ms: 32.963784
       type: 'test'
       ...
     # Subtest: populate profond 3 niveaux + anti-cycle _circularRef sur graphe A<->B
     ok 4 - populate profond 3 niveaux + anti-cycle _circularRef sur graphe A<->B
       ---
-      duration_ms: 49.988853
+      duration_ms: 53.047389
       type: 'test'
       ...
     # Subtest: plafonne limit 999 à 200 et rejette un champ de filtre inconnu (400 INVALID_QUERY_FIELD)
     ok 5 - plafonne limit 999 à 200 et rejette un champ de filtre inconnu (400 INVALID_QUERY_FIELD)
       ---
-      duration_ms: 289.32714
+      duration_ms: 300.373004
       type: 'test'
       ...
     # Subtest: tri : accepte "-champ" (desc), "champ" (asc) et "champ:dir" (regression 400 sur "-age")
     ok 6 - tri : accepte "-champ" (desc), "champ" (asc) et "champ:dir" (regression 400 sur "-age")
       ---
-      duration_ms: 72.147583
+      duration_ms: 42.668812
       type: 'test'
       ...
     # Subtest: révision immuable + rollback v1 + soft-delete via l’API REST
     ok 7 - révision immuable + rollback v1 + soft-delete via l’API REST
       ---
-      duration_ms: 23.807881
+      duration_ms: 25.216271
       type: 'test'
       ...
     1..7
 ok 19 - Phase 2 — Document Service Engine
   ---
-  duration_ms: 759.590943
+  duration_ms: 630.29638
   type: 'suite'
   ...
 # Subtest: normalisation des hôtes
     # Subtest: minuscules, sans schéma/port/slash, domaine valide requis
     ok 1 - minuscules, sans schéma/port/slash, domaine valide requis
       ---
-      duration_ms: 5.724235
+      duration_ms: 8.69847
       type: 'test'
       ...
     1..1
 ok 20 - normalisation des hôtes
   ---
-  duration_ms: 9.588621
+  duration_ms: 15.856083
   type: 'suite'
   ...
 # Subtest: service domaines
     # Subtest: crée un domaine avec jeton + instructions DNS, 404 site inconnu, 409 doublon
     ok 1 - crée un domaine avec jeton + instructions DNS, 404 site inconnu, 409 doublon
       ---
-      duration_ms: 8.507435
+      duration_ms: 15.314259
       type: 'test'
       ...
     # Subtest: vérifie le DNS (TXT + CNAME cible) et met à jour le statut
     ok 2 - vérifie le DNS (TXT + CNAME cible) et met à jour le statut
       ---
-      duration_ms: 3.619718
+      duration_ms: 3.605321
       type: 'test'
       ...
     # Subtest: setPrimary bascule le rôle en transaction (un seul primary)
     ok 3 - setPrimary bascule le rôle en transaction (un seul primary)
       ---
-      duration_ms: 2.393582
+      duration_ms: 2.38558
       type: 'test'
       ...
     1..3
 ok 21 - service domaines
   ---
-  duration_ms: 15.661558
+  duration_ms: 22.463747
   type: 'suite'
   ...
 # Subtest: verifyDomainOwnership (unitaire)
     # Subtest: ok si TXT contient le jeton et CNAME pointe la cible
     ok 1 - ok si TXT contient le jeton et CNAME pointe la cible
       ---
-      duration_ms: 0.915585
+      duration_ms: 0.995285
       type: 'test'
       ...
     # Subtest: échoue si TXT absent ou CNAME ailleurs
     ok 2 - échoue si TXT absent ou CNAME ailleurs
       ---
-      duration_ms: 1.045268
+      duration_ms: 1.270894
       type: 'test'
       ...
     1..2
 ok 22 - verifyDomainOwnership (unitaire)
   ---
-  duration_ms: 31.708421
+  duration_ms: 3.859857
   type: 'suite'
   ...
 # Subtest: HTTP domaines (routes admin + resolver + tls-ask)
     # Subtest: CRUD admin + verify + primary via HTTP
     ok 1 - CRUD admin + verify + primary via HTTP
       ---
-      duration_ms: 451.349301
+      duration_ms: 307.153493
       type: 'test'
       ...
     # Subtest: middleware Host : 301 vers le primary (chemin+query conservés) puis CORS dynamique
     ok 2 - middleware Host : 301 vers le primary (chemin+query conservés) puis CORS dynamique
       ---
-      duration_ms: 25.38558
+      duration_ms: 57.694954
       type: 'test'
       ...
     # Subtest: tls-ask : 200 si vérifié, 403 sinon, secret timing-safe optionnel
     ok 3 - tls-ask : 200 si vérifié, 403 sinon, secret timing-safe optionnel
       ---
-      duration_ms: 31.396574
+      duration_ms: 22.564499
       type: 'test'
       ...
     1..3
 ok 23 - HTTP domaines (routes admin + resolver + tls-ask)
   ---
-  duration_ms: 511.726333
+  duration_ms: 389.247459
   type: 'suite'
   ...
 # [event-bus] handler "document.created" : Error: boom
@@ -725,810 +725,810 @@ ok 23 - HTTP domaines (routes admin + resolver + tls-ask)
     # Subtest: émet vers les abonnés du type et du wildcard, capture les erreurs, unsubscribe fonctionne
     ok 1 - émet vers les abonnés du type et du wildcard, capture les erreurs, unsubscribe fonctionne
       ---
-      duration_ms: 45.220478
+      duration_ms: 34.447319
       type: 'test'
       ...
     1..1
 ok 24 - event bus
   ---
-  duration_ms: 53.260286
+  duration_ms: 40.533466
   type: 'suite'
   ...
 # Subtest: signature HMAC webhooks
     # Subtest: signe/vérifie, refuse un mauvais secret, un payload altéré et un timestamp trop vieux
     ok 1 - signe/vérifie, refuse un mauvais secret, un payload altéré et un timestamp trop vieux
       ---
-      duration_ms: 3.812703
+      duration_ms: 3.77216
       type: 'test'
       ...
     1..1
 ok 25 - signature HMAC webhooks
   ---
-  duration_ms: 4.524406
+  duration_ms: 4.285041
   type: 'suite'
   ...
 # Subtest: garde SSRF
     # Subtest: bloque IP privées littérales et hôtes résolvant en privé, accepte une IP publique
     ok 1 - bloque IP privées littérales et hôtes résolvant en privé, accepte une IP publique
       ---
-      duration_ms: 65.39253
+      duration_ms: 26.411646
       type: 'test'
       ...
     1..1
 ok 26 - garde SSRF
   ---
-  duration_ms: 66.132313
+  duration_ms: 27.132524
   type: 'suite'
   ...
 # Subtest: dispatch webhooks
     # Subtest: matchWebhooks filtre par événement et wildcard
     ok 1 - matchWebhooks filtre par événement et wildcard
       ---
-      duration_ms: 9.8888
+      duration_ms: 1.780056
       type: 'test'
       ...
     # Subtest: livre avec signature, journalise, et enfile un retry sur HTTP 500
     ok 2 - livre avec signature, journalise, et enfile un retry sur HTTP 500
       ---
-      duration_ms: 233.485281
+      duration_ms: 221.943237
       type: 'test'
       ...
     # Subtest: compte delivered=1 sur HTTP 200 et aucun retry
     ok 3 - compte delivered=1 sur HTTP 200 et aucun retry
       ---
-      duration_ms: 4.716163
+      duration_ms: 5.221671
       type: 'test'
       ...
     1..3
 ok 27 - dispatch webhooks
   ---
-  duration_ms: 249.399983
+  duration_ms: 231.224671
   type: 'suite'
   ...
 # Subtest: HTTP webhooks admin
     # Subtest: CRUD + test + SSRF sur création (refus 127.0.0.1) + liste deliveries
     ok 1 - CRUD + test + SSRF sur création (refus 127.0.0.1) + liste deliveries
       ---
-      duration_ms: 94.964882
+      duration_ms: 170.060378
       type: 'test'
       ...
     1..1
 ok 28 - HTTP webhooks admin
   ---
-  duration_ms: 95.796269
+  duration_ms: 171.256875
   type: 'suite'
   ...
 # Subtest: expo-service (config + preview link)
     # Subtest: buildAppConfig : bundle ids + associatedDomains des domaines vérifiés
     ok 1 - buildAppConfig : bundle ids + associatedDomains des domaines vérifiés
       ---
-      duration_ms: 9.985913
+      duration_ms: 9.537264
       type: 'test'
       ...
     # Subtest: preview link signé : vérifié OK, expire, mauvaise signature refusée
     ok 2 - preview link signé : vérifié OK, expire, mauvaise signature refusée
       ---
-      duration_ms: 3.607878
+      duration_ms: 3.482434
       type: 'test'
       ...
     1..2
 ok 29 - expo-service (config + preview link)
   ---
-  duration_ms: 18.174905
+  duration_ms: 16.986405
   type: 'suite'
   ...
 # Subtest: protocole Expo Updates
     # Subtest: parse les en-têtes standard et sélectionne la bonne réponse
     ok 1 - parse les en-têtes standard et sélectionne la bonne réponse
       ---
-      duration_ms: 133.103242
+      duration_ms: 117.640465
       type: 'test'
       ...
     # Subtest: manifeste conforme : launchAsset + assets + extra, URL de bundle servie par le CMS
     ok 2 - manifeste conforme : launchAsset + assets + extra, URL de bundle servie par le CMS
       ---
-      duration_ms: 0.966347
+      duration_ms: 0.621367
       type: 'test'
       ...
     1..2
 ok 30 - protocole Expo Updates
   ---
-  duration_ms: 134.714939
+  duration_ms: 118.679653
   type: 'suite'
   ...
 # Subtest: SDUI (sérialiseur déclaratif Expo)
     # Subtest: sérialise en arbre Screen avec composants natifs et filtre platforms
     ok 1 - sérialise en arbre Screen avec composants natifs et filtre platforms
       ---
-      duration_ms: 2.239008
+      duration_ms: 1.287787
       type: 'test'
       ...
     1..1
 ok 31 - SDUI (sérialiseur déclaratif Expo)
   ---
-  duration_ms: 2.661359
+  duration_ms: 1.535225
   type: 'suite'
   ...
 # Subtest: HTTP hub Expo
     # Subtest: CRUD app + releases + rollback 1 clic + config + updates + preview-link
     ok 1 - CRUD app + releases + rollback 1 clic + config + updates + preview-link
       ---
-      duration_ms: 113.268609
+      duration_ms: 107.131139
       type: 'test'
       ...
     1..1
 ok 32 - HTTP hub Expo
   ---
-  duration_ms: 114.475273
+  duration_ms: 108.069488
   type: 'suite'
   ...
 # Subtest: Chantier 8 — service de locales
     # Subtest: locales activées, chaîne de fallback (cycle coupé), préfixe de route
     ok 1 - locales activées, chaîne de fallback (cycle coupé), préfixe de route
       ---
-      duration_ms: 8.616525
+      duration_ms: 23.117493
       type: 'test'
       ...
     1..1
 ok 33 - Chantier 8 — service de locales
   ---
-  duration_ms: 11.755027
+  duration_ms: 29.798883
   type: 'suite'
   ...
 # Subtest: Chantier 8 — routage par préfixe de locale
     # Subtest: render resolve : /en/hello, ?locale=en et défaut fr
     ok 1 - render resolve : /en/hello, ?locale=en et défaut fr
       ---
-      duration_ms: 311.371555
+      duration_ms: 257.164118
       type: 'test'
       ...
     # Subtest: findOne repli sur la chaîne de fallback (en -> fr), locale non activée -> null
     ok 2 - findOne repli sur la chaîne de fallback (en -> fr), locale non activée -> null
       ---
-      duration_ms: 31.735896
+      duration_ms: 14.352395
       type: 'test'
       ...
     1..2
 ok 34 - Chantier 8 — routage par préfixe de locale
   ---
-  duration_ms: 343.758763
+  duration_ms: 272.20754
   type: 'suite'
   ...
 # Subtest: Chantier 8 — traduction (MCP cms_translate_document_blueprint)
     # Subtest: buildTranslatedData : localisés remplacés, non localisés partagés
     ok 1 - buildTranslatedData : localisés remplacés, non localisés partagés
       ---
-      duration_ms: 3.896057
+      duration_ms: 3.637574
       type: 'test'
       ...
     # Subtest: translateDocumentDraft crée un brouillon en locale cible + émet document.translated
     ok 2 - translateDocumentDraft crée un brouillon en locale cible + émet document.translated
       ---
-      duration_ms: 26.487405
+      duration_ms: 8.577386
       type: 'test'
       ...
     # Subtest: appel via callMcpTool (outil enregistré)
     ok 3 - appel via callMcpTool (outil enregistré)
       ---
-      duration_ms: 9.55655
+      duration_ms: 8.522287
       type: 'test'
       ...
     1..3
 ok 35 - Chantier 8 — traduction (MCP cms_translate_document_blueprint)
   ---
-  duration_ms: 42.798097
+  duration_ms: 22.295299
   type: 'suite'
   ...
 # Subtest: Chantier 8 — route REST translate
     # Subtest: POST /translate crée un brouillon en locale cible (201), 400 si locale non activée
     ok 1 - POST /translate crée un brouillon en locale cible (201), 400 si locale non activée
       ---
-      duration_ms: 26.941159
+      duration_ms: 25.53416
       type: 'test'
       ...
     1..1
 ok 36 - Chantier 8 — route REST translate
   ---
-  duration_ms: 27.799374
+  duration_ms: 26.399624
   type: 'suite'
   ...
 # Subtest: Chantier 7 — signature SigV4
     # Subtest: déterministe, format AWS4-HMAC-SHA256, sensible au payload
     ok 1 - déterministe, format AWS4-HMAC-SHA256, sensible au payload
       ---
-      duration_ms: 20.346237
+      duration_ms: 14.892131
       type: 'test'
       ...
     1..1
 ok 37 - Chantier 7 — signature SigV4
   ---
-  duration_ms: 27.80163
+  duration_ms: 19.815993
   type: 'suite'
   ...
 # Subtest: Chantier 7 — S3CompatibleDriver
     # Subtest: PUT path-style signé, GET renvoie le buffer, 404 -> STORAGE_NOT_FOUND, DELETE ok
     ok 1 - PUT path-style signé, GET renvoie le buffer, 404 -> STORAGE_NOT_FOUND, DELETE ok
       ---
-      duration_ms: 260.38352
+      duration_ms: 199.151067
       type: 'test'
       ...
     1..1
 ok 38 - Chantier 7 — S3CompatibleDriver
   ---
-  duration_ms: 261.139989
+  duration_ms: 199.769903
   type: 'suite'
   ...
 # Subtest: Chantier 7 — transformateur sharp + presets
     # Subtest: resolveTransform fusionne preset et query, valide presets et dimensions
     ok 1 - resolveTransform fusionne preset et query, valide presets et dimensions
       ---
-      duration_ms: 22.620424
+      duration_ms: 24.009324
       type: 'test'
       ...
     # Subtest: transformBuffer recadre selon le point focal (cover) et convertit le format
     ok 2 - transformBuffer recadre selon le point focal (cover) et convertit le format
       ---
-      duration_ms: 287.503047
+      duration_ms: 270.195339
       type: 'test'
       ...
     # Subtest: variantes mises en cache disque sous CMS_MEDIA_DIR/variants
     ok 3 - variantes mises en cache disque sous CMS_MEDIA_DIR/variants
       ---
-      duration_ms: 30.005794
+      duration_ms: 22.119916
       type: 'test'
       ...
     1..3
 ok 39 - Chantier 7 — transformateur sharp + presets
   ---
-  duration_ms: 341.710546
+  duration_ms: 318.424558
   type: 'suite'
   ...
 # Subtest: Chantier 7 — routes transform + focal
     # Subtest: GET transform (miss puis hit cache, immutable) + PATCH focal 0..1
     ok 1 - GET transform (miss puis hit cache, immutable) + PATCH focal 0..1
       ---
-      duration_ms: 232.069849
+      duration_ms: 219.775352
       type: 'test'
       ...
     1..1
 ok 40 - Chantier 7 — routes transform + focal
   ---
-  duration_ms: 233.729251
+  duration_ms: 222.242314
   type: 'suite'
   ...
 # Subtest: Chantier 7 — liste médias (DAM)
     # Subtest: GET /api/v1/cms/:site/media renvoie les médias du site
     ok 1 - GET /api/v1/cms/:site/media renvoie les médias du site
       ---
-      duration_ms: 55.636599
+      duration_ms: 29.812839
       type: 'test'
       ...
     1..1
 ok 41 - Chantier 7 — liste médias (DAM)
   ---
-  duration_ms: 56.721389
+  duration_ms: 30.869248
   type: 'suite'
   ...
 # Subtest: Phase 5 — médias (stockage + service + routes)
     # Subtest: safeResolve bloque le path traversal, storageKey n’utilise jamais le nom d’origine
     ok 1 - safeResolve bloque le path traversal, storageKey n’utilise jamais le nom d’origine
       ---
-      duration_ms: 70.094247
+      duration_ms: 63.783523
       type: 'test'
       ...
     # Subtest: upload accepte une image, rejette MIME non autorisé (400) et fichier trop gros (413), enqueue le job
     ok 2 - upload accepte une image, rejette MIME non autorisé (400) et fichier trop gros (413), enqueue le job
       ---
-      duration_ms: 50.359285
+      duration_ms: 43.832557
       type: 'test'
       ...
     # Subtest: routes HTTP : POST multipart 201, GET fiche, DELETE soft-delete
     ok 3 - routes HTTP : POST multipart 201, GET fiche, DELETE soft-delete
       ---
-      duration_ms: 619.449004
+      duration_ms: 456.720287
       type: 'test'
       ...
     1..3
 ok 42 - Phase 5 — médias (stockage + service + routes)
   ---
-  duration_ms: 748.880817
+  duration_ms: 573.538889
   type: 'suite'
   ...
 # Subtest: generateOpenApi (OpenAPI 3.1 complet)
     # Subtest: expose les routes système et génère les schémas JSON par entité
     ok 1 - expose les routes système et génère les schémas JSON par entité
       ---
-      duration_ms: 58.371649
+      duration_ms: 8.394026
       type: 'test'
       ...
     1..1
 ok 43 - generateOpenApi (OpenAPI 3.1 complet)
   ---
-  duration_ms: 73.671198
+  duration_ms: 11.85275
   type: 'suite'
   ...
 # Subtest: Phase 4 lot 4.3 — registre de plugins (D15)
     # Subtest: parseEnabledPlugins + loadEnabledPlugins : builtin forms, inconnu rejeté, path: chargé
     ok 1 - parseEnabledPlugins + loadEnabledPlugins : builtin forms, inconnu rejeté, path: chargé
       ---
-      duration_ms: 21.555823
+      duration_ms: 21.023619
       type: 'test'
       ...
     # Subtest: collecteurs : slots Studio, outils MCP, workers du plugin forms
     ok 2 - collecteurs : slots Studio, outils MCP, workers du plugin forms
       ---
-      duration_ms: 9.146275
+      duration_ms: 2.266904
       type: 'test'
       ...
     1..2
 ok 44 - Phase 4 lot 4.3 — registre de plugins (D15)
   ---
-  duration_ms: 44.599154
+  duration_ms: 27.720956
   type: 'suite'
   ...
 # Subtest: Phase 4 lot 4.3 — plugin forms (D12) : service anti-spam
     # Subtest: validation, honeypot, rate-limit, soumission valide + événement
     ok 1 - validation, honeypot, rate-limit, soumission valide + événement
       ---
-      duration_ms: 8.085648
+      duration_ms: 30.493863
       type: 'test'
       ...
     1..1
 ok 45 - Phase 4 lot 4.3 — plugin forms (D12) : service anti-spam
   ---
-  duration_ms: 8.508433
+  duration_ms: 30.868821
   type: 'suite'
   ...
 # Subtest: Phase 4 lot 4.3 — routes + MCP + listing plugins (D15/D12)
     # Subtest: soumission publique 201, admin forms CRUD, /api/v1/plugins, MCP plugin tools
     ok 1 - soumission publique 201, admin forms CRUD, /api/v1/plugins, MCP plugin tools
       ---
-      duration_ms: 461.213481
+      duration_ms: 224.701729
       type: 'test'
       ...
     1..1
 ok 46 - Phase 4 lot 4.3 — routes + MCP + listing plugins (D15/D12)
   ---
-  duration_ms: 461.741104
+  duration_ms: 225.230988
   type: 'suite'
   ...
 # Subtest: Phase 4 lot 4.2 — embeddings (D14)
     # Subtest: mockEmbed déterministe, normé, cosinus significatif sur les tokens communs
     ok 1 - mockEmbed déterministe, normé, cosinus significatif sur les tokens communs
       ---
-      duration_ms: 17.2044
+      duration_ms: 11.214347
       type: 'test'
       ...
     # Subtest: createEmbedder : mock par défaut, openai sans clé rejeté, isEmbeddingEnabled
     ok 2 - createEmbedder : mock par défaut, openai sans clé rejeté, isEmbeddingEnabled
       ---
-      duration_ms: 3.199098
+      duration_ms: 2.034807
       type: 'test'
       ...
     # Subtest: rrfScore : somme des 1/(k+rang)
     ok 3 - rrfScore : somme des 1/(k+rang)
       ---
-      duration_ms: 1.496024
+      duration_ms: 1.102418
       type: 'test'
       ...
     1..3
 ok 47 - Phase 4 lot 4.2 — embeddings (D14)
   ---
-  duration_ms: 28.345359
+  duration_ms: 19.299037
   type: 'suite'
   ...
 # Subtest: Phase 4 lot 4.2 — hybridSearch RRF (D14)
     # Subtest: fusionne hit lexical + hit sémantique, hydrate le sémantique pur, exclut les brouillons
     ok 1 - fusionne hit lexical + hit sémantique, hydrate le sémantique pur, exclut les brouillons
       ---
-      duration_ms: 83.361629
+      duration_ms: 39.453467
       type: 'test'
       ...
     1..1
 ok 48 - Phase 4 lot 4.2 — hybridSearch RRF (D14)
   ---
-  duration_ms: 84.931726
+  duration_ms: 40.182142
   type: 'suite'
   ...
 # Subtest: Phase 4 lot 4.2 — route sémantique + RBAC (D14)
     # Subtest: 401 sans token, 404 site inconnu, 200 avec filtrage des champs interdits
     ok 1 - 401 sans token, 404 site inconnu, 200 avec filtrage des champs interdits
       ---
-      duration_ms: 311.538301
+      duration_ms: 222.326488
       type: 'test'
       ...
     1..1
 ok 49 - Phase 4 lot 4.2 — route sémantique + RBAC (D14)
   ---
-  duration_ms: 312.373343
+  duration_ms: 222.690906
   type: 'suite'
   ...
 # Subtest: Phase 4 lot 4.2 — MCP cms_semantic_search + cms_blueprint_diff (D14/D03)
     # Subtest: cms_semantic_search retourne les hits RRF
     ok 1 - cms_semantic_search retourne les hits RRF
       ---
-      duration_ms: 19.620104
+      duration_ms: 11.67101
       type: 'test'
       ...
     # Subtest: cms_blueprint_diff : create + delete destructif avec warning
     ok 2 - cms_blueprint_diff : create + delete destructif avec warning
       ---
-      duration_ms: 45.880733
+      duration_ms: 22.529823
       type: 'test'
       ...
     1..2
 ok 50 - Phase 4 lot 4.2 — MCP cms_semantic_search + cms_blueprint_diff (D14/D03)
   ---
-  duration_ms: 68.603214
+  duration_ms: 35.762051
   type: 'suite'
   ...
 # Subtest: Phase 4 lot 4.2 — diffBlueprints unitaire
     # Subtest: create/update/delete/unchanged + alertes destructives
     ok 1 - create/update/delete/unchanged + alertes destructives
       ---
-      duration_ms: 2.265016
+      duration_ms: 1.64304
       type: 'test'
       ...
     1..1
 ok 51 - Phase 4 lot 4.2 — diffBlueprints unitaire
   ---
-  duration_ms: 2.777084
+  duration_ms: 2.047842
   type: 'suite'
   ...
 # Subtest: Phase 3 lot 3.3 — Content Releases atomiques (D11)
     # Subtest: création + ajout d’items (snapshot) + publish atomique + rollback atomique
     ok 1 - création + ajout d’items (snapshot) + publish atomique + rollback atomique
       ---
-      duration_ms: 89.856113
+      duration_ms: 63.919191
       type: 'test'
       ...
     # Subtest: routes : CRUD + publish + rollback + schedule (enqueue) + preview render ?releaseId= avec token
     ok 2 - routes : CRUD + publish + rollback + schedule (enqueue) + preview render ?releaseId= avec token
       ---
-      duration_ms: 244.329011
+      duration_ms: 245.932234
       type: 'test'
       ...
     1..2
 ok 52 - Phase 3 lot 3.3 — Content Releases atomiques (D11)
   ---
-  duration_ms: 345.25124
+  duration_ms: 318.887753
   type: 'suite'
   ...
 # Subtest: Phase 3 lot 3.2 — Rich-Text AST (D09)
     # Subtest: validateRichtextAst : doc valide, marques/niveaux/refs contrôlés
     ok 1 - validateRichtextAst : doc valide, marques/niveaux/refs contrôlés
       ---
-      duration_ms: 5.171831
+      duration_ms: 5.165857
       type: 'test'
       ...
     # Subtest: extractRichtextRefs : docRef interne + mediaId image
     ok 2 - extractRichtextRefs : docRef interne + mediaId image
       ---
-      duration_ms: 5.307313
+      duration_ms: 5.579468
       type: 'test'
       ...
     # Subtest: richtextToSdui : AST → nœud SDUI RichTextBlock, sinon null
     ok 3 - richtextToSdui : AST → nœud SDUI RichTextBlock, sinon null
       ---
-      duration_ms: 1.062663
+      duration_ms: 1.18484
       type: 'test'
       ...
     # Subtest: service documents : AST valide accepté, AST invalide et lien mort rejetés
     ok 4 - service documents : AST valide accepté, AST invalide et lien mort rejetés
       ---
-      duration_ms: 45.320056
+      duration_ms: 35.547504
       type: 'test'
       ...
     1..4
 ok 53 - Phase 3 lot 3.2 — Rich-Text AST (D09)
   ---
-  duration_ms: 62.382153
+  duration_ms: 53.213437
   type: 'suite'
   ...
 # Subtest: Phase 1 — admin sites & schema (routes HTTP)
     # Subtest: crée un site puis 3 entités reliées avec champ inverse auto (categorie.articles)
     ok 1 - crée un site puis 3 entités reliées avec champ inverse auto (categorie.articles)
       ---
-      duration_ms: 319.493558
+      duration_ms: 255.860486
       type: 'test'
       ...
     1..1
 ok 54 - Phase 1 — admin sites & schema (routes HTTP)
   ---
-  duration_ms: 326.56603
+  duration_ms: 261.404214
   type: 'suite'
   ...
 # Subtest: Phase 1 — compilation Zod dynamique
     # Subtest: accepte un payload valide, rejette champ requis manquant, geo hors bornes, uid invalide
     ok 1 - accepte un payload valide, rejette champ requis manquant, geo hors bornes, uid invalide
       ---
-      duration_ms: 31.968994
+      duration_ms: 23.326986
       type: 'test'
       ...
     # Subtest: invalide le cache SchemaRegistry après ajout d’un champ
     ok 2 - invalide le cache SchemaRegistry après ajout d’un champ
       ---
-      duration_ms: 4.659451
+      duration_ms: 3.2598
       type: 'test'
       ...
     1..2
 ok 55 - Phase 1 — compilation Zod dynamique
   ---
-  duration_ms: 37.699964
+  duration_ms: 27.266946
   type: 'suite'
   ...
 # Subtest: générateur de SDK TypeScript
     # Subtest: pascalCase convertit les uid
     ok 1 - pascalCase convertit les uid
       ---
-      duration_ms: 6.365009
+      duration_ms: 3.234751
       type: 'test'
       ...
     # Subtest: génère interfaces par entité + client fetch compatible Web/Expo
     ok 2 - génère interfaces par entité + client fetch compatible Web/Expo
       ---
-      duration_ms: 2.336648
+      duration_ms: 1.726342
       type: 'test'
       ...
     # Subtest: GET /api/v1/ai/sdk/:siteSlug renvoie le SDK (404 si site inconnu)
     ok 3 - GET /api/v1/ai/sdk/:siteSlug renvoie le SDK (404 si site inconnu)
       ---
-      duration_ms: 219.838957
+      duration_ms: 202.348942
       type: 'test'
       ...
     1..3
 ok 56 - générateur de SDK TypeScript
   ---
-  duration_ms: 234.54834
+  duration_ms: 211.865338
   type: 'suite'
   ...
 # Subtest: Live Preview SSE
     # Subtest: isPreviewEvent filtre les événements du canal
     ok 1 - isPreviewEvent filtre les événements du canal
       ---
-      duration_ms: 0.837569
+      duration_ms: 1.129585
       type: 'test'
       ...
     # Subtest: flux SSE : heartbeat puis preview.updated du bon site uniquement, 401 sans token quand exigé
     ok 2 - flux SSE : heartbeat puis preview.updated du bon site uniquement, 401 sans token quand exigé
       ---
-      duration_ms: 66.61486
+      duration_ms: 49.450293
       type: 'test'
       ...
     1..2
 ok 57 - Live Preview SSE
   ---
-  duration_ms: 68.718724
+  duration_ms: 52.350189
   type: 'suite'
   ...
 # Subtest: Phase 4 lot 4.1 — source maps SDUI (D10)
     # Subtest: rsSourceOf : entityUid:docId:field:locale
     ok 1 - rsSourceOf : entityUid:docId:field:locale
       ---
-      duration_ms: 6.424257
+      duration_ms: 3.715503
       type: 'test'
       ...
     # Subtest: toSdui sans sourceMap : aucun data-rs-source
     ok 2 - toSdui sans sourceMap : aucun data-rs-source
       ---
-      duration_ms: 8.997928
+      duration_ms: 5.220299
       type: 'test'
       ...
     # Subtest: toSdui avec sourceMap : marqueurs sur DetailBlock + champs du document
     ok 3 - toSdui avec sourceMap : marqueurs sur DetailBlock + champs du document
       ---
-      duration_ms: 1.450036
+      duration_ms: 1.190546
       type: 'test'
       ...
     # Subtest: route : sourceMap=1 → 401 sans token, 200 + marqueurs avec x-preview-token
     ok 4 - route : sourceMap=1 → 401 sans token, 200 + marqueurs avec x-preview-token
       ---
-      duration_ms: 177.302355
+      duration_ms: 158.607306
       type: 'test'
       ...
     1..4
 ok 58 - Phase 4 lot 4.1 — source maps SDUI (D10)
   ---
-  duration_ms: 201.328708
+  duration_ms: 173.408949
   type: 'suite'
   ...
 # Subtest: Phase 2 — redirect-service (unitaire)
     # Subtest: normalizeRedirectPath + compileSource (exact, wildcard, regex) + applyTarget
     ok 1 - normalizeRedirectPath + compileSource (exact, wildcard, regex) + applyTarget
       ---
-      duration_ms: 3.429987
+      duration_ms: 11.426553
       type: 'test'
       ...
     # Subtest: matchRedirect : exact prioritaire, wildcard, 410
     ok 2 - matchRedirect : exact prioritaire, wildcard, 410
       ---
-      duration_ms: 2.575208
+      duration_ms: 5.036549
       type: 'test'
       ...
     # Subtest: resolveChain : chaîne A→B→final, boucle → 508, 410, compteur de hits
     ok 3 - resolveChain : chaîne A→B→final, boucle → 508, 410, compteur de hits
       ---
-      duration_ms: 23.47914
+      duration_ms: 22.95889
       type: 'test'
       ...
     # Subtest: validateRedirectInput : statut et chemins requis
     ok 4 - validateRedirectInput : statut et chemins requis
       ---
-      duration_ms: 1.100735
+      duration_ms: 2.54222
       type: 'test'
       ...
     1..4
 ok 59 - Phase 2 — redirect-service (unitaire)
   ---
-  duration_ms: 33.243641
+  duration_ms: 53.143791
   type: 'suite'
   ...
 # Subtest: Phase 2 — robots.txt & métadonnées SEO
     # Subtest: buildRobots : disallow API/studio + sitemap ; staging tout bloqué
     ok 1 - buildRobots : disallow API/studio + sitemap ; staging tout bloqué
       ---
-      duration_ms: 1.341874
+      duration_ms: 2.590952
       type: 'test'
       ...
     # Subtest: buildSeoMeta : article (doc) vs page, canonical préfixée, hreflang, JSON-LD
     ok 2 - buildSeoMeta : article (doc) vs page, canonical préfixée, hreflang, JSON-LD
       ---
-      duration_ms: 1.69872
+      duration_ms: 3.26267
       type: 'test'
       ...
     1..2
 ok 60 - Phase 2 — robots.txt & métadonnées SEO
   ---
-  duration_ms: 3.644131
+  duration_ms: 7.20967
   type: 'suite'
   ...
 # Subtest: Phase 2 — sitemap hreflang
     # Subtest: avec hreflangFor : xmlns:xhtml + xhtml:link, brouillon exclu
     ok 1 - avec hreflangFor : xmlns:xhtml + xhtml:link, brouillon exclu
       ---
-      duration_ms: 2.205745
+      duration_ms: 4.429422
       type: 'test'
       ...
     # Subtest: sans hreflangFor : pas de xhtml
     ok 2 - sans hreflangFor : pas de xhtml
       ---
-      duration_ms: 0.62182
+      duration_ms: 1.827216
       type: 'test'
       ...
     1..2
 ok 61 - Phase 2 — sitemap hreflang
   ---
-  duration_ms: 3.797807
+  duration_ms: 9.025773
   type: 'suite'
   ...
 # Subtest: Phase 2 — rate-limit v2 & métriques Prometheus
     # Subtest: mémoire : fenêtre glissante puis blocage avec retryAfterSec ; env sans REDIS_URL → mémoire
     ok 1 - mémoire : fenêtre glissante puis blocage avec retryAfterSec ; env sans REDIS_URL → mémoire
       ---
-      duration_ms: 2.295414
+      duration_ms: 4.748224
       type: 'test'
       ...
     # Subtest: redis (Lua) via client factice + profils
     ok 2 - redis (Lua) via client factice + profils
       ---
-      duration_ms: 2.192831
+      duration_ms: 3.371854
       type: 'test'
       ...
     # Subtest: métriques : compteur + rendu Prometheus
     ok 3 - métriques : compteur + rendu Prometheus
       ---
-      duration_ms: 1.069725
+      duration_ms: 1.688239
       type: 'test'
       ...
     1..3
 ok 62 - Phase 2 — rate-limit v2 & métriques Prometheus
   ---
-  duration_ms: 6.107476
+  duration_ms: 10.907685
   type: 'suite'
   ...
 # Subtest: Phase 2 — routes SEO, health & auto-301
     # Subtest: CRUD admin redirects + validation 400
     ok 1 - CRUD admin redirects + validation 400
       ---
-      duration_ms: 224.316778
+      duration_ms: 423.389553
       type: 'test'
       ...
     # Subtest: PATCH admin redirect : met à jour cible/statut, normalise les chemins, 400 si statut invalide
     ok 2 - PATCH admin redirect : met à jour cible/statut, normalise les chemins, 400 si statut invalide
       ---
-      duration_ms: 26.660418
+      duration_ms: 49.29263
       type: 'test'
       ...
     # Subtest: robots.txt public + résolution /redirect (301 Location, 410, null)
     ok 3 - robots.txt public + résolution /redirect (301 Location, 410, null)
       ---
-      duration_ms: 14.695189
+      duration_ms: 20.558444
       type: 'test'
       ...
     # Subtest: render resolve suit la redirection + sitemap.xml hreflang + sondes health/metrics
     ok 4 - render resolve suit la redirection + sitemap.xml hreflang + sondes health/metrics
       ---
-      duration_ms: 30.807654
+      duration_ms: 19.879044
       type: 'test'
       ...
     # Subtest: changement de slug publié → redirection 301 auto (sans doublon)
     ok 5 - changement de slug publié → redirection 301 auto (sans doublon)
       ---
-      duration_ms: 35.165815
+      duration_ms: 36.968806
       type: 'test'
       ...
     1..5
 ok 63 - Phase 2 — routes SEO, health & auto-301
   ---
-  duration_ms: 332.75683
+  duration_ms: 551.710898
   type: 'suite'
   ...
 # Subtest: Phase 2 lot 2.1 — SSR/ISR HTML (D06)
     # Subtest: GET /s/demo/hello renvoie un HTML complet SEO (title, meta, OG, canonical, hreflang, JSON-LD, __rs-data)
     ok 1 - GET /s/demo/hello renvoie un HTML complet SEO (title, meta, OG, canonical, hreflang, JSON-LD, __rs-data)
       ---
-      duration_ms: 264.213364
+      duration_ms: 333.867515
       type: 'test'
       ...
     # Subtest: page entity_detail : contenu sémantique + JSON-LD Article
     ok 2 - page entity_detail : contenu sémantique + JSON-LD Article
       ---
-      duration_ms: 17.462827
+      duration_ms: 10.104474
       type: 'test'
       ...
     # Subtest: ISR : cache HTML servi, puis invalidé par tag site (re-rendu)
     ok 3 - ISR : cache HTML servi, puis invalidé par tag site (re-rendu)
       ---
-      duration_ms: 23.848533
+      duration_ms: 11.615837
       type: 'test'
       ...
     # Subtest: ETag/304, redirection 301 sur /s/*, 404 HTML, préfixe de locale
     ok 4 - ETag/304, redirection 301 sur /s/*, 404 HTML, préfixe de locale
       ---
-      duration_ms: 28.767146
+      duration_ms: 16.403391
       type: 'test'
       ...
     # Subtest: renderPageHtml/renderNotFoundHtml unitaires (échappement HTML)
     ok 5 - renderPageHtml/renderNotFoundHtml unitaires (échappement HTML)
       ---
-      duration_ms: 2.320101
+      duration_ms: 1.3783
       type: 'test'
       ...
     1..5
 ok 64 - Phase 2 lot 2.1 — SSR/ISR HTML (D06)
   ---
-  duration_ms: 343.771144
+  duration_ms: 383.630432
   type: 'suite'
   ...
 # Subtest: POST /api/v1/admin/sites/:slug/views — payload Studio (régression 400)
     # Subtest: accepte cardTemplateUid: '' (aucune carte liée) — payload exact de l'écran Vues
     ok 1 - accepte cardTemplateUid: '' (aucune carte liée) — payload exact de l'écran Vues
       ---
-      duration_ms: 244.238375
+      duration_ms: 269.903414
       type: 'test'
       ...
     # Subtest: accepte un cardTemplateUid valide (slug de carte)
     ok 2 - accepte un cardTemplateUid valide (slug de carte)
       ---
-      duration_ms: 11.489455
+      duration_ms: 7.470194
       type: 'test'
       ...
     # Subtest: rejette toujours un cardTemplateUid invalide (400 VALIDATION_ERROR)
     ok 3 - rejette toujours un cardTemplateUid invalide (400 VALIDATION_ERROR)
       ---
-      duration_ms: 14.482442
+      duration_ms: 7.901967
       type: 'test'
       ...
     1..3
 ok 65 - POST /api/v1/admin/sites/:slug/views — payload Studio (régression 400)
   ---
-  duration_ms: 276.812939
+  duration_ms: 294.002013
   type: 'suite'
   ...
 # Subtest: Intégration PostgreSQL (migrations, filter-sql, relations, domaines)
 ok 66 - Intégration PostgreSQL (migrations, filter-sql, relations, domaines) # SKIP DATABASE_URL requis (compose.test.yaml / CI)
   ---
-  duration_ms: 7.089506
+  duration_ms: 6.862592
   type: 'suite'
   ...
 1..66
@@ -1539,7 +1539,7 @@ ok 66 - Intégration PostgreSQL (migrations, filter-sql, relations, domaines) # 
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 16080.853466
+# duration_ms 15007.08852
 
 [1;36m▶ Tests unitaires harvester[0m
 
@@ -1551,217 +1551,217 @@ TAP version 13
     # Subtest: lit PNG, GIF et JPEG (marqueurs SOF)
     ok 1 - lit PNG, GIF et JPEG (marqueurs SOF)
       ---
-      duration_ms: 6.095736
+      duration_ms: 5.290986
       type: 'test'
       ...
     1..1
 ok 1 - image-size
   ---
-  duration_ms: 8.669109
+  duration_ms: 7.33107
   type: 'suite'
   ...
 # Subtest: media-processor worker (logique pure)
     # Subtest: met à jour dimensions + variantes, ignore un média supprimé (idempotent)
     ok 1 - met à jour dimensions + variantes, ignore un média supprimé (idempotent)
       ---
-      duration_ms: 0.79101
+      duration_ms: 1.159997
       type: 'test'
       ...
     1..1
 ok 2 - media-processor worker (logique pure)
   ---
-  duration_ms: 1.078865
+  duration_ms: 1.568997
   type: 'suite'
   ...
 # Subtest: scheduled-publish worker (logique pure)
     # Subtest: publie uniquement si toujours scheduled et non supprimé, avec révision system
     ok 1 - publie uniquement si toujours scheduled et non supprimé, avec révision system
       ---
-      duration_ms: 0.987132
+      duration_ms: 1.09954
       type: 'test'
       ...
     # Subtest: unpublish programmé repasse en draft avec révision, et ne touche pas un brouillon
     ok 2 - unpublish programmé repasse en draft avec révision, et ne touche pas un brouillon
       ---
-      duration_ms: 0.774434
+      duration_ms: 0.746499
       type: 'test'
       ...
     1..2
 ok 3 - scheduled-publish worker (logique pure)
   ---
-  duration_ms: 2.035638
+  duration_ms: 2.152597
   type: 'suite'
   ...
 # Subtest: webhook-deliver worker (logique pure)
     # Subtest: livre signé (HMAC vérifiable) et journalise, retry si HTTP 500 et attempt < 5
     ok 1 - livre signé (HMAC vérifiable) et journalise, retry si HTTP 500 et attempt < 5
       ---
-      duration_ms: 62.159718
+      duration_ms: 73.989884
       type: 'test'
       ...
     # Subtest: échec définitif (attempt = 5, HTTP 500) → entrée DLQ, aucun retry
     ok 2 - échec définitif (attempt = 5, HTTP 500) → entrée DLQ, aucun retry
       ---
-      duration_ms: 1.199718
+      duration_ms: 1.511335
       type: 'test'
       ...
     # Subtest: échec réseau définitif (exception) → entrée DLQ avec message
     ok 3 - échec réseau définitif (exception) → entrée DLQ avec message
       ---
-      duration_ms: 1.044684
+      duration_ms: 1.228088
       type: 'test'
       ...
     # Subtest: ne retry pas au-delà de 5 tentatives et ignore un webhook désactivé
     ok 4 - ne retry pas au-delà de 5 tentatives et ignore un webhook désactivé
       ---
-      duration_ms: 0.679525
+      duration_ms: 0.580855
       type: 'test'
       ...
     1..4
 ok 4 - webhook-deliver worker (logique pure)
   ---
-  duration_ms: 65.585763
+  duration_ms: 77.852993
   type: 'suite'
   ...
 # Subtest: cms-sink
     # Subtest: upsert idempotent par (site, entity, source, externalId) + linkChildren
     ok 1 - upsert idempotent par (site, entity, source, externalId) + linkChildren
       ---
-      duration_ms: 1.087891
+      duration_ms: 1.445939
       type: 'test'
       ...
     1..1
 ok 5 - cms-sink
   ---
-  duration_ms: 1.575491
+  duration_ms: 2.165663
   type: 'suite'
   ...
 # Subtest: embed-mock
     # Subtest: déterministe, normé, cosinus(v,v) = 1
     ok 1 - déterministe, normé, cosinus(v,v) = 1
       ---
-      duration_ms: 5.639998
+      duration_ms: 6.157053
       type: 'test'
       ...
     1..1
 ok 6 - embed-mock
   ---
-  duration_ms: 8.435914
+  duration_ms: 8.917401
   type: 'suite'
   ...
 # Subtest: chunkText
     # Subtest: découpe par mots selon la taille, texte court inchangé
     ok 1 - découpe par mots selon la taille, texte court inchangé
       ---
-      duration_ms: 0.563766
+      duration_ms: 0.762649
       type: 'test'
       ...
     1..1
 ok 7 - chunkText
   ---
-  duration_ms: 0.746662
+  duration_ms: 0.991401
   type: 'suite'
   ...
 # Subtest: indexDocument / deindexDocument
     # Subtest: indexe les chunks d’un document publié (delete puis upsert)
     ok 1 - indexe les chunks d’un document publié (delete puis upsert)
       ---
-      duration_ms: 1.092772
+      duration_ms: 1.413162
       type: 'test'
       ...
     # Subtest: ignore un brouillon ou un site incohérent
     ok 2 - ignore un brouillon ou un site incohérent
       ---
-      duration_ms: 0.410198
+      duration_ms: 0.48666
       type: 'test'
       ...
     # Subtest: deindexDocument supprime les chunks du document
     ok 3 - deindexDocument supprime les chunks du document
       ---
-      duration_ms: 0.307935
+      duration_ms: 0.374622
       type: 'test'
       ...
     1..3
 ok 8 - indexDocument / deindexDocument
   ---
-  duration_ms: 2.229284
+  duration_ms: 2.838236
   type: 'suite'
   ...
 # Subtest: runEmbeddingJob (worker cms-embedding-index)
     # Subtest: dispatch index / deindex selon le nom du job
     ok 1 - dispatch index / deindex selon le nom du job
       ---
-      duration_ms: 0.81215
+      duration_ms: 1.018274
       type: 'test'
       ...
     1..1
 ok 9 - runEmbeddingJob (worker cms-embedding-index)
   ---
-  duration_ms: 1.262876
+  duration_ms: 1.563076
   type: 'suite'
   ...
 # Subtest: queue-manager
     # Subtest: sanitizes colons from queueName and keeps jobId collision-free
     ok 1 - sanitizes colons from queueName and keeps jobId collision-free
       ---
-      duration_ms: 2.04962
+      duration_ms: 2.385242
       type: 'test'
       ...
     1..1
 ok 10 - queue-manager
   ---
-  duration_ms: 4.266942
+  duration_ms: 5.068122
   type: 'suite'
   ...
 # Subtest: http-client
     # Subtest: parses Retry-After seconds and HTTP dates safely
     ok 1 - parses Retry-After seconds and HTTP dates safely
       ---
-      duration_ms: 1.11547
+      duration_ms: 1.374861
       type: 'test'
       ...
     # Subtest: retries 408/503 but fails fast on 404, 429, bad JSON, invalid protocol and caller abort
     ok 2 - retries 408/503 but fails fast on 404, 429, bad JSON, invalid protocol and caller abort
       ---
-      duration_ms: 390.234975
+      duration_ms: 288.457335
       type: 'test'
       ...
     1..2
 ok 11 - http-client
   ---
-  duration_ms: 391.767224
+  duration_ms: 290.261573
   type: 'suite'
   ...
 # Subtest: adapter validation & redis config
     # Subtest: validates base URLs and RawPlaceSchema bounds
     ok 1 - validates base URLs and RawPlaceSchema bounds
       ---
-      duration_ms: 4.009956
+      duration_ms: 6.923036
       type: 'test'
       ...
     1..1
 ok 12 - adapter validation & redis config
   ---
-  duration_ms: 4.156482
+  duration_ms: 7.220362
   type: 'suite'
   ...
 # Subtest: release-publish (D11, worker harvester)
     # Subtest: publie atomiquement : previous sauvegardé, snapshots appliqués, release publiée, 1 transaction
     ok 1 - publie atomiquement : previous sauvegardé, snapshots appliqués, release publiée, 1 transaction
       ---
-      duration_ms: 4.974658
+      duration_ms: 14.049907
       type: 'test'
       ...
     # Subtest: no-op si release déjà publiée, site mismatch ou introuvable
     ok 2 - no-op si release déjà publiée, site mismatch ou introuvable
       ---
-      duration_ms: 0.568675
+      duration_ms: 1.632613
       type: 'test'
       ...
     1..2
 ok 13 - release-publish (D11, worker harvester)
   ---
-  duration_ms: 7.954629
+  duration_ms: 23.519885
   type: 'suite'
   ...
 1..13
@@ -1772,7 +1772,7 @@ ok 13 - release-publish (D11, worker harvester)
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 2917.957114
+# duration_ms 3696.188602
 
 [1;36m▶ Lint + tests frontend (Vitest)[0m
 
@@ -1789,37 +1789,37 @@ Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
 
 [1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/home/gamo/Bureau/Dev/realstackCMS/frontend[39m
 
- [32m✓[39m tests/routes-structure.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 19[2mms[22m[39m
- [32m✓[39m tests/richtext-model.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 22[2mms[22m[39m
- [32m✓[39m tests/site-templates.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 19[2mms[22m[39m
- [32m✓[39m tests/blocks-model.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 54[2mms[22m[39m
- [32m✓[39m tests/visual-edit.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 32[2mms[22m[39m
- [32m✓[39m tests/studio-logic.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 55[2mms[22m[39m
- [32m✓[39m tests/lib-config-env.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 31[2mms[22m[39m
- [32m✓[39m tests/lib-api.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 142[2mms[22m[39m
- [32m✓[39m tests/use-cms-realtime.test.tsx [2m([22m[2m1 test[22m[2m)[22m[32m 154[2mms[22m[39m
- [32m✓[39m tests/client-auth.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 95[2mms[22m[39m
- [32m✓[39m tests/use-cms-query.test.tsx [2m([22m[2m3 tests[22m[2m)[22m[32m 238[2mms[22m[39m
- [32m✓[39m tests/use-offline-queue.test.tsx [2m([22m[2m2 tests[22m[2m)[22m[32m 150[2mms[22m[39m
- [32m✓[39m tests/cms-clients.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 104[2mms[22m[39m
+ [32m✓[39m tests/routes-structure.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+ [32m✓[39m tests/richtext-model.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 16[2mms[22m[39m
+ [32m✓[39m tests/visual-edit.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+ [32m✓[39m tests/blocks-model.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 38[2mms[22m[39m
+ [32m✓[39m tests/site-templates.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 31[2mms[22m[39m
+ [32m✓[39m tests/studio-logic.test.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 68[2mms[22m[39m
+ [32m✓[39m tests/lib-config-env.test.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 50[2mms[22m[39m
+ [32m✓[39m tests/lib-api.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 55[2mms[22m[39m
+ [32m✓[39m tests/client-auth.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 122[2mms[22m[39m
+ [32m✓[39m tests/use-offline-queue.test.tsx [2m([22m[2m2 tests[22m[2m)[22m[32m 138[2mms[22m[39m
+ [32m✓[39m tests/use-cms-realtime.test.tsx [2m([22m[2m1 test[22m[2m)[22m[32m 160[2mms[22m[39m
 [90mstderr[2m | tests/studio-helpers-v2.test.tsx[2m > [22m[2mstudio-helpers-v2 (confirmAction, FormField, plus-menu)[2m > [22m[2mFormField affiche un label permanent et la micro-aide
 [22m[39monLayout relies on ResizeObserver which is not supported by your browser. Please include a polyfill, e.g., https://github.com/que-etc/resize-observer-polyfill.
 
- [32m✓[39m tests/studio-helpers-v2.test.tsx [2m([22m[2m3 tests[22m[2m)[22m[32m 220[2mms[22m[39m
+ [32m✓[39m tests/studio-helpers-v2.test.tsx [2m([22m[2m3 tests[22m[2m)[22m[32m 206[2mms[22m[39m
+ [32m✓[39m tests/use-cms-query.test.tsx [2m([22m[2m3 tests[22m[2m)[22m[32m 247[2mms[22m[39m
+ [32m✓[39m tests/cms-clients.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 111[2mms[22m[39m
 [90mstderr[2m | tests/recursive-card.test.tsx[2m > [22m[2mRecursiveCard[2m > [22m[2mrend le champ header du document
 [22m[39monLayout relies on ResizeObserver which is not supported by your browser. Please include a polyfill, e.g., https://github.com/que-etc/resize-observer-polyfill.
 
- [32m✓[39m tests/recursive-card.test.tsx [2m([22m[2m2 tests[22m[2m)[22m[32m 105[2mms[22m[39m
- [32m✓[39m tests/client-base.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 18[2mms[22m[39m
- [32m✓[39m tests/local-cache.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+ [32m✓[39m tests/recursive-card.test.tsx [2m([22m[2m2 tests[22m[2m)[22m[32m 114[2mms[22m[39m
+ [32m✓[39m tests/local-cache.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 9[2mms[22m[39m
  [32m✓[39m tests/agent-props.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+ [32m✓[39m tests/client-base.test.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 12[2mms[22m[39m
 
 [2m Test Files [22m [1m[32m18 passed[39m[22m[90m (18)[39m
 [2m      Tests [22m [1m[32m63 passed[39m[22m[90m (63)[39m
-[2m   Start at [22m 03:03:50
-[2m   Duration [22m 7.86s[2m (environment 68%, import 22%, transform 7%, tests 2%)[22m
+[2m   Start at [22m 03:30:36
+[2m   Duration [22m 8.68s[2m (environment 72%, import 21%, transform 6%, tests 2%)[22m
 
-[2mEnvironment [22m [33mjsdom was created 18 times[39m[2m · 55.05s total, 68% of tracked time[22m
+[2mEnvironment [22m [33mjsdom was created 18 times[39m[2m · 67.01s total, 72% of tracked time[22m
 [2m            [22m [2mcreate it once per worker with [22m[33mpool: 'vmThreads'[39m[2m (keeps per-file isolation) or [22m[33misolate: false[39m[2m (shares it across files)[22m
 [2m            [22m [2mlearn more: https://vitest.dev/guide/improving-performance#test-environments[22m
 
@@ -1834,83 +1834,83 @@ TAP version 13
     # Subtest: create/update/delete/unchanged + warnings destructifs
     ok 1 - create/update/delete/unchanged + warnings destructifs
       ---
-      duration_ms: 1.300593
+      duration_ms: 1.225188
       type: 'test'
       ...
     1..1
 ok 1 - diffBlueprints (CLI)
   ---
-  duration_ms: 2.608065
+  duration_ms: 2.46741
   type: 'suite'
   ...
 # Subtest: http client
     # Subtest: GET ok + erreur HTTP avec status
     ok 1 - GET ok + erreur HTTP avec status
       ---
-      duration_ms: 52.505506
+      duration_ms: 50.398614
       type: 'test'
       ...
     # Subtest: resolveConfig : env > fichier > défaut
     ok 2 - resolveConfig : env > fichier > défaut
       ---
-      duration_ms: 9.794117
+      duration_ms: 8.942456
       type: 'test'
       ...
     1..2
 ok 2 - http client
   ---
-  duration_ms: 62.766364
+  duration_ms: 59.712822
   type: 'suite'
   ...
 # Subtest: init
     # Subtest: scaffold blueprint + config, refuse d’écraser sans --force
     ok 1 - scaffold blueprint + config, refuse d’écraser sans --force
       ---
-      duration_ms: 7.7573
+      duration_ms: 12.478739
       type: 'test'
       ...
     1..1
 ok 3 - init
   ---
-  duration_ms: 7.996627
+  duration_ms: 12.69905
   type: 'suite'
   ...
 # Subtest: blueprint diff/apply
     # Subtest: diff local vs export distant via client injecté
     ok 1 - diff local vs export distant via client injecté
       ---
-      duration_ms: 4.199937
+      duration_ms: 3.481329
       type: 'test'
       ...
     # Subtest: apply envoie le blueprint local en dryRun si demandé
     ok 2 - apply envoie le blueprint local en dryRun si demandé
       ---
-      duration_ms: 3.348362
+      duration_ms: 4.30698
       type: 'test'
       ...
     1..2
 ok 4 - blueprint diff/apply
   ---
-  duration_ms: 8.093865
+  duration_ms: 8.599432
   type: 'suite'
   ...
 # Subtest: sdk generate + mcp configure
     # Subtest: sdk generate écrit openapi.json + client.mjs + README
     ok 1 - sdk generate écrit openapi.json + client.mjs + README
       ---
-      duration_ms: 5.392306
+      duration_ms: 4.558484
       type: 'test'
       ...
     # Subtest: mcp configure écrit .mcp.json avec l’URL /api/v1/mcp
     ok 2 - mcp configure écrit .mcp.json avec l’URL /api/v1/mcp
       ---
-      duration_ms: 2.651851
+      duration_ms: 1.687262
       type: 'test'
       ...
     1..2
 ok 5 - sdk generate + mcp configure
   ---
-  duration_ms: 8.498
+  duration_ms: 6.622674
   type: 'suite'
   ...
 1..5
@@ -1921,7 +1921,7 @@ ok 5 - sdk generate + mcp configure
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 261.470695
+# duration_ms 238.627834
 
 > test:sdui
 > node backend/node_modules/tsx/dist/cli.mjs --test packages/expo-sdui/tests/*.test.ts
@@ -1931,58 +1931,58 @@ TAP version 13
     # Subtest: format/parse data-rs-source
     ok 1 - format/parse data-rs-source
       ---
-      duration_ms: 2.575344
+      duration_ms: 1.990701
       type: 'test'
       ...
     1..1
 ok 1 - expo-sdui — visual-edit protocol
   ---
-  duration_ms: 4.19624
+  duration_ms: 3.217408
   type: 'suite'
   ...
 # Subtest: expo-sdui — view-model
     # Subtest: filtre les plateformes et extrait les sources
     ok 1 - filtre les plateformes et extrait les sources
       ---
-      duration_ms: 0.43241
+      duration_ms: 0.330985
       type: 'test'
       ...
     1..1
 ok 2 - expo-sdui — view-model
   ---
-  duration_ms: 0.690525
+  duration_ms: 0.505313
   type: 'suite'
   ...
 # Subtest: expo-sdui — registry
     # Subtest: register/resolve/has + knownTypes inclut les défauts
     ok 1 - register/resolve/has + knownTypes inclut les défauts
       ---
-      duration_ms: 0.383514
+      duration_ms: 0.443963
       type: 'test'
       ...
     1..1
 ok 3 - expo-sdui — registry
   ---
-  duration_ms: 0.507245
+  duration_ms: 0.569754
   type: 'suite'
   ...
 # Subtest: expo-sdui — client SDUI
     # Subtest: getPage construit l’URL target=expo + sourceMap et propage les headers
     ok 1 - getPage construit l’URL target=expo + sourceMap et propage les headers
       ---
-      duration_ms: 46.129577
+      duration_ms: 36.781489
       type: 'test'
       ...
     # Subtest: erreur HTTP avec status
     ok 2 - erreur HTTP avec status
       ---
-      duration_ms: 1.227899
+      duration_ms: 0.846629
       type: 'test'
       ...
     1..2
 ok 4 - expo-sdui — client SDUI
   ---
-  duration_ms: 47.807938
+  duration_ms: 37.948851
   type: 'suite'
   ...
 1..4
@@ -1993,7 +1993,7 @@ ok 4 - expo-sdui — client SDUI
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 326.00434
+# duration_ms 265.531176
 
 [1;32m✅ CI locale verte (hors intégration PG / e2e navigateur).[0m
 Intégration + e2e : CI GitHub (artifact e2e-artifacts) ou :
@@ -2014,19 +2014,19 @@ TAP version 13
     # Subtest: migrations 0001..0010 enregistrées dans schema_migrations
     ok 1 - migrations 0001..0010 enregistrées dans schema_migrations
       ---
-      duration_ms: 9.870751
+      duration_ms: 9.762679
       type: 'test'
       ...
     # Subtest: CRUD documents + filtre SQL dynamique + relations + domaine résolu par Host
     ok 2 - CRUD documents + filtre SQL dynamique + relations + domaine résolu par Host
       ---
-      duration_ms: 317.147893
+      duration_ms: 255.501937
       type: 'test'
       ...
     1..2
 ok 1 - Intégration PostgreSQL (migrations, filter-sql, relations, domaines)
   ---
-  duration_ms: 397.227196
+  duration_ms: 326.805674
   type: 'suite'
   ...
 1..1
@@ -2037,10 +2037,10 @@ ok 1 - Intégration PostgreSQL (migrations, filter-sql, relations, domaines)
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 1228.724933
+# duration_ms 1122.386307
 - Tests d'integration Node/TS (npm run test:integration) : OK
 [fixtures] Aucune capture brute a anonymiser (conservation du modele existant)
-[improvement-loop] retenues=331 rejetees=0 top=[Audit Interne] Ajouter tests unitaires pour backend/src/bootstrap-app-routes.ts
+[improvement-loop] retenues=334 rejetees=0 top=[Audit Interne] Ajouter tests unitaires pour backend/src/bootstrap-app-routes.ts
 - Boucle d'amelioration constante : synchronisee (docs/07_IMPROVEMENT_AUDIT.md)
 - Stack locale : arretee proprement
 

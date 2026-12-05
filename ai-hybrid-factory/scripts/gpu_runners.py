@@ -262,8 +262,9 @@ def parse_vitest_json(report_path: Path, max_errors: int = 5) -> list[dict[str, 
             if len(errors) >= max_errors:
                 return errors
         if not assertions and str(suite.get("status", "")).lower() == "failed":
-            failure = suite.get("failureMessages") or []
-            first = str(failure[0]).splitlines()[0] if failure else "suite en echec"
+            # Vitest JSON : l'erreur de collecte (import/syntaxe) est dans `message`.
+            failure = suite.get("failureMessages") or ([suite["message"]] if suite.get("message") else [])
+            first = str(failure[0]).strip().splitlines()[0] if failure and str(failure[0]).strip() else "suite en echec"
             errors.append({"test_file": test_file, "full_name": "", "message": first.strip()})
             if len(errors) >= max_errors:
                 break
@@ -271,6 +272,31 @@ def parse_vitest_json(report_path: Path, max_errors: int = 5) -> list[dict[str, 
 
 
 NODE_NOT_OK_RE = re.compile(r"^not ok \d+ - (?P<name>.+)$", re.MULTILINE)
+
+
+_YAML_KEY_RE = re.compile(r"^[A-Za-z_]+:(\s|$)")
+
+
+def _yaml_block_lines(following: list[str], max_lines: int = 6) -> list[str]:
+    """Lignes d'un scalaire de bloc YAML (`|-`) : s'arrete a la prochaine cle de meme niveau."""
+    out: list[str] = []
+    base: int | None = None
+    for raw in following:
+        text = raw.lstrip("# ").rstrip() if raw.lstrip().startswith("#") else raw.rstrip()
+        stripped = text.strip()
+        if stripped in {"...", "---"}:
+            break
+        if not stripped:
+            continue
+        indent = len(text) - len(text.lstrip())
+        if base is None:
+            base = indent
+        if indent < base or (indent == base and _YAML_KEY_RE.match(stripped)):
+            break
+        out.append(stripped[:200])
+        if len(out) >= max_lines:
+            break
+    return out
 
 
 def parse_node_test_errors(output: str, max_errors: int = 5) -> list[dict[str, str]]:
@@ -292,10 +318,15 @@ def parse_node_test_errors(output: str, max_errors: int = 5) -> list[dict[str, s
         seen.add(name)
         context: list[str] = []
         location = ""
-        for nxt in lines[idx + 1 : idx + 16]:
+        window = lines[idx + 1 : idx + 16]
+        for pos, nxt in enumerate(window):
             clean = nxt.strip().lstrip("# ").strip()
             if clean.startswith("location:"):
                 location = clean.split("location:", 1)[1].strip().strip("'\"")
+            elif clean.startswith("error:") and clean.rstrip().endswith(("|-", "|", "|+")):
+                # Bloc YAML multi-lignes : le vrai message (assertion, diff) suit, indente.
+                block = _yaml_block_lines(window[pos + 1 :])
+                context.append("error: " + (" ".join(block)[:300] if block else clean))
             elif clean.startswith(("error:", "code:", "stack:", "failureType:")):
                 context.append(clean)
         pre: list[str] = []
@@ -320,6 +351,59 @@ def parse_node_test_errors(output: str, max_errors: int = 5) -> list[dict[str, s
         if len(errors) >= max_errors:
             break
     return errors
+
+
+GENERIC_NODE_MESSAGES = ("test failed", "ERR_TEST_FAILURE", "test en echec", "testCodeFailure")
+_EXCERPT_RE = re.compile(
+    r"(Error|AssertionError|expected|actual|assert|not ok|Timeout|timed out|ECONN|does not exist|"
+    r"Cannot find|is not a function|undefined|\bat .+\.(?:ts|js|mjs):\d+)",
+    re.IGNORECASE,
+)
+
+
+def node_errors_are_generic(node_errors: list[dict[str, str]]) -> bool:
+    """Vrai si aucun diagnostic concret (assertion, import, timeout) n'a pu etre extrait du TAP."""
+    if not node_errors:
+        return False
+    for err in node_errors:
+        msg = str(err.get("message", ""))
+        stripped = msg
+        for token in GENERIC_NODE_MESSAGES:
+            stripped = stripped.replace(token, "")
+        stripped = re.sub(r"(failureType|error|code):|[\s|'\\\"]+", "", stripped)
+        if stripped:
+            return False
+    return True
+
+
+def extract_failure_excerpt(output: str, max_lines: int = 40) -> str:
+    """Extrait brut des lignes diagnostiques du TAP (evite le `error: 'test failed'` aveugle)."""
+    picked: list[str] = []
+    for line in (output or "").splitlines():
+        text = line.strip().lstrip("# ").strip()
+        if not text or text.startswith(("ok ", "duration_ms", "type:")):
+            continue
+        if _EXCERPT_RE.search(text) and text not in picked:
+            picked.append(text[:300])
+        if len(picked) >= max_lines:
+            break
+    return "\n".join(picked)
+
+
+VITEST_NOISE = (
+    "npm error", "json report written", "(!)", "configloader", "esm syntax in a file",
+    "vite config uses", "cjs build of vite", "deprecated", "npm warn", "npm notice",
+)
+
+
+def vitest_failure_summary(output: str) -> str:
+    """Resume un echec Vitest sans rapport JSON : ignore le bruit, garde la cause reelle."""
+    lines = [ln.strip() for ln in (output or "").splitlines() if ln.strip()]
+    useful = [ln for ln in lines if not any(n in ln.lower() for n in VITEST_NOISE)]
+    excerpt = extract_failure_excerpt("\n".join(useful), max_lines=12)
+    if excerpt:
+        return excerpt.replace("\n", " | ")
+    return " | ".join(useful[-6:]) or "vitest a echoue sans rapport JSON exploitable"
 
 
 def run_vitest_json(
@@ -352,10 +436,7 @@ def run_vitest_json(
         if errors:
             return False, "\n".join(f"{e['test_file']} :: {e['full_name']} -> {e['message']}" for e in errors), errors
         if not ok:
-            first = next(
-                (ln.strip() for ln in (out or "").splitlines() if ln.strip() and "npm error" not in ln.lower()),
-                "vitest a echoue sans rapport JSON",
-            )
+            first = vitest_failure_summary(out)
             errors = [{"test_file": f"vitest:{workspace_name}", "full_name": "", "message": first[:500]}]
             return False, f"vitest:{workspace_name} -> {first[:500]}", errors
         return ok, out, errors
@@ -736,7 +817,12 @@ def run_scoped_checks(
                         ws_ok, ws_out = run_cmd(["npm", "test", "--workspace", ws], workdir, env, cmd_timeout, f"ws-test:{ws}")
                     if ws_out:
                         node_errors = parse_node_test_errors(ws_out) if not has_vitest else []
-                        outputs.append(format_structured_errors([], node_errors) if node_errors else ws_out)
+                        summary = format_structured_errors([], node_errors) if node_errors else ws_out
+                        if node_errors and node_errors_are_generic(node_errors):
+                            excerpt = extract_failure_excerpt(ws_out)
+                            if excerpt:
+                                summary += "\n=== EXTRAIT DIAGNOSTIC BRUT (cause reelle) ===\n" + excerpt
+                        outputs.append(summary)
                     if not ws_ok:
                         ok = False
         if "packages" in workspaces and (workdir / "package.json").exists() and has_node_deps(workdir, workdir):
@@ -874,6 +960,8 @@ def check_policy_guard(rel_path: str, content: str) -> tuple[bool, str]:
         return False, f"PolicyGuard : appel HTTP externe synchrone interdit dans {rel_path} (pousser en BullMQ 202)"
     if norm.startswith(("backend/", "harvester/", "frontend/")) and UNSAFE_CODE_RE.search(content):
         return False, f"PolicyGuard : primitive dangereuse (`sql.raw`/`eval`/`new Function`) interdite dans {rel_path}"
+    if norm.startswith(("backend/tests/", "harvester/tests/")) and re.search(r"""\bfrom\s+['"]vitest['"]""", content):
+        return False, f"PolicyGuard : {rel_path} ne doit pas importer 'vitest' ; utilise 'node:test' et 'node:assert/strict'"
     if norm.endswith(".sh"):
         if DANGEROUS_SH_RE.search(content):
             return False, f"PolicyGuard : construction shell dangereuse ou non portable (`sed -i` / `| head` / `rm -rf /`) dans {rel_path}"

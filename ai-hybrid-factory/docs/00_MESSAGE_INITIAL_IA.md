@@ -167,9 +167,7 @@ Avant de lancer un agent, tu **dois** lui fournir le prompt système corresponda
 1. **Premier message `system`** : injecter le prompt avant toute tâche, en tête de conversation.
 2. **Immuable** : ne pas le résumer, ne pas le réécrire à chaque tâche, afin de maximiser les hits de KV-cache.
 3. **100 phrases** : chaque prompt officiel contient exactement 100 phrases numérotées, alignées sur les chapitres `00` à `10`.
-4. **Bon promptGPU: 0% 38°C, CPU: 0.01%, Status: success, running docker.io/nvidia/cuda_12.8.2-runtime-ubuntu24.04/ssh
-
-, bon agent** : superviseur pour l'orchestrateur, workers pour les workers GPU, sous-agents pour les sous-agents.
+4. **Bon prompt, bon agent** : superviseur pour l'orchestrateur, workers pour les workers GPU, sous-agents pour les sous-agents.
 5. **Mise à jour** : toute évolution de doctrine, d'architecture ou de garde-fou doit être répercutée dans les trois prompts.
 6. **Vérification** : avant lancement, contrôler que le prompt choisi est présent, complet et cohérent avec le scope de l'agent.
 

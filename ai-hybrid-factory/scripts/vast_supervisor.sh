@@ -652,7 +652,7 @@ PY
 
   # Snapshot Git distant (sans secrets) : rend possibles worktrees sprint/verified et
   # le rapatriement par `git bundle`. Aucun historique local ni secret n'est envoye.
-  ssh_cmd "cd '${remote_dir}' && if command -v git >/dev/null 2>&1; then git init -q 2>/dev/null || true; git config user.name ai-hybrid-factory; git config user.email factory@localhost; printf '\n__pycache__/\n*.pyc\nlogs/\noutput/\n.factory_artifacts/\nappendonlydir/\ndump.rdb\n' >> .gitignore; git rm -r --cached --ignore-unmatch '*__pycache__*' '*.pyc' 'appendonlydir' 'dump.rdb' >/dev/null 2>&1 || true; git add -A -- . ':!.env' ':!.vast_remote_env' ':!logs' ':!.factory_artifacts' ':!__pycache__' ':!*.pyc' ':!appendonlydir' ':!dump.rdb' ':!output' && git commit -q -m 'factory sync snapshot' || true; fi" >/dev/null 2>&1 || true
+  ssh_cmd "cd '${remote_dir}' && if command -v git >/dev/null 2>&1; then git init -q 2>/dev/null || true; git config user.name ai-hybrid-factory; git config user.email factory@localhost; printf '\n__pycache__/\n*.pyc\nnode_modules/\nlogs/\noutput/\n.factory_artifacts/\nappendonlydir/\ndump.rdb\n.env\n.vast_remote_env\n.vast_remote_app.env\n' >> .gitignore; git rm -r --cached --ignore-unmatch '*__pycache__*' '*.pyc' 'appendonlydir' 'dump.rdb' >/dev/null 2>&1 || true; git -c advice.addIgnoredFile=false add -A; git commit -q -m 'factory sync snapshot' || true; fi" >/dev/null 2>&1 || true
   return 0
 }
 
@@ -998,21 +998,26 @@ destroy_instance() {
 
 rotate_history() {
   local max_hist="${LOG_MAX_HISTORY:-50}"
-  local count
-  count="$(find "$HISTORY_DIR" -maxdepth 1 -name 'cycle_*.md' 2>/dev/null | wc -l || echo 0)"
-  if [ "$count" -gt "$max_hist" ]; then
-    python3 - "$HISTORY_DIR" "$max_hist" <<'PY'
+  python3 - "$HISTORY_DIR" "$FACTORY_DIR/logs" "$max_hist" <<'PY'
 import sys
 from pathlib import Path
-hist_dir, keep = Path(sys.argv[1]), int(sys.argv[2])
-files = sorted(hist_dir.glob("cycle_*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
-for old in files[keep:]:
-    old.unlink(missing_ok=True)
+hist_dir, logs_dir, keep = Path(sys.argv[1]), Path(sys.argv[2]), max(1, int(sys.argv[3]))
+targets = [
+    (hist_dir, "cycle_*.md", keep),
+    (logs_dir, "worker_error_*.json", keep),
+    (logs_dir, "worker_error_*.log", keep),
+    (logs_dir, "worker_plan_*.json", keep),
+    (logs_dir / "bad_json", "*.raw.txt", keep),
+]
+for base, pattern, limit in targets:
+    if not base.is_dir():
+        continue
+    files = sorted(base.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in files[limit:]:
+        old.unlink(missing_ok=True)
 PY
-  fi
   return 0
 }
-
 update_stagnation() {
   local status="$1"
   local report_path="$2"

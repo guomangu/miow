@@ -2,7 +2,7 @@
 
 > **Chapitre 5 sur 10** · [← Chapitre 4 (UX/UI TDAH-Friendly)](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md) · [Chapitre 6 →](./06_GUIDE_FACTORY_ET_SCRIPTS.md) · [Message Initial IA](./00_MESSAGE_INITIAL_IA.md)
 
-Document d'architecture synchronisé sur le projet cible réel **`../realstackCMS`** et supervisé par **Gemini Hydrogen (High)** en cycles de **20 minutes** (durée totale : **1 heure** / 3 cycles).
+Document d'architecture synchronisé sur le projet cible réel **`../realstackCMS`** et supervisé par **Gemini Hydrogen (High)** en cycles de **20 minutes** (enveloppe `.env` : **2 heures** / `MAX_CYCLES=10`).
 
 ---
 

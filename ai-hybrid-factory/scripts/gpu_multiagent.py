@@ -38,6 +38,7 @@ from gpu_runners import (
     verify_sandbox_baseline,
 )
 from gpu_transactions import (
+    commit_verified_worker,
     compute_workspace_diff,
     create_worker_worktree,
     ensure_sprint_branch,
@@ -48,6 +49,7 @@ from gpu_transactions import (
     merge_worker_outputs_transactional,
     prune_worktrees,
     remove_worker_worktree,
+    reset_sprint_branches,
     rollback_workspace,
     snapshot_workspace,
 )
@@ -126,7 +128,31 @@ def _dump_worker_error(
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     path = out_dir / f"worker_error_{sprint_id}_{worker}_{stamp}.json"
     tsc_errors = parse_tsc_errors(output)
+    if not tsc_errors and output:
+        for m in re.finditer(r"^([^\s(]+)\((\d+),(\d+)\):\s+(TS\d+)\s+(.+)$", output, re.MULTILINE):
+            tsc_errors.append(
+                {
+                    "file": m.group(1),
+                    "line": int(m.group(2)),
+                    "column": int(m.group(3)),
+                    "code": m.group(4),
+                    "message": m.group(5).strip(),
+                }
+            )
+            if len(tsc_errors) >= 10:
+                break
     node_errors = parse_node_test_errors(output)
+    if not node_errors and output:
+        for m in re.finditer(r"^([^\s].+?)\s+::\s+(.*?)\s+->\s+(.+)$", output, re.MULTILINE):
+            node_errors.append(
+                {
+                    "test_file": m.group(1).strip(),
+                    "full_name": m.group(2).strip(),
+                    "message": m.group(3).strip()[:500],
+                }
+            )
+            if len(node_errors) >= 5:
+                break
     # La queue tronquee masque souvent les lignes `not ok` : on garde le log complet.
     full_log = path.with_suffix(".log")
     full_log.write_text(output or "", encoding="utf-8", errors="ignore")
@@ -352,13 +378,16 @@ def _run_worker_task(
     worker_name = str(task["worker"])
     scope = tuple(task["scope"])
     goal = str(task["goal"])
-    hint = SCOPE_HINTS.get(worker_name)
-    if hint:
-        goal = f"{goal}\nFichiers cibles prioritaires (chemins exacts) : {hint}"
+    allowed_paths = _derive_allowed_paths(task, scope)
+    if task.get("allowed_paths"):
+        goal = f"{goal}\nChemins autorises stricts (allowed_paths) : {', '.join(allowed_paths[:8])}"
+    else:
+        hint = SCOPE_HINTS.get(worker_name)
+        if hint:
+            goal = f"{goal}\nFichiers cibles prioritaires (chemins exacts) : {hint}"
     target_files = [str(p) for p in (task.get("target_files") or []) if str(p).strip()]
     if not target_files:
         target_files = _extract_target_files(goal, scope)
-    allowed_paths = _derive_allowed_paths(task, scope)
     if task.get("qa_defect"):
         explicit_files = [p for p in allowed_paths if not any(ch in p for ch in "*?[")]
         target_files = explicit_files[:4] or target_files
@@ -433,7 +462,7 @@ def _run_worker_task(
                     max_tokens=max_output_tokens,
                     write_required=it > 1,
                     allow_inspection=it == 1,
-                    allow_empty_write=True,
+                    allow_empty_write=False,
                     worker_name=worker_name,
                     sprint_id=sprint_id,
                 )
@@ -448,6 +477,17 @@ def _run_worker_task(
                         inspect_used += 1
                         inspection_notes = insp
                         continue
+                if not has_edits and not (it == 1 and plan.get("done")):
+                    msg = (
+                        "Contrat Write-First viole : ton JSON ne contient aucune edition ('edits'/'files'/'deletes'). "
+                        "Tu DOIS modifier ou creer au moins un fichier cible."
+                    )
+                    stuck, reason, hint = detector.observe(sandbox, [], False, msg)
+                    last_error = f"{hint}\n{msg}".strip()
+                    if stuck:
+                        last_error = f"{reason}: {last_error}"
+                        break
+                    continue
 
                 ok_apply, changed, note = apply_fn(
                     plan,
@@ -479,11 +519,16 @@ def _run_worker_task(
                     continue
                 effective = _effective_changes(sandbox, workdir, changed)
                 if changed and not effective:
-                    last_error = (
+                    msg = (
                         "Contrat Write-First viole : le contenu produit est identique au fichier source. "
                         "Tu dois implementer l'evolution attendue (pas de diff vide)."
                     )
-                    detector.observe(sandbox, [], False, last_error)
+                    stuck, reason, hint = detector.observe(sandbox, [], False, msg)
+                    prev = last_error[-1000:] if last_error and not last_error.startswith("Contrat Write-First") else ""
+                    last_error = "\n".join(p for p in (hint, msg, prev) if p).strip()
+                    if stuck:
+                        last_error = f"{reason}: {last_error}"
+                        break
                     continue
                 changed_all.extend(effective)
 
@@ -611,6 +656,8 @@ def run_multiagent_session(
     last_note = ""
     expansion_rounds = 0
     log_fn(f"Session multi-agent GPU demarree (style={style}, model={model}, workers={max_workers}, kv={prefix_hash})")
+    if git_transactions_enabled(workdir) and not has_uncommitted_changes(workdir):
+        reset_sprint_branches(workdir)
 
     for sprint_idx in range(1, max_sprints + 1):
         remaining_sec = int(soft_deadline - time.monotonic()) if soft_deadline < 1e15 else 1800
@@ -792,6 +839,15 @@ def run_multiagent_session(
                     interesting = [ln for ln in err_lines if any(k in ln for k in keys)][:6]
                     err_snip = interesting or (err_lines[:4] + (["…"] if len(err_lines) > 9 else []) + err_lines[-5:])
                     log_fn(f"[Sprint {sprint_idx}] Worker `{res.get('worker')}` echec (changed={len(res.get('changed', []))}): {' | '.join(err_snip)[:900]}")
+                    # Memoire inter-sprints : evite que le planner rejoue a l'identique une tache deja echouee.
+                    record_gpu_memory(
+                        workdir,
+                        failed_attempt=(
+                            f"Sprint {sprint_idx} worker {res.get('worker')} echec "
+                            f"(fichiers={', '.join(str(c) for c in res.get('changed', [])[:4])}): "
+                            f"{' | '.join(err_snip)[:300]} -> change d'approche (search/replace, tests minimaux)"
+                        ),
+                    )
             if rejected:
                 log_fn(f"[Sprint {sprint_idx}] Workers en echec ecartes du merge : {', '.join(rejected)}")
             if collisions:
@@ -837,11 +893,19 @@ def run_multiagent_session(
             )
             log_fn(f"[Sprint {sprint_idx}] QA Auditor : approved={qa_res['approved']} ({len(qa_res['defects'])} remarque(s))")
             if not qa_res["approved"] and qa_res["defects"]:
+                touched_workers = {rel.removeprefix("deleted:").split("/", 1)[0] for rel in sprint_changed}
                 defects_by_worker: dict[str, list[str]] = {}
                 for d in qa_res["defects"]:
-                    defects_by_worker.setdefault(d["worker"], []).append(f"[{d['severity']}] {d['file']}: {d['detail']}")
+                    if d["worker"] in touched_workers:
+                        defects_by_worker.setdefault(d["worker"], []).append(f"[{d['severity']}] {d['file']}: {d['detail']}")
                 fix_tasks = [
-                    {"worker": w, "scope": [w], "goal": "Corriger retours QA:\n" + "\n".join(msgs)}
+                    {
+                        "worker": w,
+                        "scope": [w],
+                        "goal": "Corriger retours QA:\n" + "\n".join(msgs),
+                        "allowed_paths": [rel for rel in sprint_changed if rel.startswith(f"{w}/")]
+                        + [f"{w}/tests/**", "tests/unit/**"],
+                    }
                     for w, msgs in defects_by_worker.items()
                     if (workdir / w).is_dir()
                 ]
@@ -881,6 +945,8 @@ def run_multiagent_session(
                             record_gpu_memory(workdir, failed_attempt=f"Sprint {sprint_idx} rollback post-QA: {post_out[-240:]}")
                             last_note = post_out[-500:]
                             continue
+                        if git_transactions_enabled(workdir):
+                            commit_verified_worker(workdir, str(sprint_idx), "qa-fix", "QA post-merge fixes")
                         sprint_changed.extend(merged_fix)
                         # Re-audit post-fix pour valider la disparition effective des defauts QA
                         re_diff = compute_workspace_diff(pre_snap, workdir, sprint_changed)
@@ -902,6 +968,8 @@ def run_multiagent_session(
             oa_script = workdir / "scripts" / "generate_openapi.mjs"
             if oa_script.exists():
                 subprocess.run(["node", str(oa_script)], cwd=workdir, capture_output=True, timeout=30)
+                if git_transactions_enabled(workdir) and has_uncommitted_changes(workdir):
+                    commit_verified_worker(workdir, str(sprint_idx), "openapi", "Sync docs/openapi.json")
 
         all_changed.extend(sprint_changed)
         record_gpu_memory(workdir, sprint_summary=f"{sprint['sprint_title']} ({len(set(sprint_changed))} fichiers)")

@@ -186,13 +186,36 @@ def has_uncommitted_changes(workdir: Path) -> bool:
     if not is_git_worktree(workdir):
         return False
     status = _git(workdir, "status", "--porcelain", "--untracked-files=no", check=False)
-    # Les .pyc regeneres a chaque import ne sont pas du travail non commite.
+    # Les .pyc regeneres a chaque import et les metadata .factory-* synchronisees par l'hote
+    # ne doivent pas desactiver l'isolation worktree.
+    ignored_prefixes = (".factory-scripts/", ".factory-docs/")
     dirty = [
         line
         for line in status.stdout.splitlines()
-        if "__pycache__" not in line and not line.rstrip().endswith(".pyc")
+        if "__pycache__" not in line
+        and not line.rstrip().endswith(".pyc")
+        and not any(line[3:].strip().startswith(pref) for pref in ignored_prefixes)
     ]
     return bool(dirty)
+
+
+def reset_sprint_branches(workdir: Path) -> None:
+    """Nettoie les branches sprint/* et worker/* d'un cycle precedent (session chaude).
+
+    Sans cela, un cycle chaud reutilise `sprint/1` du cycle precedent et ramene
+    le workspace en arriere lors du `git checkout sprint/1`.
+    """
+    if not is_git_worktree(workdir):
+        return
+    prune_worktrees(workdir)
+    if _git(workdir, "rev-parse", "--verify", "--quiet", "HEAD", check=False).returncode != 0:
+        return
+    _git(workdir, "checkout", "-B", "master", "HEAD", check=False)
+    refs = _git(workdir, "for-each-ref", "--format=%(refname:short)", "refs/heads/sprint", "refs/heads/worker", check=False)
+    for branch in refs.stdout.splitlines():
+        name = branch.strip()
+        if name and name != "master":
+            _git(workdir, "branch", "-D", name, check=False)
 
 
 def ensure_sprint_branch(workdir: Path, sprint_id: str) -> str:
@@ -252,6 +275,7 @@ def _export_working_patch(workdir: Path, artifacts_dir: Path, sprint_id: str, wo
         ".",
         ":!.env",
         ":!.vast_remote_env",
+        ":!.vast_remote_app.env",
         ":!logs",
         ":!.factory_artifacts",
         check=False,
@@ -289,6 +313,7 @@ def commit_verified_worker(
         ".",
         ":!.env",
         ":!.vast_remote_env",
+        ":!.vast_remote_app.env",
         ":!logs",
         ":!.factory_artifacts",
         check=False,

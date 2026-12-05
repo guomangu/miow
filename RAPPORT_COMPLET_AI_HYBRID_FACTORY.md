@@ -385,3 +385,90 @@ setsid bash scripts/vast_supervisor.sh --keep-warm >> logs/supervisor_monitor.lo
 ```
 
 Surveillance toutes les 60 s : `logs/supervisor_monitor.log`, `logs/gpu_dev_loop.log`, compteurs `logs/worker_error_*` / `logs/bad_json/*`, utilisation GPU, `.CYCLE_COUNT`, `.BUDGET_SPENT_USD`. Les problèmes insolubles seront ajoutés ici et à la racine de `Dev`.
+
+---
+
+## 9. Session de reprise — 2026-12-05 03:11–03:26 (CET)
+
+Connexion à l'instance `64169764` (RTX 5090, superviseur `--autonomous` PID 85329 déjà actif) et veille toutes les 30 s. Aucun script n'a été modifié en place pendant l'exécution : `vast_supervisor.sh` a été remplacé de façon atomique (nouvel inode), les `.py` ne sont rechargés qu'au prochain push.
+
+### 9.1 Défauts structurels corrigés
+
+| # | Symptôme | Cause racine | Correction | Preuve |
+|---|---|---|---|---|
+| 19 | `Worktrees indisponibles ... git branch sprint/1 HEAD exit 128` sur instance neuve | Snapshot Git distant sans commit : `':!__pycache__'` rejeté par git 2.43 (`Unimplemented pathspec magic '_'`), `git add` échouait en silence ; `node_modules/` non ignoré. Un `:(exclude)` sur un chemin déjà ignoré renvoie aussi rc=1 et court-circuitait `&& git commit`. | `vast_supervisor.sh` : `git add -A` (+ `advice.addIgnoredFile=false`), `git commit \|\| true`, `.gitignore` distant étendu (`node_modules/`, `.env`, `.vast_remote_env`, `.vast_remote_app.env`). Instance vivante réparée à la main (commit `69914d3`, 661 fichiers, 0 `node_modules`). | Sprints 2→5 : `Worktrees isoles : backend, frontend, harvester` ; premier `Merge incremental : merges=['backend']`. Test `tests/unit/test_supervisor_snapshot.py`. |
+| 20 | `error: 'test failed'` / `ERR_TEST_FAILURE` sans cause → `stalled_same_error` | `run_scoped_checks` remplaçait le TAP brut par un résumé générique | `gpu_runners.py` : `node_errors_are_generic()` + `extract_failure_excerpt()` joignent un extrait brut (assertion, import, timeout) | `tests/unit/test_node_diagnostics.py` |
+| 21 | `error: \|-` (message vide) sur échecs harvester | Bloc YAML multi-lignes du TAP non lu | `_yaml_block_lines()` dans `parse_node_test_errors` | test dédié |
+| 22 | Frontend en échec avec seulement « JSON report written / configLoader » | Bruit Vitest pris pour la cause ; message de suite de collecte lu dans `failureMessages` au lieu de `message` | `vitest_failure_summary()` filtre le bruit ; `parse_vitest_json` lit `suite["message"]` | tests dédiés |
+| 23 | Les mêmes tâches échouent à l'identique d'un sprint à l'autre | `gpu_memory.failed_attempts` n'enregistrait pas les échecs de workers | `gpu_multiagent.py` : `record_gpu_memory(failed_attempt=...)` par worker en échec | suite complète |
+| 24 | Texte parasite (« GPU: 0% 38°C ... ») dans `docs/00_MESSAGE_INITIAL_IA.md` §7 règle 4 | Copier-coller | Phrase rétablie | relecture |
+
+Validation : `python3 -m unittest discover -s tests/unit -p 'test_*.py'` → **62 tests OK** ; `bash -n scripts/vast_supervisor.sh` OK. Les correctifs `.py` prendront effet au **prochain push** (la session GPU en cours a chargé les anciens modules).
+
+### 9.2 État à l'arrêt de la session (03:26 CET)
+
+- Cycle 2/3, **sprint 5/12** en cours ; superviseur PID 85329 vivant ; GPU ~80 %, 55 °C.
+- Sprints 1–4 : workers `backend`/`harvester`/`frontend` en échec presque systématique (comportement du modèle : `replace_file` tronqués sur `job-backoff.ts`, tests important des exports inexistants) ; seul un merge incrémental `backend` validé (sprint 2).
+- Baseline vérifiée saine : `frontend` Vitest 63/63 en local, sur `/workspace` et en worktree distant (l'échec vient donc des éditions du worker).
+- `.BUDGET_SPENT_USD=0.9338` : non mis à jour en cours de cycle (réconciliation seulement en fin de cycle/cleanup). Tarif observé ~0,63 $/h.
+- La veille 30 s (`watch.sh`) et ses minuteurs sont **arrêtés**. Le superviseur et l'instance **n'ont pas été touchés** (instance laissée en vie à la demande initiale).
+
+### 9.3 Points ouverts pour la reprise
+
+1. Vérifier au prochain push que `gpu_runners.py`/`gpu_multiagent.py` (§9.1 #20–23) sont actifs sur le GPU et que les causes réelles apparaissent dans `worker_error_*.log`.
+2. Budget : afficher le coût courant en cours de cycle (réconciliation périodique via `vastai show instance`) ; l'instance tourne depuis plus d'une heure sans compteur à jour.
+3. `docs/01` et `docs/05` annoncent « 1 heure / 3 cycles » alors que `.env` vaut `AUTONOMOUS_MAX_HOURS=2`, `MAX_CYCLES=10` : à resynchroniser.
+4. Rotation des `logs/worker_error_*` (161 fichiers locaux).
+5. Arrêt propre : attendre la fin d'un cycle, `kill -TERM 85329` (instance conservée), puis `vastai destroy instance 64169764` si souhaité.
+
+### 9.4 Corrections complémentaires — Session 03:28–03:35 (CET)
+
+| # | Symptôme | Cause racine | Correction | Preuve |
+|---|---|---|---|---|
+| 25 | En session chaude, `ensure_sprint_branch("1")` réutilisait `refs/heads/sprint/1` du cycle précédent (ramenant `/workspace` en arrière) | `sprint/*` et `worker/*` persistaient d'un cycle sur l'autre | `gpu_transactions.reset_sprint_branches()` bascule sur `master` à `HEAD` et supprime les anciennes branches `sprint/*` et `worker/*` au début de `run_multiagent_session`. `has_uncommitted_changes()` ignore aussi `.factory-scripts/` et `.factory-docs/`. | `tests/unit/test_warm_cycle_and_worker_guards.py` |
+| 26 | Workers `changed=0` échouant avec la sortie Vitest *verte* (`JSON report written to...`) dans `last_error` | `allow_empty_write=True` laissait passer `{"summary": "..."}` sans `edits` ; `run_scoped_checks` tournait à vide et `chk_out` positif alimentait `last_error` | `allow_empty_write=False` dans `_run_worker_task` + rejet immédiat Write-First si `not has_edits` et non `done` avant `run_scoped_checks` | test dédié (`scoped_mock.assert_not_called()`) |
+| 27 | `Chemin hors allowed_paths : advanced-section.tsx` sur tâche `qa_defect` | `SCOPE_HINTS[worker]` injectait des chemins obligatoires hors `allowed_paths` | Si `task.get("allowed_paths")` est défini, injecter uniquement ces chemins autorisés au lieu de `SCOPE_HINTS` | test dédié |
+| 28 | Fuites inter-workers (`advanced-section.tsx` aspiré dans commit `backend`) & défauts QA hors scope | QA fix `merge_worker_outputs_transactional` écrivait sans commiter ; `generate_openapi.mjs` laissait `docs/openapi.json` sale ; QA fix ciblait des workers n'ayant rien modifié | `fix_tasks` filtrés sur `touched_workers` + `allowed_paths` stricts ; commit `commit_verified_worker(..., "qa-fix")` et `"openapi"` | `gpu_multiagent.py` |
+| 29 | `tsc_errors` et `node_test_errors` vides `[]` dans `worker_error_*.json` | `_dump_worker_error` ne parsait que les sorties brutes, pas le format déjà résumé `file(l,c): TS...` et `file :: test -> ...` | Fallback regex dans `_dump_worker_error` | test dédié |
+| 30 | `docs/01` et `docs/05` indiquaient « 1 heure / 3 cycles » vs `.env` (`2h / 10 cycles`) | Désynchronisation doc | En-têtes `01_WHITE_PAPER.md` et `05_ARCHITECTURE.md` alignés sur `.env` | relecture |
+
+Validation : `python3 -m unittest discover -s tests/unit -p 'test_*.py'` → **66 tests OK** (`bash -n scripts/vast_supervisor.sh` OK). Cycle 7 terminé et tiré dans `realstackCMS` (`53235ed`, dont `job-backoff.ts`, `webhook-delivery.ts`, `openapi-paths.ts`, `_layout.tsx`, `login.tsx`) ; cycle 8 en cours sur `64169764` (`.CYCLE_COUNT=7`, `.BUDGET_SPENT_USD=1.1636`).
+
+### 9.5 Corrections complémentaires & Analyse Vast.ai vs Alternatives — Session 03:36–03:39 (CET)
+
+| # | Symptôme | Cause racine | Correction | Preuve |
+|---|---|---|---|---|
+| 31 | Fichiers créés/modifiés avec le chemin en ligne 1 (`harvester/src/core/job-backoff.ts` → `TS2304 Cannot find name 'harvester'`) | `_validate_written_content` n'existait pas sur création (`target.exists() == False`) ni sur `files[]`, et ne vérifiait pas la ligne 1 | `gpu_dev_loop._validate_written_content()` rejette tout contenu `.ts/.tsx/.js/.mjs/.py/.sh/.css/.json` dont la ligne 1 non vide vaut `rel` / `Path(rel).name`, en création comme en remplacement | `tests/unit/test_warm_cycle_and_worker_guards.py` |
+| 32 | `harvester/tests/job-backoff.test.ts` échoue avec `ERR_MODULE_NOT_FOUND: Cannot find package 'vitest'` | `qwen3-coder:30b` importe `vitest` dans `harvester/tests/` ou `backend/tests/` (qui utilisent `node:test`) | `gpu_runners.check_policy_guard()` bloque `from 'vitest'` dans `backend/tests/` et `harvester/tests/` + règle ajoutée dans `API_CHEATSHEETS` (`gpu_context.py`) | test dédié |
+| 33 | Accumulation illimitée de `logs/worker_error_*` (241 fichiers), `worker_plan_*`, `bad_json/*` | `rotate_history()` ne nettoyait que `logs/history/cycle_*.md` | `vast_supervisor.sh` (`rotate_history`, remplacement atomique) borne aussi `worker_error_*.json/.log`, `worker_plan_*.json` et `bad_json/*.raw.txt` à `LOG_MAX_HISTORY` (50) | `bash -n scripts/vast_supervisor.sh` OK |
+
+- **État Cycle 8 (03:38 CET, instance `64169764`, GPU 78 %, 20,87 Go VRAM, 69 °C) :**
+  - Sprint 1 : `backend` et `harvester` fusionnés (`frontend` écarté).
+  - Sprint 2 : `frontend` fusionné et validé `QA Auditor : approved=True (0 remarque(s))` ; `backend` / `harvester` écartés (avec vrai diagnostic `vitest` désormais visible grâce au correctif #20).
+  - Sprint 3/12 en cours.
+
+#### Verdict architectural : Continuer sur Vast.ai vs migrer vers une alternative (TensorDock / Massed Compute / Vultr / Scaleway / Verda)
+
+1. **Pourquoi le problème actuel n'est PAS Vast.ai / Podman :**
+   - `ai-hybrid-factory` **n'utilise pas Podman sur le GPU** : `run_gpu_task.sh` installe PostgreSQL 16 + PostGIS, Redis 7, Node 22 et Ollama **nativement** sur l'instance (Podman rootless ne tourne que sur le poste Fedora hôte).
+   - Presque tous les défauts corrigés aujourd'hui (#19–#33) venaient des scripts Python/Bash de l'usine (`vast_supervisor.sh`, `gpu_multiagent.py`, `gpu_transactions.py`, `gpu_runners.py`, `gpu_dev_loop.py`) ou du comportement de `qwen3-coder:30b` — **changer d'hébergeur ne les corrigerait pas** et ajouterait 1 à 2 jours de réécriture du provisioning (`vastai` CLI -> API d'un autre cloud).
+   - L'infra Vast.ai elle-même est désormais stable (`vastai/base-image:cuda-12.8.1-auto`, démarrage `< 60 s`, `0,634 $/h` sur RTX 5090 32 Go pour ~20,9 Go VRAM utilisés).
+2. **Décision recommandée :** **continuer le débogage sur Vast.ai** (plus simple, plus rapide, et les correctifs profitent à toute la structure quelle que soit l'infra).
+3. **Quand migrer vers une alternative :** uniquement si l'on veut **exécuter Podman rootless + `systemd`/Quadlets sur le GPU** (par ex. tests conteneurs `compose.yaml` / `iCMSVPS`) ou **passer à 48 Go VRAM pour vLLM à bas coût** :
+   - **Massed Compute (`RTX A6000` 48 Go ~0,55 $/h)** : meilleur ratio VRAM/prix sur vraie VM pour vLLM.
+   - **TensorDock** : remplaçant marketplace KVM + `cloud-init` le plus proche de Vast.ai (attention au verrouillage des pilotes NVIDIA).
+   - **Vultr** : meilleur choix si parité stricte **Fedora + ISO/Kickstart + Quadlets** (mais GPU ≥ 24–48 Go plus chers pour faire tourner du 30B en continu).
+   - **Vast.ai `vms_enabled=true`** : à éviter pour nos cycles de 20 min (démarrage jusqu'à 30 min et taux d'échec élevé).
+
+### 9.6 Clôture de session — 2026-12-05 03:42 (CET)
+
+| # | Symptôme | Cause racine | Correction | Preuve |
+|---|---|---|---|---|
+| 34 | `Contrat Write-First viole` effaçait l'erreur `tsc`/test de l'itération précédente et ne comptait pas dans `StuckDetector` | `last_error = msg` écrasait `last_error` et ignorait le retour `stuck` | `gpu_multiagent.py` : conserve `last_error[-1000:]` précédent et sort si `stuck` après 3 répétitions | `tests/unit/test_warm_cycle_and_worker_guards.py` |
+| 35 | Refactorings supprimant des exports requis par les tests protégés (`retryDelayMs` dans `webhook-delivery.ts`, `AuthDeps`/`createAuthRouter` dans `cms-auth.ts`) | Aucune vérification statique des exports encore importés ailleurs | `gpu_dev_loop._check_required_exports_preserved()` bloque dès `apply` la suppression d'un export TS/JS importé ailleurs dans le workspace | test dédié (`test_required_export_preservation_blocks_drop_and_allows_reexport`) |
+
+- **Validation finale :** `python3 -m unittest discover -s tests/unit -p 'test_*.py' -q` → **69 tests OK** (`bash -n scripts/vast_supervisor.sh` OK).
+- **État laissé en vie :**
+  - Instance Vast.ai **`64169764`** et superviseur `--autonomous` (PID `85329`) **laissés actifs** en cycle 8 (Sprint 4/12 en cours, GPU ~82 %, 20,87 Go VRAM, 66 °C).
+  - Veille 30 s (`watch.sh`) **arrêtée**.
+  - Les derniers correctifs Python (#25–#35) et la rotation `rotate_history()` seront chargés au prochain push / prochain démarrage du superviseur.

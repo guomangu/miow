@@ -6,6 +6,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -458,6 +459,88 @@ def _validate_syntax(path: Path) -> tuple[bool, str]:
     return True, ""
 
 
+_TS_EXPORT_DECL_RE = re.compile(
+    r"^\s*export\s+(?:async\s+)?(?:function|const|let|var|class|interface|type|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+    re.MULTILINE,
+)
+_TS_EXPORT_BRACE_RE = re.compile(r"^\s*export\s+(?:type\s+)?\{([^}]+)\}", re.MULTILINE)
+
+
+def _extract_ts_exports(text: str) -> set[str]:
+    names = set(_TS_EXPORT_DECL_RE.findall(text or ""))
+    for block in _TS_EXPORT_BRACE_RE.findall(text or ""):
+        for part in block.split(","):
+            item = part.strip()
+            if not item:
+                continue
+            item = re.sub(r"^type\s+", "", item)
+            if " as " in item:
+                item = item.split(" as ", 1)[1].strip()
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", item):
+                names.add(item)
+    return names
+
+
+def _check_required_exports_preserved(root: Path, rel: str, current: str, updated: str) -> None:
+    """Empeche un worker de casser un import existant (ex. retryDelayMs, AuthDeps) lors d'un refactor."""
+    dropped = sorted(_extract_ts_exports(current) - _extract_ts_exports(updated))
+    if not dropped:
+        return
+    stem = Path(rel).stem
+    top = Path(rel).parts[0] if Path(rel).parts else ""
+    search_root = (root / top) if top in {"backend", "harvester", "frontend", "packages"} and (root / top).is_dir() else root
+    referenced: set[str] = set()
+    for p in search_root.rglob("*"):
+        if not p.is_file() or p.suffix not in {".ts", ".tsx", ".js", ".mjs"}:
+            continue
+        if any(part in {"node_modules", "dist", ".git", ".expo"} for part in p.parts):
+            continue
+        if p.resolve() == (root / rel).resolve():
+            continue
+        try:
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        if stem not in txt:
+            continue
+        for sym in dropped:
+            if re.search(rf"\b{re.escape(sym)}\b", txt):
+                referenced.add(sym)
+    if referenced:
+        missing = ", ".join(sorted(referenced))
+        raise ValueError(
+            f"Export(s) requis importe(s) ailleurs supprime(s) dans {rel} : {missing}. "
+            f"Conserve-les ou re-exporte-les (`export {{ {missing} }} from './...'`)."
+        )
+
+
+def _validate_written_content(
+    rel: str,
+    content: str,
+    current: str | None = None,
+    *,
+    is_full_rewrite: bool = True,
+    allow_shrink: bool = False,
+    root: Path | None = None,
+) -> None:
+    """Rejette les stubs contenant le chemin en ligne 1, les troncatures et les exports supprimes."""
+    suffix = Path(rel).suffix.lower()
+    if suffix in {".ts", ".tsx", ".js", ".mjs", ".py", ".sh", ".css", ".json"}:
+        first_line = next((ln.strip() for ln in content.splitlines() if ln.strip()), "")
+        if first_line in {rel, rel.replace("/", " "), Path(rel).name}:
+            raise ValueError(
+                f"Contenu invalide dans {rel} : la ligne 1 contient le chemin du fichier ('{first_line}') au lieu du code."
+            )
+    if is_full_rewrite and current is not None and not allow_shrink:
+        ratio = len(content) / max(len(current), 1)
+        if (len(current) >= 200 and ratio < 0.2) or (len(current.splitlines()) > 20 and ratio < 0.45):
+            raise ValueError(
+                f"Reecriture suspecte ({rel} reduit de {len(current)} a {len(content)} chars) : utiliser 'search'/'replace'"
+            )
+    if root is not None and current is not None and suffix in {".ts", ".tsx", ".js", ".mjs"}:
+        _check_required_exports_preserved(root, rel, current, content)
+
+
 def apply_plan_with_rollback(
     plan: dict,
     existing_tests: set[str],
@@ -505,6 +588,7 @@ def apply_plan_with_rollback(
                 if not replace.strip():
                     rejected_msgs.append(f"Cible introuvable pour edit : {rel}")
                     continue
+                _validate_written_content(rel, replace, None, is_full_rewrite=True)
                 pol_ok, pol_reason = check_policy_guard(rel, replace)
                 if not pol_ok:
                     raise ValueError(pol_reason)
@@ -528,17 +612,14 @@ def apply_plan_with_rollback(
                 except Exception as exc:
                     rejected_msgs.append(f"{rel}: {exc}")
                     continue
-            if not search.strip() and not bool(patch.get("allow_shrink", False)) and current:
-                ratio = len(updated) / max(len(current), 1)
-                stub_like = (
-                    updated.strip() in {rel, rel.replace("/", " "), Path(rel).name}
-                    or (len(current) >= 200 and ratio < 0.2)
-                    or (len(current.splitlines()) > 20 and ratio < 0.45)
-                )
-                if stub_like:
-                    raise ValueError(
-                        f"Reecriture suspecte ({rel} reduit de {len(current)} a {len(updated)} chars) : utiliser 'search'/'replace'"
-                    )
+            _validate_written_content(
+                rel,
+                updated,
+                current,
+                is_full_rewrite=not search.strip(),
+                allow_shrink=bool(patch.get("allow_shrink", False)),
+                root=root,
+            )
             pol_ok, pol_reason = check_policy_guard(rel, updated)
             if not pol_ok:
                 raise ValueError(pol_reason)
@@ -574,8 +655,7 @@ def apply_plan_with_rollback(
                 raise ValueError(pol_reason)
             target = (root / rel).resolve()
             old_text = target.read_text(encoding="utf-8") if target.exists() else None
-            if old_text is not None and not allow_shrink and len(old_text.splitlines()) > 20 and len(content) < int(len(old_text) * 0.45):
-                raise ValueError(f"Reecriture suspecte ({rel} reduit de {len(old_text)} a {len(content)} chars) : utiliser 'edits'")
+            _validate_written_content(rel, content, old_text, is_full_rewrite=True, allow_shrink=allow_shrink, root=root)
             backups.setdefault(target, old_text)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
