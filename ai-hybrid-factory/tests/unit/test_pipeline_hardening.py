@@ -614,6 +614,12 @@ class QaDefectReinjectionTests(unittest.TestCase):
         self.assertIn("flock", proc.stdout)
         self.assertIn("--keep-warm", proc.stdout)
 
+    def test_remote_cycle_timeout_covers_setup_and_worker_run(self) -> None:
+        supervisor = (SCRIPTS_DIR / "vast_supervisor.sh").read_text(encoding="utf-8")
+        self.assertIn("timeout --kill-after=30s '${timeout_gpu}' bash '${remote_runner}'", supervisor)
+        runner = (SCRIPTS_DIR / "run_gpu_task.sh").read_text(encoding="utf-8")
+        self.assertIn('timeout "${CYCLE_TIMEOUT_GPU}" python3 "$SCRIPTS_DIR/gpu_dev_loop.py"', runner)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

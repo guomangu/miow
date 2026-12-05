@@ -334,6 +334,61 @@ wait_ollama_ready() {
   wait_llm_ready "${OLLAMA_API_URL}/api/tags" 30
 }
 
+probe_ollama_model() {
+  python3 - "${OLLAMA_API_URL}/api/chat" "$OLLAMA_MODEL" <<'PY'
+import json
+import sys
+import urllib.error
+import urllib.request
+
+url, model = sys.argv[1:]
+payload = {
+    "model": model,
+    "stream": False,
+    "format": "json",
+    "options": {"num_ctx": 2048, "num_predict": 8},
+    "messages": [{"role": "user", "content": 'Return JSON: {"ready":true}'}],
+}
+req = urllib.request.Request(
+    url,
+    data=json.dumps(payload).encode("utf-8"),
+    headers={"Content-Type": "application/json"},
+    method="POST",
+)
+try:
+    with urllib.request.urlopen(req, timeout=120) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    if not data.get("message", {}).get("content"):
+        raise RuntimeError("reponse Ollama vide")
+except (urllib.error.URLError, TimeoutError, OSError, ValueError, RuntimeError) as exc:
+    print(str(exc)[:1200], file=sys.stderr)
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            print(exc.read().decode("utf-8", errors="replace")[:1200], file=sys.stderr)
+        except OSError:
+            pass
+    raise SystemExit(1)
+PY
+}
+
+install_ollama_runtime() {
+  local ollama_setup
+  ollama_setup="$(mktemp /tmp/ollama_install.XXXXXX.sh)"
+  if ! curl -fsSL --connect-timeout 8 --max-time 25 --retry 1 --retry-all-errors \
+      https://ollama.com/install.sh -o "$ollama_setup"; then
+    rm -f "$ollama_setup"
+    log "Telechargement de l'installateur Ollama echoue"
+    return 1
+  fi
+  if ! sh "$ollama_setup" >>/tmp/ollama_install.log 2>&1; then
+    rm -f "$ollama_setup"
+    log "Reparation de l'installation Ollama echouee (voir /tmp/ollama_install.log)"
+    return 1
+  fi
+  rm -f "$ollama_setup"
+  return 0
+}
+
 start_vllm() {
   if ! python3 -c 'import vllm' >/dev/null 2>&1; then
     log "vLLM absent (pip install vllm) : fallback Ollama"
@@ -428,8 +483,31 @@ start_ollama() {
       log "Tirage du modele $OLLAMA_MODEL..."
       ollama pull "$OLLAMA_MODEL" >>/tmp/ollama.log 2>&1 || log "Pull $OLLAMA_MODEL echoue"
     fi
+    local probe_log="/tmp/ollama_probe.log"
+    if ! probe_ollama_model >"$probe_log" 2>&1; then
+      if grep -qi "llama-server binary not found" "$probe_log"; then
+        log "Runtime Ollama incomplet (llama-server absent) : reinstallation"
+        if ! install_ollama_runtime; then
+          cat "$probe_log" >&2
+          return 1
+        fi
+        pkill -f '[o]llama serve' >/dev/null 2>&1 || true
+        ollama serve >>/tmp/ollama.log 2>&1 &
+        if ! wait_ollama_ready || ! probe_ollama_model >"$probe_log" 2>&1; then
+          log "Modele Ollama indisponible apres reparation"
+          cat "$probe_log" >&2
+          return 1
+        fi
+      else
+        log "Modele Ollama non operationnel; arret du cycle GPU"
+        cat "$probe_log" >&2
+        return 1
+      fi
+    fi
+    log "Modele Ollama charge et operationnel"
   else
     log "Ollama injoignable"
+    return 1
   fi
   return 0
 }
@@ -440,7 +518,7 @@ run_code_mode() {
   start_native_postgres
   start_native_redis
   setup_monorepo_deps_and_schema
-  start_inference_engine
+  start_inference_engine || return 1
 
   WORKDIR="$WORKDIR" \
   INFERENCE_ENGINE="$INFERENCE_ENGINE" \

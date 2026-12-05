@@ -347,6 +347,15 @@ def audit_diff_with_qa(
         "4) gestion d'erreurs propre et tests unitaires suffisants; "
         "5) coherence Anti-Akira & UX TDAH-Friendly (unifier fonctionnalites meme opposees via boutons segmentes et divulgation 3 strates, "
         "groupement fractal <= 3-5 controles/carte, nav <= 5 entrees icone+texte, labels permanents, boutons Verbe+Objet, 5 etats UI). "
+        "Regles anti-faux-positifs : n'evalue que les regles pertinentes aux fichiers et changements examines. "
+        "Base ton verdict sur les hunks du diff; le code preexistant hors hunks ne justifie pas un nouveau defaut, meme s'il apparait "
+        "dans un fichier modifie. Les suppressions de rendu, appels, etats ou fonctionnalites existantes sans lien avec l'objectif "
+        "sont des regressions a signaler explicitement. "
+        "Une URL analysee, validee ou stockee ne constitue pas un appel reseau; ne signale la regle HTTP backend que si le diff "
+        "montre un client ou appel sortant (fetch, axios, urllib, http client, etc.). "
+        "Ne reclame boutons segmentes ou divulgation en 3 strates que lorsqu'un choix exclusif ou une interface multi-etape est present. "
+        "Avant de signaler un defaut, cite dans detail le hunk du diff et le comportement concret affecte; "
+        "n'infere pas de defauts non prouves par le diff ou les logs. "
         "Reponds UNIQUEMENT en JSON valide : "
         '{"approved": true, "summary": "...", "defects": [{"worker": "backend", "severity": "high", "file": "...", "detail": "..."}]}.'
     )

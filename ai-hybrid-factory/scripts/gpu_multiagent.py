@@ -1121,8 +1121,6 @@ def run_multiagent_session(
                             record_gpu_memory(workdir, failed_attempt=f"Sprint {sprint_idx} rollback post-QA: {post_out[-240:]}")
                             last_note = post_out[-500:]
                             continue
-                        if git_transactions_enabled(workdir):
-                            commit_verified_worker(workdir, str(sprint_idx), "qa-fix", "QA post-merge fixes")
                         sprint_changed.extend(merged_fix)
                         # Re-audit post-fix pour valider la disparition effective des defauts QA
                         re_diff = compute_workspace_diff(pre_snap, workdir, sprint_changed)
@@ -1139,6 +1137,13 @@ def run_multiagent_session(
                             max_file_lines=max_lines,
                         )
                         log_fn(f"[Sprint {sprint_idx}] Re-audit post-QA : approved={re_qa['approved']}")
+                        if re_qa["approved"] and git_transactions_enabled(workdir):
+                            commit_verified_worker(workdir, str(sprint_idx), "qa-fix", "QA post-merge fixes")
+                        elif not re_qa["approved"]:
+                            log_fn(
+                                f"[Sprint {sprint_idx}] Corrections QA conservees pour la suite, "
+                                "mais non marquees verified tant que l'audit reste en echec"
+                            )
 
         if any(p.startswith("backend/") for p in sprint_changed):
             oa_script = workdir / "scripts" / "generate_openapi.mjs"

@@ -510,7 +510,7 @@ sync_dir_push() {
   local rsh
   rsh="$(ssh_rsh_str)"
   if command -v rsync >/dev/null 2>&1; then
-    rsync -az --delete -e "$rsh" \
+    if rsync -az --delete -e "$rsh" \
       --exclude='node_modules/' \
       --exclude='dist/' \
       --exclude='.env' \
@@ -523,8 +523,21 @@ sync_dir_push() {
       --exclude='.pytest_cache/' \
       --exclude='.factory_artifacts/' \
       --exclude='.git/' \
-      "$src/" "${SSH_HOST}:${dst}/"
-    return 0
+      "$src/" "${SSH_HOST}:${dst}/"; then
+      return 0
+    fi
+    warn "Rsync aller echoue (${dst}); reprise par flux tar/SSH"
+    if ! ssh_cmd "mkdir -p '${dst}'"; then
+      return 1
+    fi
+    if tar -C "$src" \
+      --exclude='node_modules' --exclude='dist' --exclude='.env' --exclude='data' \
+      --exclude='.logs' --exclude='logs' --exclude='.expo' --exclude='.venv' \
+      --exclude='__pycache__' --exclude='.pytest_cache' -cf - . \
+      | ssh_cmd "tar -C '${dst}' -xf -"; then
+      return 0
+    fi
+    return 1
   fi
   ssh_cmd "rm -rf '${dst}' && mkdir -p '${dst}'"
   tar -C "$src" \
@@ -538,11 +551,12 @@ sync_dir_push() {
 sync_file_push() {
   local src="$1" dst="$2"
   if command -v rsync >/dev/null 2>&1; then
-    rsync -az -e "$(ssh_rsh_str)" "$src" "${SSH_HOST}:${dst}"
-    return 0
+    if rsync -az -e "$(ssh_rsh_str)" "$src" "${SSH_HOST}:${dst}"; then
+      return 0
+    fi
+    warn "Rsync fichier echoue (${dst}); reprise par SCP"
   fi
   scp -P "$GPU_PORT" "${SSH_BASE_OPTS[@]}" -q "$src" "${SSH_HOST}:${dst}"
-  return 0
 }
 
 sync_dir_pull() {
@@ -585,36 +599,36 @@ push_code() {
   for dir in frontend backend harvester packages infra database e2e examples containers bootstrap control-plane templates mcp-server fossbilling deploy docs scripts tests fixtures config; do
     if [ "$IS_EXTERNAL_PROJECT" -eq 1 ] && [ "$dir" = "scripts" ]; then
       if [[ -d "$PROJECT_DIR/scripts" ]]; then
-        sync_dir_push "$PROJECT_DIR/scripts" "${remote_dir}/scripts"
+      sync_dir_push "$PROJECT_DIR/scripts" "${remote_dir}/scripts" || return 1
       fi
       continue
     fi
     if [[ -d "$PROJECT_DIR/$dir" ]]; then
-      sync_dir_push "$PROJECT_DIR/${dir}" "${remote_dir}/${dir}"
+      sync_dir_push "$PROJECT_DIR/${dir}" "${remote_dir}/${dir}" || return 1
     fi
   done
 
   if [ "$IS_EXTERNAL_PROJECT" -eq 1 ]; then
-    sync_dir_push "$FACTORY_DIR/scripts" "${remote_dir}/.factory-scripts"
+    sync_dir_push "$FACTORY_DIR/scripts" "${remote_dir}/.factory-scripts" || return 1
   fi
 
   local file
   for file in compose.yaml compose.prod.yaml compose.test.yaml package.json package-lock.json tsconfig.json pyproject.toml .env.example README.md CONTRIBUTING.md SECURITY.md LICENSE; do
     if [[ -f "$PROJECT_DIR/$file" ]]; then
-      sync_file_push "$PROJECT_DIR/$file" "${remote_dir}/${file}"
+      sync_file_push "$PROJECT_DIR/$file" "${remote_dir}/${file}" || return 1
     fi
   done
 
   # Mono-flux : un seul rsync pour tout docs/ (evite des dizaines de handshakes SSH).
   if [[ -d "$FACTORY_DIR/docs" ]]; then
-    sync_dir_push "$FACTORY_DIR/docs" "$docs_dst"
+    sync_dir_push "$FACTORY_DIR/docs" "$docs_dst" || return 1
   fi
 
   if [[ ! -f "$FACTORY_DIR/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md" ]] && [[ ! -f "$FACTORY_DIR/docs/CULTURE_COPIER_ET_FAIRE_MIEUX.md" ]]; then
     if [[ -f "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" ]]; then
-      sync_file_push "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" "${docs_dst}/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md"
+      sync_file_push "$FACTORY_DIR/../culture_et_protocole_copier_et_faire_mieux.md" "${docs_dst}/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md" || return 1
     elif [[ -f "$FACTORY_DIR/culture_et_protocole_copier_et_faire_mieux.md" ]]; then
-      sync_file_push "$FACTORY_DIR/culture_et_protocole_copier_et_faire_mieux.md" "${docs_dst}/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md"
+      sync_file_push "$FACTORY_DIR/culture_et_protocole_copier_et_faire_mieux.md" "${docs_dst}/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md" || return 1
     fi
   fi
 
@@ -787,6 +801,7 @@ run_remote() {
   local timeout_gpu="${CYCLE_TIMEOUT_GPU:-26m}"
   local remote_dir="${REMOTE_WORKDIR:-/workspace}"
   local local_remote_env="$FACTORY_DIR/logs/.vast_remote_env"
+  local remote_status=0
   log "Execution GPU (mode=$TASK_MODE, timeout=${timeout_gpu}, modele=${model})"
 
   if [ "$TASK_MODE" = "media" ]; then
@@ -805,9 +820,13 @@ run_remote() {
     remote_runner="${remote_dir}/.factory-scripts/run_gpu_task.sh"
   fi
 
-  if ssh_cmd "cd '${remote_dir}' && bash '${remote_runner}'"; then
+  # Timeout complet (preflight, installations, inference et boucle worker inclus).
+  # Le timeout interne de run_gpu_task.sh ne couvre que gpu_dev_loop.py et
+  # laissait une installation Ollama bloquee prolonger une instance facturee.
+  if ssh_cmd "cd '${remote_dir}' && timeout --kill-after=30s '${timeout_gpu}' bash '${remote_runner}'"; then
     log "Tache GPU terminee normalement"
   else
+    remote_status=$?
     warn "Tache GPU terminee en erreur : rapatriement du code avant destruction"
   fi
 
@@ -823,7 +842,7 @@ run_remote() {
     MEDIA_SYNC_PID=""
     sync_media_once
   fi
-  return 0
+  return "$remote_status"
 }
 
 snapshot_pre_pull_tests() {
@@ -914,6 +933,10 @@ pull_back_bundle() {
   cycle_num="$(current_cycle "$CYCLE_FILE")"
   bundle_remote="/tmp/cycle_out_${cycle_num}.bundle"
   bundle_local="$FACTORY_DIR/logs/cycle_out_${cycle_num}.bundle"
+  if ! ssh_cmd "cd '$remote_dir' && git for-each-ref --format='%(refname)' refs/heads/sprint refs/tags/verified | grep -q ."; then
+    log "Aucun commit sprint/verified a rapatrier (cycle $cycle_num)"
+    return 0
+  fi
   if ! ssh_cmd "cd '$remote_dir' && git bundle create '$bundle_remote' --branches='sprint/*' --tags='verified/*'"; then
     warn "Aucune branche sprint/verified a rapatrier via bundle (cycle $cycle_num)"
     return 0
@@ -1359,11 +1382,15 @@ ensure_warm_instance() {
 
 run_single_cycle() {
   local keep_warm="${1:-false}"
+  local remote_status=0
   trap cleanup EXIT INT TERM
   check_guards
   ensure_warm_instance || return 1
-  push_code
-  run_remote
+  if ! push_code; then
+    warn "Cycle interrompu : synchronisation Hote -> Vast.ai incomplete"
+    return 1
+  fi
+  run_remote || remote_status=$?
   pull_back
   run_incremental_qa || true
   flush_instance_cost
@@ -1384,6 +1411,14 @@ run_single_cycle() {
   result="$(run_integration)"
   bump_cycle
   auto_git_checkpoint
+  if [ "$remote_status" -ne 0 ]; then
+    warn "Cycle termine avec echec GPU (code ${remote_status}). Rapport : docs/$(basename "$REPORT_FILE")"
+    return 1
+  fi
+  if [ "$result" != "OK" ]; then
+    warn "Cycle termine avec echec d'integration. Rapport : docs/$(basename "$REPORT_FILE")"
+    return 1
+  fi
   log "Cycle termine (resultat : $result). Rapport : docs/$(basename "$REPORT_FILE")"
   return 0
 }

@@ -36,6 +36,7 @@ SEVERITY_SCORES = {
 
 CODE_ROOTS = ("backend", "harvester", "frontend", "packages", "control-plane", "mcp-server", "bootstrap", "fossbilling")
 IGNORE_PARTS = {"node_modules", "dist", ".expo", "__pycache__", ".pytest_cache", ".venv", "shared-db", "migrations"}
+TEST_PARTS = {"test", "tests", "__tests__"}
 CODE_SUFFIXES = {".py", ".ts", ".tsx", ".mjs", ".php"}
 
 
@@ -216,6 +217,8 @@ def audit_internal_codebase(workdir: Path, max_file_lines: int = 100) -> list[Ca
                 continue
             if any(part in IGNORE_PARTS for part in code_file.parts):
                 continue
+            if _is_test_artifact(code_file):
+                continue
             if code_file.suffix not in CODE_SUFFIXES or code_file.name in {"__init__.py", "index.ts", "_layout.tsx"}:
                 continue
             rel = code_file.relative_to(workdir)
@@ -287,6 +290,16 @@ def audit_internal_codebase(workdir: Path, max_file_lines: int = 100) -> list[Ca
                         )
                     )
     return items
+
+
+def _is_test_artifact(path: Path) -> bool:
+    """Exclut les tests de l'audit applicatif (ils ne sont ni cibles de tests ni modules produit)."""
+    name = path.name.lower()
+    return (
+        any(part.lower() in TEST_PARTS for part in path.parts)
+        or name.startswith("test_")
+        or bool(re.search(r"(?:[._-](?:test|spec))\.(?:py|ts|tsx|mjs|php)$", name))
+    )
 
 
 def _detect_local_license(repo_dir: Path) -> str:
