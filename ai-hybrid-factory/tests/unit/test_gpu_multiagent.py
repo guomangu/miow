@@ -132,6 +132,15 @@ class GpuMultiAgentTests(unittest.TestCase):
         self.assertEqual(imported["category"], "test_runner_mismatch")
         self.assertTrue(imported["retryable"])
         self.assertIn("node:test", imported["remediation"])
+        imported_again = gpu_multiagent._failure_learning(
+            "backend", "scoped_checks",
+            "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vitest' imported from /tmp/factory_wt_991/backend/tests/a.test.ts:18:4",
+        )
+        imported_first = gpu_multiagent._failure_learning(
+            "backend", "scoped_checks",
+            "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vitest' imported from /tmp/factory_wt_12/backend/tests/a.test.ts:8:2",
+        )
+        self.assertEqual(imported_first["signature"], imported_again["signature"])
         baseline = gpu_multiagent._failure_learning("backend", "infra_baseline", "tsc missing")
         self.assertFalse(baseline["retryable"])
         feedback = gpu_multiagent._retry_feedback(imported)

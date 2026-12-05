@@ -835,6 +835,9 @@ def run_scoped_checks(
                             excerpt = extract_failure_excerpt(ws_out)
                             if excerpt:
                                 summary += "\n=== EXTRAIT DIAGNOSTIC BRUT (cause reelle) ===\n" + excerpt
+                            # Le TAP parent peut ne contenir que "2 subtests failed" dans le resume.
+                            # Conserve aussi le flux brut pour retrouver les assertions imbriquees.
+                            summary += "\n=== TAP BRUT (diagnostic imbrique) ===\n" + ws_out[-8000:]
                         outputs.append(summary)
                     if not ws_ok:
                         ok = False

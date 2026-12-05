@@ -283,6 +283,9 @@ def _worker_failure_summary(error_text: str) -> str:
         r"Error \[ERR_MODULE_NOT_FOUND\]:[^\n]+",
         r"Error \[[A-Z0-9_]+\]:[^\n]+",
         r"error TS\d+:[^\n]+",
+        r"AssertionError:[^\n]+",
+        r"ERR_ASSERTION[^\n]*",
+        r"The expression evaluated to a falsy value:[^\n]*",
         r"not ok \d+ - [^\n]+",
         r"(?i:timeout)[^\n]*",
     )
@@ -312,7 +315,9 @@ def _failure_learning(worker: str, stage: str, error_text: str) -> dict[str, Any
         category, remediation = "timeout", "reduire le lot a une modification atomique et respecter les limites de temps; ne pas repeter le meme appel bloque."
     else:
         category, remediation = "worker_failure", "diagnostiquer le log complet, changer d'approche et produire un diff minimal avant de relancer."
-    signature = hashlib.sha256(f"{worker}|{stage}|{category}|{normalized}".encode()).hexdigest()[:16]
+    signature_text = re.sub(r"/(?:tmp|var/tmp)/[^\s'\"`]+", "<temporary-path>", normalized)
+    signature_text = re.sub(r":\d+:\d+\b", ":<line>:<column>", signature_text)
+    signature = hashlib.sha256(f"{worker}|{stage}|{category}|{signature_text}".encode()).hexdigest()[:16]
     retryable = stage in {"worker_response", "llm_response", "write_first", "apply", "scoped_checks", "repair_checks", "repair_apply"}
     return {
         "worker": worker,
@@ -924,13 +929,12 @@ def run_multiagent_session(
                         prune_worktrees(workdir)
                     worktree_paths.clear()
 
-            # Une seule relance par micro-sprint : sandbox neuf, diagnostic memorise,
+            # Une relance par worker en echec : sandbox neuf, diagnostic memorise,
             # et uniquement si le temps restant permet encore une verification.
             retry_limit = min(1, max(0, int(base_env.get("GPU_WORKER_FAILURE_RETRY_LIMIT", "1"))))
             retry_budget_sec = max(60, min_remaining_sec // 2)
-            retried = 0
             for result_index, result in enumerate(worker_results):
-                if retried >= retry_limit or result.get("passed"):
+                if retry_limit == 0 or result.get("passed"):
                     continue
                 stage = str(result.get("failure_stage") or "unknown")
                 event = _failure_learning(str(result.get("worker") or "unknown"), stage, str(result.get("last_error") or ""))
@@ -952,7 +956,6 @@ def run_multiagent_session(
                     f"[Sprint {sprint_idx}] Relance apprenante `{event['worker']}` "
                     f"(signature={event['signature']}, marge={remaining_now}s)"
                 )
-                retried += 1
                 retry_result = _run_worker_task(
                     workdir,
                     retry_task,

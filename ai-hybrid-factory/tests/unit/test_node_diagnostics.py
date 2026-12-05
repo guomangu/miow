@@ -36,6 +36,35 @@ class GenericNodeErrorTests(unittest.TestCase):
         self.assertIn("a.test.ts:12:5", excerpt)
         self.assertNotIn("ok 2", excerpt)
 
+    def test_nested_subtest_failure_exposes_child_assertion(self) -> None:
+        tap = (
+            "# Subtest: webhook worker\n"
+            "    # Subtest: retries with bounded delay\n"
+            "    not ok 1 - retries with bounded delay\n"
+            "      failureType: 'testCodeFailure'\n"
+            "      error: |-\n"
+            "        AssertionError: expected 120000 to equal 90000\n"
+            "        at file:///repo/worker.test.ts:18:7\n"
+            "      code: 'ERR_ASSERTION'\n"
+            "not ok 1 - webhook worker\n"
+            "  failureType: 'subtestsFailed'\n"
+            "  error: '1 subtest failed'\n"
+        )
+        errors = gpu_runners.parse_node_test_errors(tap)
+        self.assertGreaterEqual(len(errors), 2)
+        self.assertTrue(any("retries with bounded delay" in e["full_name"] for e in errors))
+        self.assertIn("AssertionError: expected 120000 to equal 90000", gpu_runners.extract_failure_excerpt(tap))
+
+    def test_failure_summary_prefers_assertion_over_tap_parent(self) -> None:
+        import gpu_multiagent
+
+        summary = gpu_multiagent._worker_failure_summary(
+            "not ok 1 - webhook worker\nerror: '1 subtest failed'\n"
+            "AssertionError: expected 120000 to equal 90000"
+        )
+        self.assertIn("AssertionError", summary)
+        self.assertNotIn("not ok", summary)
+
 
 class VitestSummaryTests(unittest.TestCase):
     def test_noise_is_filtered_and_cause_kept(self) -> None:
