@@ -35,13 +35,25 @@ OFFER_ID=""
 INSTANCE_ID=""
 INSTANCE_DPH="${VAST_MAX_DPH:-0.20}"
 CYCLE_START_EPOCH=0
+CYCLE_BUDGET_START_EPOCH=0
 WARM_CYCLE_USED=0
 GPU_HOST=""
 GPU_PORT=""
 SSH_HOST=""
 SSH_PORT=""
+INSTANCE_IMAGE=""
+VAST_FAILURE_FILE="$FACTORY_DIR/logs/vast_failure_last.log"
+VAST_IMAGE_PREFERENCE_FILE="$FACTORY_DIR/.VAST_IMAGE_PREFERENCE"
 MEDIA_SYNC_PID=""
 CKPT_SYNC_PID=""
+
+if [ -f "$VAST_IMAGE_PREFERENCE_FILE" ]; then
+  saved_image_preference="$(tr -d '[:space:]' < "$VAST_IMAGE_PREFERENCE_FILE" 2>/dev/null || true)"
+  case "$saved_image_preference" in
+    true|false) VAST_PREFER_OLLAMA_IMAGE="$saved_image_preference" ;;
+    *) rm -f "$VAST_IMAGE_PREFERENCE_FILE" ;;
+  esac
+fi
 
 mkdir -p "$FACTORY_DIR/logs" "$HISTORY_DIR" "$FACTORY_DIR/outputs_ia"
 
@@ -70,12 +82,10 @@ cleanup() {
       log "Instance Vast.ai ${INSTANCE_ID} conservee chaude pour le cycle suivant."
     else
       echo "[INFO] Destruction garantie de l'instance Vast.ai ${INSTANCE_ID}..."
-      vastai destroy instance "${INSTANCE_ID}" -y >/dev/null 2>&1 \
-        || vastai destroy instance "${INSTANCE_ID}" --force >/dev/null 2>&1 \
-        || vastai destroy instance "${INSTANCE_ID}" </dev/null >/dev/null 2>&1 \
-        || true
-      INSTANCE_ID=""
-      rm -f "$ACTIVE_INST_FILE" "$WARM_META_FILE"
+      if ! destroy_instance; then
+        warn "Vast.ai n'a pas confirme la destruction de ${INSTANCE_ID}; le marqueur local est conserve"
+        exit_code=1
+      fi
     fi
   fi
   release_portable_lock
@@ -100,12 +110,12 @@ cleanup_orphan_instances() {
     orphan="$(tr -d '[:space:]' < "$ACTIVE_INST_FILE" || true)"
     if [ -n "$orphan" ]; then
       warn "Instance Vast.ai orpheline detectee ($orphan) : destruction de securite"
-      vastai destroy instance "$orphan" -y >/dev/null 2>&1 \
-        || vastai destroy instance "$orphan" --force >/dev/null 2>&1 \
-        || vastai destroy instance "$orphan" </dev/null >/dev/null 2>&1 \
-        || true
+      INSTANCE_ID="$orphan"
+      if ! destroy_instance; then
+        warn "Instance orpheline toujours active ou statut Vast.ai inconnu; aucune nouvelle location"
+        return 1
+      fi
     fi
-    rm -f "$ACTIVE_INST_FILE"
   fi
   return 0
 }
@@ -130,6 +140,22 @@ path, spent, elapsed, dph = sys.argv[1:5]
 new_spent = float(spent) + (float(dph) * (float(elapsed) / 3600.0))
 Path(path).write_text(f"{new_spent:.4f}\n", encoding="utf-8")
 PY
+}
+
+remote_task_wall_timeout() {
+  local remaining="${GPU_TASK_WALL_TIMEOUT:-}" cycle_sec elapsed now
+  if [ -n "$remaining" ]; then
+    printf '%s\n' "$remaining"
+    return 0
+  fi
+  cycle_sec=$(( ${CYCLE_DURATION_MIN:-30} * 60 ))
+  if [ "${CYCLE_BUDGET_START_EPOCH:-0}" -gt 0 ] 2>/dev/null; then
+    now="$(date +%s)"
+    elapsed=$(( now - CYCLE_BUDGET_START_EPOCH ))
+    cycle_sec=$(( cycle_sec - elapsed ))
+  fi
+  [ "$cycle_sec" -gt 0 ] || return 1
+  printf '%ss\n' "$cycle_sec"
 }
 
 record_instance_billed() {
@@ -250,6 +276,84 @@ mark_offer_bad() {
     printf '%s\n' "$offer_id" >> "$BAD_OFFERS_FILE"
   fi
   return 0
+}
+
+set_vast_image_preference() {
+  local preference="${1:-}" tmp
+  case "$preference" in
+    true|false) ;;
+    *) return 2 ;;
+  esac
+  tmp="$(mktemp "$FACTORY_DIR/.VAST_IMAGE_PREFERENCE.XXXXXX")"
+  printf '%s\n' "$preference" > "$tmp"
+  mv "$tmp" "$VAST_IMAGE_PREFERENCE_FILE"
+  VAST_PREFER_OLLAMA_IMAGE="$preference"
+}
+
+record_vast_failure() {
+  local stage="$1" reason="$2" tmp
+  tmp="$(mktemp "$FACTORY_DIR/logs/vast_failure.XXXXXX")"
+  printf 'timestamp=%s stage=%s offer=%s instance=%s reason=%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$stage" "${OFFER_ID:-}" "${INSTANCE_ID:-}" "$reason" >"$tmp"
+  mv "$tmp" "$VAST_FAILURE_FILE"
+  record_vast_cycle_event "failure_${stage}"
+  return 0
+}
+
+record_vast_cycle_event() {
+  local event="${1:-event}" cycle_num event_log
+  cycle_num="$(current_cycle "$CYCLE_FILE")"
+  printf -v event_log '%s/cycle_%04d.vast.log' "$HISTORY_DIR" "$cycle_num"
+  printf 'timestamp=%s event=%s offer=%s instance=%s host=%s port=%s rate=%s image=%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$event" "${OFFER_ID:-}" "${INSTANCE_ID:-}" \
+    "${SSH_HOST:-}" "${SSH_PORT:-}" "${INSTANCE_DPH:-}" "${INSTANCE_IMAGE:-}" >>"$event_log"
+}
+
+format_vast_cycle_summary() {
+  python3 - "${1:-}" <<'PY'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+events = []
+if path.is_file():
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        event = {}
+        for field in line.split():
+            if "=" in field:
+                key, value = field.split("=", 1)
+                event[key] = value
+        if event:
+            events.append(event)
+offers = list(dict.fromkeys(e.get("offer", "") for e in events if e.get("offer")))
+instances = list(dict.fromkeys(e.get("instance", "") for e in events if e.get("instance")))
+images = list(dict.fromkeys(e.get("image", "") for e in events if e.get("image")))
+if any(e.get("event") == "destroy_confirmed" for e in events):
+    destroy = "confirmee"
+elif any(e.get("event") == "destroy_unconfirmed" for e in events):
+    destroy = "non_confirmee"
+elif any(e.get("event") == "warm_instance_retained" for e in events):
+    destroy = "conservee_pour_reutilisation"
+else:
+    destroy = "non_demandee"
+print(f"offres={','.join(offers) or 'aucune'} instance={instances[-1] if instances else 'aucune'} image={images[-1] if images else 'inconnue'} destruction={destroy}")
+PY
+}
+
+preflight_remote_instance() {
+  local remote_model log_file rc
+  log_file="$FACTORY_DIR/logs/vast_preflight_last.log"
+  printf -v remote_model '%q' "${OLLAMA_MODEL:-qwen3-coder:30b}"
+  log "Preflight distant (SSH, runtime et registre du modele) sur ${SSH_HOST}"
+  printf '\n=== timestamp=%s offer=%s instance=%s host=%s port=%s ===\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${OFFER_ID:-}" "${INSTANCE_ID:-}" "${SSH_HOST:-}" "${SSH_PORT:-}" >>"$log_file"
+  if ssh_cmd "bash -s -- $remote_model" <"$SCRIPT_DIR/vast_remote_preflight.sh" >>"$log_file" 2>&1; then
+    cat "$log_file"
+    return 0
+  else
+    rc=$?
+  fi
+  cat "$log_file" >&2
+  return "$rc"
 }
 
 ensure_vast_ssh_key() {
@@ -394,6 +498,7 @@ PY
   selected_reliability="$(printf '%s' "$parsed" | awk '{print $3}')"
   selected_down="$(printf '%s' "$parsed" | awk '{print $4}')"
   log "Offre Vast.ai retenue : $OFFER_ID ($INSTANCE_DPH \$/h, fiabilite=${selected_reliability:-n/a}, debit_descendant=${selected_down:-n/a} Mbps)"
+  record_vast_cycle_event offer_selected
   return 0
 }
 
@@ -433,7 +538,7 @@ PY
 )"
   if [ -z "$created_id" ] && [ "$image" != "$image_fallback" ]; then
     warn "Creation avec l'image Ollama impossible; tentative avec l'image generique sur cette offre"
-    VAST_PREFER_OLLAMA_IMAGE=false
+    set_vast_image_preference false
     image="$image_fallback"
     create_raw="$(vastai create instance "$OFFER_ID" \
       --image "$image" \
@@ -479,8 +584,12 @@ except Exception:
     fi
     return 1
   fi
+  INSTANCE_IMAGE="$image"
   printf '%s\n' "$INSTANCE_ID" > "$ACTIVE_INST_FILE"
   CYCLE_START_EPOCH="$(date +%s)"
+  CYCLE_BUDGET_START_EPOCH="$CYCLE_START_EPOCH"
+  printf 'creation reussie: image=%s offre=%s instance=%s\n' "$image" "$OFFER_ID" "$INSTANCE_ID" >"$create_err_log"
+  record_vast_cycle_event instance_created
   log "Instance Vast.ai creee : $INSTANCE_ID"
   return 0
 }
@@ -571,6 +680,7 @@ PY
       SSH_HOST="root@${GPU_HOST}"
       SSH_PORT="$GPU_PORT"
       if [ -n "$GPU_HOST" ] && [ -n "$GPU_PORT" ] && ssh_cmd "true" >/dev/null 2>&1; then
+        record_vast_cycle_event ssh_ready
         return 0
       fi
       if [ -n "$direct_host" ] && [ -n "$direct_port" ]; then
@@ -580,6 +690,7 @@ PY
         SSH_PORT="$direct_port"
         if ssh_cmd "true" >/dev/null 2>&1; then
           log "Connexion SSH directe activee apres indisponibilite du proxy Vast.ai"
+          record_vast_cycle_event ssh_ready_direct
           return 0
         fi
       fi
@@ -843,6 +954,7 @@ pairs = {
     "OLLAMA_NUM_PARALLEL": os.environ.get("OLLAMA_NUM_PARALLEL", "3"),
     "MAX_LOOP_ITER": os.environ.get("MAX_LOOP_ITER", "12"),
     "GPU_LLM_TIMEOUT_SEC": os.environ.get("GPU_LLM_TIMEOUT_SEC", "180"),
+    "GPU_API_RECOVERY_TIMEOUT_SEC": os.environ.get("GPU_API_RECOVERY_TIMEOUT_SEC", "30"),
     "GPU_COMMAND_TIMEOUT_SEC": os.environ.get("GPU_COMMAND_TIMEOUT_SEC", "90"),
     "GPU_BUILD_TIMEOUT_SEC": os.environ.get("GPU_BUILD_TIMEOUT_SEC", "240"),
     "GPU_CONTEXT_MAX_CHARS": os.environ.get("GPU_CONTEXT_MAX_CHARS", "48000"),
@@ -866,6 +978,7 @@ pairs = {
     "VAST_AUTO_INSTALL_TOOLS": os.environ.get("VAST_AUTO_INSTALL_TOOLS", "true"),
     "VAST_MIN_FREE_DISK_GB": os.environ.get("VAST_MIN_FREE_DISK_GB", "20"),
     "OLLAMA_INSTALL_TIMEOUT_SEC": os.environ.get("OLLAMA_INSTALL_TIMEOUT_SEC", "600"),
+    "OLLAMA_PULL_TIMEOUT_SEC": os.environ.get("OLLAMA_PULL_TIMEOUT_SEC", "720"),
     "APT_UPDATE_TIMEOUT_SEC": os.environ.get("APT_UPDATE_TIMEOUT_SEC", "240"),
     "APT_INSTALL_TIMEOUT_SEC": os.environ.get("APT_INSTALL_TIMEOUT_SEC", "600"),
     "NODE_SETUP_TIMEOUT_SEC": os.environ.get("NODE_SETUP_TIMEOUT_SEC", "180"),
@@ -892,8 +1005,15 @@ run_remote() {
   local local_remote_env="$FACTORY_DIR/logs/.vast_remote_env"
   local task_log="$FACTORY_DIR/logs/gpu_task_session.log"
   local remote_status=0
-  log "Execution GPU (mode=$TASK_MODE, workers=${timeout_gpu}, preparation incluse=${wall_timeout}, modele=${model})"
   : > "$task_log"
+  if [ -z "${GPU_TASK_WALL_TIMEOUT:-}" ]; then
+    if ! wall_timeout="$(remote_task_wall_timeout)"; then
+      warn "Budget de cycle epuise avant le demarrage des workers GPU"
+      printf '[supervisor] ERREUR: budget de cycle epuise avant les workers\n' >>"$task_log"
+      return 143
+    fi
+  fi
+  log "Execution GPU (mode=$TASK_MODE, workers=${timeout_gpu}, preparation incluse=${wall_timeout}, modele=${model})"
 
   if [ "$TASK_MODE" = "media" ]; then
     media_pull_loop &
@@ -919,10 +1039,16 @@ run_remote() {
     remote_status=$?
     case "$remote_status" in
       124) warn "Delai des workers depasse (${timeout_gpu}); rapatriement des resultats partiels" ;;
-      143|137) warn "Enveloppe totale de preparation et execution depassee (${wall_timeout}); rapatriement des resultats partiels" ;;
+      143|137)
+        if grep -Eqi 'API LLM indisponible|Connection refused|Arret anticipe' "$task_log"; then
+          warn "API Ollama indisponible pendant le cycle; rapatriement des resultats partiels"
+        else
+          warn "Enveloppe totale de preparation et execution depassee (${wall_timeout}); rapatriement des resultats partiels"
+        fi
+        ;;
       255) warn "Connexion SSH interrompue pendant la tache GPU; rapatriement des resultats partiels" ;;
       1)
-        if grep -Eqi 'ERREUR: installation Ollama depassee|telechargement/runtime bloque|GitHub|curl.*timed out' "$task_log"; then
+        if grep -Eqi 'ERREUR: installation Ollama|Reparation Ollama echouee|Telechargement de l.installateur Ollama echoue|telechargement/runtime bloque|ERREUR.*(asset Ollama|ollama.com/download)|curl.*timed out' "$task_log"; then
           warn "Runtime Ollama impossible a installer depuis cet hote (acces de telechargement bloque); l'offre sera ecartee"
         else
           warn "Preparation GPU en echec (code 1); consulter $task_log pour le diagnostic detaille"
@@ -1103,21 +1229,79 @@ flush_instance_cost() {
   return 0
 }
 
+instance_is_active() {
+  local instance_id="${1:-}" raw
+  [ -n "$instance_id" ] || return 2
+  raw="$(vastai show instances --raw 2>/dev/null || true)"
+  [ -n "$raw" ] || return 2
+  python3 - "$raw" "$instance_id" <<'PY'
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(2)
+if isinstance(data, dict):
+    if isinstance(data.get("instances"), list):
+        items = data["instances"]
+    elif "id" in data:
+        items = [data]
+    else:
+        items = list(data.values())
+elif isinstance(data, list):
+    items = data
+else:
+    sys.exit(2)
+for item in items:
+    if not isinstance(item, dict) or str(item.get("id", "")) != sys.argv[2]:
+        continue
+    status = str(item.get("actual_status") or item.get("cur_state") or item.get("status") or "").lower()
+    if status in {"exited", "offline", "stopped", "terminated", "destroyed", "failed", "cancelled", "canceled"}:
+        sys.exit(1)
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
 destroy_instance() {
-  if [ -n "${INSTANCE_ID:-}" ]; then
-    flush_instance_cost
-    reconcile_instance_cost
-    log "Destruction immediate de l'instance Vast.ai $INSTANCE_ID"
-    vastai destroy instance "$INSTANCE_ID" -y >/dev/null 2>&1 \
-      || vastai destroy instance "$INSTANCE_ID" --force >/dev/null 2>&1 \
-      || vastai destroy instance "$INSTANCE_ID" </dev/null >/dev/null 2>&1 \
+  local instance_id="${INSTANCE_ID:-}" attempt state confirmed=0
+  local verify_attempts="${VAST_DESTROY_VERIFY_ATTEMPTS:-3}"
+  local verify_interval="${VAST_DESTROY_VERIFY_INTERVAL_SEC:-2}"
+  [ -n "$instance_id" ] || return 0
+  [[ "$verify_attempts" =~ ^[1-9][0-9]*$ ]] || verify_attempts=3
+  [[ "$verify_interval" =~ ^[0-9]+([.][0-9]+)?$ ]] || verify_interval=2
+  flush_instance_cost
+  reconcile_instance_cost
+  record_vast_cycle_event destroy_requested
+  log "Destruction immediate de l'instance Vast.ai $instance_id"
+  for ((attempt = 1; attempt <= verify_attempts; attempt++)); do
+    vastai destroy instance "$instance_id" -y >/dev/null 2>&1 \
+      || vastai destroy instance "$instance_id" --force >/dev/null 2>&1 \
+      || vastai destroy instance "$instance_id" </dev/null >/dev/null 2>&1 \
       || true
-    flush_instance_cost
-    CYCLE_START_EPOCH=0
-    WARM_CYCLE_USED=0
-    INSTANCE_ID=""
-    rm -f "$ACTIVE_INST_FILE" "$WARM_META_FILE"
+    state=0
+    instance_is_active "$instance_id" || state=$?
+    if [ "$state" -eq 1 ]; then
+      confirmed=1
+      break
+    fi
+    record_vast_cycle_event destroy_unconfirmed
+    if [ "$attempt" -lt "$verify_attempts" ]; then
+      sleep "$verify_interval"
+    fi
+  done
+  if [ "$confirmed" -ne 1 ]; then
+    record_vast_failure destroy "instance=$instance_id toujours active ou statut Vast.ai inconnu apres $verify_attempts controles"
+    warn "Vast.ai n'a pas confirme la destruction de $instance_id; identifiant conserve et aucune nouvelle location autorisee"
+    return 1
   fi
+  flush_instance_cost
+  record_vast_cycle_event destroy_confirmed
+  CYCLE_START_EPOCH=0
+  CYCLE_BUDGET_START_EPOCH=0
+  WARM_CYCLE_USED=0
+  INSTANCE_ID=""
+  INSTANCE_IMAGE=""
+  rm -f "$ACTIVE_INST_FILE" "$WARM_META_FILE"
   return 0
 }
 
@@ -1129,6 +1313,11 @@ from pathlib import Path
 hist_dir, logs_dir, keep = Path(sys.argv[1]), Path(sys.argv[2]), max(1, int(sys.argv[3]))
 targets = [
     (hist_dir, "cycle_*.md", keep),
+    (hist_dir, "cycle_*.integration.log", keep),
+    (hist_dir, "cycle_*.vast.log", keep),
+    (hist_dir, "cycle_*.gpu.log", keep),
+    (hist_dir, "cycle_*.preflight.log", keep),
+    (hist_dir, "cycle_*.failure.log", keep),
     (logs_dir, "worker_error_*.json", keep),
     (logs_dir, "worker_error_*.log", keep),
     (logs_dir, "worker_plan_*.json", keep),
@@ -1140,9 +1329,58 @@ for base, pattern, limit in targets:
     files = sorted(base.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
     for old in files[limit:]:
         old.unlink(missing_ok=True)
+ollama_dirs = sorted(hist_dir.glob("cycle_*.ollama"), key=lambda p: p.stat().st_mtime, reverse=True)
+for old in ollama_dirs[keep:]:
+    import shutil
+    shutil.rmtree(old, ignore_errors=True)
 PY
   return 0
 }
+
+archive_vast_cycle_logs() {
+  local cycle_num prefix
+  cycle_num="$(current_cycle "$CYCLE_FILE")"
+  printf -v prefix '%s/cycle_%04d' "$HISTORY_DIR" "$cycle_num"
+  [ ! -f "$FACTORY_DIR/logs/gpu_task_session.log" ] || cp "$FACTORY_DIR/logs/gpu_task_session.log" "${prefix}.gpu.log" || warn "Journal GPU non archive pour le cycle $cycle_num"
+  [ ! -f "$FACTORY_DIR/logs/vast_preflight_last.log" ] || cp "$FACTORY_DIR/logs/vast_preflight_last.log" "${prefix}.preflight.log" || warn "Journal de preflight non archive pour le cycle $cycle_num"
+  [ ! -f "$VAST_FAILURE_FILE" ] || cp "$VAST_FAILURE_FILE" "${prefix}.failure.log" || warn "Cause Vast.ai non archivee pour le cycle $cycle_num"
+  if [ -d "$FACTORY_DIR/logs/ollama" ]; then
+    rm -rf "${prefix}.ollama"
+    cp -a "$FACTORY_DIR/logs/ollama" "${prefix}.ollama" || warn "Diagnostics Ollama non archives pour le cycle $cycle_num"
+  fi
+}
+
+classify_gpu_failure() {
+  local gpu_status="${1:-0}"
+  local task_log="${2:-$FACTORY_DIR/logs/gpu_task_session.log}"
+  local preflight_log="$FACTORY_DIR/logs/vast_preflight_last.log"
+  case "$gpu_status" in
+    124) printf '%s' "budget des workers depasse; consulter les erreurs de worker et le journal du GPU" ;;
+    143|137)
+      if grep -Eqi 'API LLM indisponible|Connection refused|Arret anticipe' "$task_log" 2>/dev/null; then
+        printf '%s' "API Ollama devenue indisponible pendant le cycle; l'enveloppe totale a ensuite arrete les workers"
+      else
+        printf '%s' "enveloppe totale de preparation et execution depassee"
+      fi
+      ;;
+    255) printf '%s' "connexion SSH interrompue; resultats distants potentiellement incomplets" ;;
+    1)
+      if grep -Eqi 'ERREUR: installation Ollama|Reparation Ollama echouee|Telechargement de l.installateur Ollama echoue|ERREUR: telechargement du modele|telechargement/runtime bloque|FAIL stage=ollama_|FAIL stage=model_manifest' "$task_log" "$preflight_log" 2>/dev/null; then
+        printf '%s' "acces aux assets GitHub/ollama.com ou au registre du modele impossible depuis cette offre; image Ollama preinstallee a privilegier"
+      elif grep -Eqi 'ERREUR: installation des outils natifs|apt-get update a echoue|Unable to locate package|Failed to fetch .*\[IP:' "$task_log" 2>/dev/null; then
+        printf '%s' "preparation APT impossible; verifier les depots de l'hote et choisir une autre offre"
+      elif grep -Eqi 'github\.com.{0,200}(could not|unable|failed|failure|refused|timed out|timeout|resolve|reset|error)' "$task_log" 2>/dev/null; then
+        printf '%s' "acces reseau GitHub impossible depuis cette offre; l'offre doit etre ecartee"
+      elif [ -s "$VAST_FAILURE_FILE" ]; then
+        sed -n '1p' "$VAST_FAILURE_FILE"
+      else
+        printf '%s' "echec de preparation; consulter logs/gpu_task_session.log"
+      fi
+      ;;
+    *) printf '%s' "echec GPU non classe (code $gpu_status)" ;;
+  esac
+}
+
 update_stagnation() {
   local status="$1"
   local report_path="$2"
@@ -1186,6 +1424,20 @@ run_integration() {
   local stack_started=0
   local cycle_num
   cycle_num="$(current_cycle "$CYCLE_FILE")"
+  local integration_log
+  printf -v integration_log '%s/cycle_%04d.integration.log' "$HISTORY_DIR" "$cycle_num"
+  : > "$integration_log"
+  local vast_cycle_log
+  printf -v vast_cycle_log '%s/cycle_%04d.vast.log' "$HISTORY_DIR" "$cycle_num"
+  local cycle_gpu_log cycle_preflight_log cycle_failure_log cycle_ollama_dir
+  local gpu_failure_log="$FACTORY_DIR/logs/gpu_task_session.log"
+  printf -v cycle_gpu_log '%s/cycle_%04d.gpu.log' "$HISTORY_DIR" "$cycle_num"
+  printf -v cycle_preflight_log '%s/cycle_%04d.preflight.log' "$HISTORY_DIR" "$cycle_num"
+  printf -v cycle_failure_log '%s/cycle_%04d.failure.log' "$HISTORY_DIR" "$cycle_num"
+  printf -v cycle_ollama_dir '%s/cycle_%04d.ollama' "$HISTORY_DIR" "$cycle_num"
+  [ ! -s "$cycle_gpu_log" ] || gpu_failure_log="$cycle_gpu_log"
+  local vast_cycle_summary=""
+  [ ! -s "$vast_cycle_log" ] || vast_cycle_summary="$(format_vast_cycle_summary "$vast_cycle_log")"
   local report_tmp
   report_tmp="$(mktemp "$FACTORY_DIR/logs/cycle_report.XXXXXX")"
 
@@ -1194,23 +1446,23 @@ run_integration() {
     echo
     echo "- Projet cible : \`$PROJECT_DIR\` | Mode : \`$TASK_MODE\` | Modele GPU : \`${OLLAMA_MODEL:-qwen3-coder:30b}\` | Budget cumule : \`$(budget_spent) USD\`"
     echo "- Moteur inference : \`${INFERENCE_ENGINE:-ollama}\` | structured_output=json_schema | ngram_spec=${VLLM_ENABLE_NGRAM_SPEC:-false} | full_rewrite_max_lines=${FULL_REWRITE_MAX_LINES:-150}"
+    echo "- Journal des commandes locales : logs/history/$(basename "$integration_log")"
+    if [ -n "$vast_cycle_summary" ]; then
+      echo "- Contexte Vast.ai : $vast_cycle_summary"
+      echo "- Trace Vast.ai : logs/history/$(basename "$vast_cycle_log")"
+    fi
+    [ ! -s "$cycle_gpu_log" ] || echo "- Journal GPU : logs/history/$(basename "$cycle_gpu_log")"
+    [ ! -s "$cycle_preflight_log" ] || echo "- Journal de préflight : logs/history/$(basename "$cycle_preflight_log")"
+    [ ! -s "$cycle_failure_log" ] || echo "- Journal d'échec Vast.ai : logs/history/$(basename "$cycle_failure_log")"
+    [ ! -d "$cycle_ollama_dir" ] || echo "- Diagnostics Ollama : logs/history/$(basename "$cycle_ollama_dir")/"
+    if [ -s "$ACTIVE_INST_FILE" ] && [ "${KEEP_WARM_ON_EXIT:-0}" -ne 1 ]; then
+      status="ECHEC"
+      echo "- Instance Vast.ai toujours active ou statut de destruction inconnu : $(tr -d '[:space:]' < "$ACTIVE_INST_FILE"); identifiant conserve, aucune location suivante autorisee"
+    fi
     if [ "$gpu_status" -ne 0 ]; then
       status="ECHEC"
-      local gpu_failure_reason="echec GPU non classe"
-      case "$gpu_status" in
-        124) gpu_failure_reason="budget des workers depasse; consulter les erreurs de worker et le journal du GPU" ;;
-        143|137) gpu_failure_reason="enveloppe totale de preparation et execution depassee" ;;
-        255) gpu_failure_reason="connexion SSH interrompue; resultats distants potentiellement incomplets" ;;
-      1)
-      if grep -Eqi 'ERREUR: installation Ollama depassee|telechargement/runtime bloque|GitHub|curl.*timed out' "$FACTORY_DIR/logs/gpu_task_session.log" 2>/dev/null; then
-        gpu_failure_reason="installation Ollama bloquee par l'acces aux assets GitHub; offre a eviter et image Ollama preinstallee a privilegier"
-      elif grep -Eqi 'ERREUR: installation des outils natifs|apt-get update a echoue' "$FACTORY_DIR/logs/gpu_task_session.log" 2>/dev/null; then
-        gpu_failure_reason="preparation APT impossible; verifier les depots de l'hote et choisir une autre offre"
-      else
-        gpu_failure_reason="echec de preparation; consulter logs/gpu_task_session.log"
-      fi
-      ;;
-      esac
+      local gpu_failure_reason
+      gpu_failure_reason="$(classify_gpu_failure "$gpu_status" "$gpu_failure_log")"
       echo "- Execution GPU distante : ECHEC (code ${gpu_status}; ${gpu_failure_reason}); toute modification worker non terminee reste non validee"
     else
       echo "- Execution GPU distante : OK"
@@ -1230,15 +1482,15 @@ PY
     echo
 
     if [ -x "$PROJECT_DIR/stop.sh" ]; then
-      (cd "$PROJECT_DIR" && ./stop.sh) || true
+      (cd "$PROJECT_DIR" && ./stop.sh) >>"$integration_log" 2>&1 || true
     elif [ -f "$PROJECT_DIR/compose.yaml" ] && [ -f "$SCRIPT_DIR/compose-lib.sh" ]; then
       # shellcheck source=compose-lib.sh
       source "$SCRIPT_DIR/compose-lib.sh"
-      COMPOSE_FILE="$PROJECT_DIR/compose.yaml" compose_down || true
+      COMPOSE_FILE="$PROJECT_DIR/compose.yaml" compose_down >>"$integration_log" 2>&1 || true
     fi
 
     if [ -x "$PROJECT_DIR/start.sh" ]; then
-      if (cd "$PROJECT_DIR" && ./start.sh); then
+      if (cd "$PROJECT_DIR" && ./start.sh) >>"$integration_log" 2>&1; then
         stack_started=1
         echo "- Stack locale Podman rootless (./start.sh) : demarree"
       else
@@ -1248,7 +1500,7 @@ PY
     elif [ -f "$PROJECT_DIR/compose.yaml" ] && [ -f "$SCRIPT_DIR/compose-lib.sh" ]; then
       # shellcheck source=compose-lib.sh
       source "$SCRIPT_DIR/compose-lib.sh"
-      if COMPOSE_FILE="$PROJECT_DIR/compose.yaml" compose_up; then
+      if COMPOSE_FILE="$PROJECT_DIR/compose.yaml" compose_up >>"$integration_log" 2>&1; then
         stack_started=1
         echo "- Stack locale Compose : demarree"
       else
@@ -1269,7 +1521,7 @@ PY
     echo
 
     if [ -f "$PROJECT_DIR/scripts/ci-local.sh" ]; then
-      if (cd "$PROJECT_DIR" && env -u DATABASE_URL -u REDIS_URL bash scripts/ci-local.sh); then
+      if (cd "$PROJECT_DIR" && env -u DATABASE_URL -u REDIS_URL bash scripts/ci-local.sh) >>"$integration_log" 2>&1; then
         echo "- Suite locale ci-local.sh : OK"
       else
         status="ECHEC"
@@ -1283,7 +1535,7 @@ PY
       local pg_db="${POSTGRES_DB:-universal_db}"
       local host_db_url="postgres://${pg_user}:${pg_pass}@127.0.0.1:${DB_PORT:-5432}/${pg_db}"
       local host_redis_url="redis://127.0.0.1:${REDIS_PORT:-6379}"
-      if (cd "$PROJECT_DIR" && DATABASE_URL="$host_db_url" REDIS_URL="$host_redis_url" npm run test:integration); then
+      if (cd "$PROJECT_DIR" && DATABASE_URL="$host_db_url" REDIS_URL="$host_redis_url" npm run test:integration) >>"$integration_log" 2>&1; then
         echo "- Tests d'integration Node/TS (npm run test:integration) : OK"
       else
         status="ECHEC"
@@ -1298,7 +1550,7 @@ PY
       done < <(find "$PROJECT_DIR/tests/integration" -type f \( -name '*.test.ts' -o -name '*.test.mts' -o -name '*.test.mjs' \) | sort)
 
       if [ "${#ts_tests[@]}" -gt 0 ] && command -v npx >/dev/null 2>&1; then
-        if (cd "$PROJECT_DIR" && npx tsx --test "${ts_tests[@]}"); then
+        if (cd "$PROJECT_DIR" && npx tsx --test "${ts_tests[@]}") >>"$integration_log" 2>&1; then
           echo "- Tests d'integration Node/TS (tsx --test) : OK"
         else
           status="ECHEC"
@@ -1317,14 +1569,14 @@ PY
 
       if [ "${#py_tests[@]}" -gt 0 ]; then
         if python3 -c 'import pytest' >/dev/null 2>&1; then
-          if (cd "$PROJECT_DIR" && python3 -m pytest tests/integration -q); then
+          if (cd "$PROJECT_DIR" && python3 -m pytest tests/integration -q) >>"$integration_log" 2>&1; then
             echo "- Tests d'integration Python (pytest) : OK"
           else
             status="ECHEC"
             echo "- Tests d'integration Python (pytest) : ECHEC"
           fi
         else
-          if (cd "$PROJECT_DIR" && python3 -m unittest discover -s tests/integration -p 'test_*.py' -q); then
+          if (cd "$PROJECT_DIR" && python3 -m unittest discover -s tests/integration -p 'test_*.py' -q) >>"$integration_log" 2>&1; then
             echo "- Tests d'integration Python (unittest) : OK"
           else
             status="ECHEC"
@@ -1335,13 +1587,13 @@ PY
     fi
 
     if [ -f "$SCRIPT_DIR/anonymize_fixtures.py" ]; then
-      FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/anonymize_fixtures.py" --workdir "$PROJECT_DIR"
+      FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/anonymize_fixtures.py" --workdir "$PROJECT_DIR" >>"$integration_log" 2>&1
     fi
 
     if [ "${SKIP_QA_IN_INTEGRATION:-0}" != "1" ] && [ "$TASK_MODE" = "code" ] && [ "${BROWSEROS_ENABLED:-auto}" != "false" ] && [ -f "$SCRIPT_DIR/localhost_browseros_qa.sh" ]; then
       local vis_doc
       vis_doc="$(basename "$(resolve_doc_path "$FACTORY_DIR/docs" "VISUAL_DEFECTS_REPORT.md")")"
-      if TARGET_PROJECT_DIR="$PROJECT_DIR" LOCALHOST_URL="http://localhost:${PORT:-8081}" bash "$SCRIPT_DIR/localhost_browseros_qa.sh"; then
+      if TARGET_PROJECT_DIR="$PROJECT_DIR" LOCALHOST_URL="http://localhost:${PORT:-8081}" bash "$SCRIPT_DIR/localhost_browseros_qa.sh" >>"$integration_log" 2>&1; then
         echo "- QA Localhost & BrowserOS : OK (voir docs/$vis_doc)"
       else
         status="ECHEC"
@@ -1352,7 +1604,7 @@ PY
     if [ "${CONTINUOUS_IMPROVEMENT_ENABLED:-true}" = "true" ] && [ -f "$SCRIPT_DIR/improvement_loop.py" ]; then
       local audit_doc
       audit_doc="$(basename "$(resolve_doc_path "$FACTORY_DIR/docs" "IMPROVEMENT_AUDIT.md")")"
-      if FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/improvement_loop.py" --workdir "$PROJECT_DIR" --factory-dir "$FACTORY_DIR" --sync; then
+      if FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/improvement_loop.py" --workdir "$PROJECT_DIR" --factory-dir "$FACTORY_DIR" --sync >>"$integration_log" 2>&1; then
         echo "- Boucle d'amelioration constante : synchronisee (docs/$audit_doc)"
       else
         echo "- Boucle d'amelioration constante : avertissement"
@@ -1362,7 +1614,7 @@ PY
     if [ "${HOST_PLANNER_MODE:-auto}" != "off" ] && [ -f "$SCRIPT_DIR/neo_doc_planner.py" ]; then
       local sprint_doc
       sprint_doc="$(basename "$(resolve_doc_path "$FACTORY_DIR/docs" "NEXT_SPRINT.md")")"
-      FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/neo_doc_planner.py" --workdir "$PROJECT_DIR" --factory-dir "$FACTORY_DIR" || true
+      FACTORY_DIR="$FACTORY_DIR" python3 "$SCRIPT_DIR/neo_doc_planner.py" --workdir "$PROJECT_DIR" --factory-dir "$FACTORY_DIR" >>"$integration_log" 2>&1 || true
       echo "- Concepteur documentaire Gemini Neon (${NEO_REASONING_EFFORT:-high}) : $sprint_doc mis a jour"
     fi
 
@@ -1475,36 +1727,63 @@ ensure_warm_instance() {
     else
       CYCLE_START_EPOCH="$now_ep"
     fi
-    log "Reutilisation de l'instance GPU chaude $INSTANCE_ID (cycle chaud $((WARM_CYCLE_USED + 1))/${GPU_MAX_WARM_CYCLES:-4})"
-    return 0
+    CYCLE_BUDGET_START_EPOCH="$now_ep"
+    if preflight_remote_instance; then
+      record_vast_cycle_event warm_preflight_passed
+      log "Reutilisation de l'instance GPU chaude $INSTANCE_ID (cycle chaud $((WARM_CYCLE_USED + 1))/${GPU_MAX_WARM_CYCLES:-4})"
+      return 0
+    fi
+    record_vast_cycle_event warm_preflight_failed
+    record_vast_failure "warm_preflight" "preflight distant en echec; instance ecartee"
+    mark_offer_bad "$OFFER_ID"
+    destroy_instance || return 1
   fi
   rm -f "$WARM_META_FILE"
-  destroy_instance
-  cleanup_orphan_instances
+  destroy_instance || return 1
+  cleanup_orphan_instances || return 1
   local attempt=0
   while [ "$attempt" -lt 3 ]; do
     attempt=$((attempt + 1))
     if ! pick_offer; then
       warn "Aucune offre Vast.ai conforme (VRAM>=${VAST_MIN_VRAM_GB:-24}G, disque>=${VAST_MIN_DISK_GB:-60}G, dph<=${VAST_MAX_DPH:-0.20})"
+      record_vast_failure "offer_selection" "aucune offre conforme aux filtres actifs"
       return 1
     fi
     if ! create_instance; then
+      record_vast_failure "create" "creation refusee pour cette offre"
       mark_offer_bad "$OFFER_ID"
       continue
     fi
     if ! wait_for_ssh; then
+      record_vast_cycle_event ssh_failed
       warn "SSH de l'instance $INSTANCE_ID indisponible apres ${SSH_TIMEOUT_SEC:-300}s"
+      record_vast_failure "ssh" "connexion SSH non prete apres ${SSH_TIMEOUT_SEC:-300}s host=${SSH_HOST:-unknown} port=${SSH_PORT:-unknown}"
       if [ "${VAST_PREFER_OLLAMA_IMAGE:-true}" = "true" ]; then
-        VAST_PREFER_OLLAMA_IMAGE=false
+        set_vast_image_preference false
         warn "Image Ollama incompatible avec le lancement SSH; prochain essai sur une image generique"
       fi
       mark_offer_bad "$OFFER_ID"
-      destroy_instance
+      destroy_instance || return 1
       continue
     fi
     log "SSH pret : $SSH_HOST:$SSH_PORT"
-    return 0
+    if preflight_remote_instance; then
+      record_vast_cycle_event preflight_passed
+      return 0
+    fi
+    record_vast_cycle_event preflight_failed
+    record_vast_failure "preflight" "preflight distant en echec; offre ecartee"
+    mark_offer_bad "$OFFER_ID"
+    if grep -Eq 'FAIL stage=ollama_(installer|asset)' "$FACTORY_DIR/logs/vast_preflight_last.log"; then
+      set_vast_image_preference true
+      log "Acces aux assets Ollama indisponible : la prochaine offre preferera l'image Ollama preinstallee"
+    elif [ "${VAST_PREFER_OLLAMA_IMAGE:-true}" = "true" ]; then
+      set_vast_image_preference false
+      log "Preflight de l'image Ollama echoue : prochaine offre avec l'image generique"
+    fi
+    destroy_instance || return 1
   done
+  [ -s "$VAST_FAILURE_FILE" ] || record_vast_failure "provisioning" "trois offres ont echoue avant les workers"
   return 1
 }
 
@@ -1512,10 +1791,24 @@ record_remote_gpu_failure() {
   local remote_status="${1:-0}"
   local task_log="${2:-$FACTORY_DIR/logs/gpu_task_session.log}"
   [ "$remote_status" -ne 0 ] || return 0
+  record_vast_cycle_event "remote_failed_code_${remote_status}"
   mark_offer_bad "$OFFER_ID"
-  if grep -Eqi 'ERREUR: installation Ollama depassee|telechargement/runtime bloque|GitHub|curl.*timed out' "$task_log" 2>/dev/null; then
-    VAST_PREFER_OLLAMA_IMAGE=false
-    log "Echec de telechargement Ollama : offre $OFFER_ID ecartee; prochaine tentative sur une nouvelle instance avec l'image generique"
+  if grep -Eqi 'ERREUR: installation Ollama|Reparation Ollama echouee|Telechargement de l.installateur Ollama echoue|telechargement/runtime bloque|ERREUR.*(asset Ollama|ollama.com/download)|curl.*timed out' "$task_log" 2>/dev/null; then
+    if [ "${VAST_PREFER_OLLAMA_IMAGE:-true}" = "false" ]; then
+      set_vast_image_preference true
+      log "Echec des assets Ollama sur l'image generique : prochaine offre avec l'image Ollama preinstallee"
+    else
+      set_vast_image_preference false
+      log "Echec des assets Ollama sur l'image preinstallee : prochaine offre avec l'image generique"
+    fi
+  elif grep -Eqi 'API LLM indisponible|Modele Ollama non operationnel|llama-server binary not found' "$task_log" 2>/dev/null; then
+    if [ "${VAST_PREFER_OLLAMA_IMAGE:-true}" = "true" ]; then
+      set_vast_image_preference false
+      log "Echec du runtime Ollama preinstalle : prochaine offre avec l'image generique"
+    else
+      set_vast_image_preference true
+      log "Echec du runtime Ollama installe : prochaine offre avec l'image Ollama preinstallee"
+    fi
   fi
   return 0
 }
@@ -1523,31 +1816,49 @@ record_remote_gpu_failure() {
 run_single_cycle() {
   local keep_warm="${1:-false}"
   local remote_status=0
+  local code_pushed=0
   trap cleanup EXIT INT TERM
+  rm -f "$VAST_FAILURE_FILE"
+  rm -f "$FACTORY_DIR/logs/vast_preflight_last.log"
   check_guards
-  ensure_warm_instance || return 1
-  if ! push_code; then
-    warn "Cycle interrompu : synchronisation Hote -> Vast.ai incomplete"
-    return 1
+  if ensure_warm_instance; then
+    if push_code; then
+      code_pushed=1
+      run_remote || remote_status=$?
+      record_remote_gpu_failure "$remote_status"
+      pull_back
+      run_incremental_qa || true
+    else
+      remote_status=1
+      record_vast_failure "sync" "synchronisation hote vers Vast.ai incomplete"
+      printf '[supervisor] ERREUR: synchronisation Hote -> Vast.ai incomplete\n' >>"$FACTORY_DIR/logs/gpu_task_session.log"
+      warn "Cycle interrompu : synchronisation Hote -> Vast.ai incomplete"
+    fi
+  else
+    remote_status=1
+    : >"$FACTORY_DIR/logs/gpu_task_session.log"
+    printf '[supervisor] ERREUR: provisionnement Vast.ai incomplet\n' >>"$FACTORY_DIR/logs/gpu_task_session.log"
   fi
-  run_remote || remote_status=$?
-  record_remote_gpu_failure "$remote_status"
-  pull_back
-  run_incremental_qa || true
   flush_instance_cost
-  WARM_CYCLE_USED=$((WARM_CYCLE_USED + 1))
+  if [ "$code_pushed" -eq 1 ]; then
+    WARM_CYCLE_USED=$((WARM_CYCLE_USED + 1))
+  fi
   local next_cycle
   next_cycle=$(( $(current_cycle "$CYCLE_FILE") + 1 ))
   if [ "$keep_warm" = "true" ] && [ "$remote_status" -eq 0 ] && [ "$WARM_CYCLE_USED" -lt "${GPU_MAX_WARM_CYCLES:-6}" ] && { [ "${MAX_CYCLES:-0}" -le 0 ] || [ "$next_cycle" -lt "${MAX_CYCLES:-0}" ]; }; then
     KEEP_WARM_ON_EXIT=1
-    printf 'INSTANCE_ID=%q\nSSH_HOST=%q\nSSH_PORT=%q\nGPU_PORT=%q\nINSTANCE_DPH=%q\nWARM_CYCLE_USED=%q\nWARM_SAVED_EPOCH=%q\n' \
-      "$INSTANCE_ID" "$SSH_HOST" "$SSH_PORT" "$GPU_PORT" "$INSTANCE_DPH" "$WARM_CYCLE_USED" "$(date +%s)" > "$WARM_META_FILE"
+    record_vast_cycle_event warm_instance_retained
+    printf 'INSTANCE_ID=%q\nOFFER_ID=%q\nSSH_HOST=%q\nSSH_PORT=%q\nGPU_PORT=%q\nINSTANCE_DPH=%q\nWARM_CYCLE_USED=%q\nWARM_SAVED_EPOCH=%q\n' \
+      "$INSTANCE_ID" "$OFFER_ID" "$SSH_HOST" "$SSH_PORT" "$GPU_PORT" "$INSTANCE_DPH" "$WARM_CYCLE_USED" "$(date +%s)" > "$WARM_META_FILE"
     log "Instance chaude ${INSTANCE_ID} mise en attente pour le prochain cycle."
   else
     KEEP_WARM_ON_EXIT=0
     rm -f "$WARM_META_FILE"
-    destroy_instance
+    if ! destroy_instance; then
+      remote_status=1
+    fi
   fi
+  archive_vast_cycle_logs
   local result
   result="$(run_integration "$remote_status")"
   bump_cycle
@@ -1620,11 +1931,12 @@ run_autonomous_loop() {
 
 usage() {
   cat <<'EOF'
-Usage: scripts/vast_supervisor.sh [--autonomous|--keep-warm|--help]
+Usage: scripts/vast_supervisor.sh [--autonomous|--keep-warm|--dry-run|--help]
 
   (defaut)       Execute un seul cycle GPU puis rapatrie le code.
   --autonomous   Execute l'enveloppe AUTONOMOUS_MAX_HOURS.
   --keep-warm    Conserve l'instance GPU chaude pour le cycle suivant.
+  --dry-run      Affiche les commandes et garde-fous sans appel Vast.ai ni location.
   --help         Affiche cette aide (aucun appel reseau, aucun GPU).
 
 Le superviseur utilise un verrou noyau flock (aucun fichier PID a nettoyer),
@@ -1633,20 +1945,43 @@ EOF
   return 0
 }
 
+dry_run() {
+  local wall_timeout image_order
+  wall_timeout="$(remote_task_wall_timeout)"
+  if [ "${VAST_PREFER_OLLAMA_IMAGE:-true}" = "true" ]; then
+    image_order="${VAST_OLLAMA_IMAGE:-docker.io/ollama/ollama:latest} puis ${VAST_IMAGE:-docker.io/vastai/base-image:cuda-12.8.1-auto}"
+  else
+    image_order="${VAST_IMAGE:-docker.io/vastai/base-image:cuda-12.8.1-auto} puis ${VAST_OLLAMA_IMAGE:-docker.io/ollama/ollama:latest}"
+  fi
+  printf 'Mode dry-run : aucun appel API Vast.ai, SSH ou creation d’instance.\n'
+  printf 'Cycle : duree=%s min, budget_max=%s USD, essais_offre=3, timeout_worker=%s\n' \
+    "${CYCLE_DURATION_MIN:-30}" "${MAX_BUDGET_USD:-10}" "$wall_timeout"
+  printf 'Recherche : GPU_QUERY=%s, prix_max=%s USD/h, fiabilite_min=%s, debit_min=%s Mbps\n' \
+    "${GPU_QUERY:-auto}" "${VAST_MAX_DPH:-0.20}" "${MIN_RELIABILITY:-0.99}" "${VAST_MIN_INET_DOWN:-800}"
+  printf 'Images candidates : %s\n' "$image_order"
+  printf 'Commandes : vastai search offers <filtres> --raw ; vastai create instance <offer> --image <image> --disk <Go> --ssh --direct --cancel-unavail --label ai-hybrid-factory --raw\n'
+  printf 'Preflight : SSH authentifie, Ollama/runtime, manifeste modele, puis transfert code et worker borne.\n'
+  printf 'Echec : ecarter l’offre, memoriser le choix d’image dans %s, produire le rapport et detruire l’instance.\n' \
+    "$VAST_IMAGE_PREFERENCE_FILE"
+}
+
 main() {
   case "${1:-single}" in
     --help|-h)
       usage
       return 0
       ;;
+    --dry-run)
+      dry_run
+      return 0
+      ;;
   esac
   acquire_lock
   case "${1:-single}" in
     --autonomous) run_autonomous_loop ;;
-    --keep-warm) run_single_cycle "true" ;;
-    *) run_single_cycle "false" ;;
+    --keep-warm) rm -f "$BAD_OFFERS_FILE"; run_single_cycle "true" ;;
+    *) rm -f "$BAD_OFFERS_FILE"; run_single_cycle "false" ;;
   esac
-  return 0
 }
 
 if [ "${SUPERVISOR_LIBRARY_ONLY:-0}" != "1" ] && [ "${BASH_SOURCE[0]:-}" = "${0:-}" ]; then

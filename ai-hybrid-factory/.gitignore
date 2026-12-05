@@ -7,6 +7,9 @@ frontend/.env
 .STAGNATION_COUNT
 .LAST_ERROR_HASH
 .ACTIVE_INSTANCE_ID
+.INSTANCE_BILLED_*
+.VAST_IMAGE_PREFERENCE
+.VAST_IMAGE_PREFERENCE.*
 
 # Dependances & builds
 **/node_modules/

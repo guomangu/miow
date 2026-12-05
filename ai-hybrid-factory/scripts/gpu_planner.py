@@ -159,6 +159,10 @@ def plan_micro_sprint(
 
     system_prompt = (
         "Tu es le GPU Sprint Planner autonome (Phase 1 Deduction). "
+        "Verrou de priorite imperatif : dans NEXT_SPRINT, traiter le bloc PLAN PRIORITAIRE dans l'ordre numerique. "
+        "Tant qu'un critere P0 reste ouvert, ne jamais choisir de taches des specifications produit situees plus bas, "
+        "meme si elles sont plus detaillees ou correspondent aux workers disponibles. "
+        "Une validation GPU ne vaut pas autorisation de reprendre un sprint produit. "
         "Decoupe le prochain micro-sprint en taches MASSIVES, disjointes et parallelisables pour nos workers, "
         "en appliquant le protocole `Copier et Faire Mieux` + la doctrine Anti-Akira (`03_CULTURE_COPIER_ET_FAIRE_MIEUX.md` §4 & `04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md`) : "
         "unifie les fonctionnalites concurrentes meme opposees (point d'entree unique + boutons segmentes + divulgation 3 strates, "

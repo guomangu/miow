@@ -127,6 +127,32 @@ class GpuMultiAgentTests(unittest.TestCase):
         self.assertFalse(ready)
         self.assertIn("connection refused", reason)
 
+    def test_llm_endpoint_wait_allows_watchdog_restart_within_bound(self) -> None:
+        now = [0.0]
+        probes = [0]
+        messages: list[str] = []
+
+        def probe(_url: str, _style: str) -> tuple[bool, str]:
+            probes[0] += 1
+            if probes[0] < 7:
+                return False, "connection refused"
+            return True, ""
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+
+        with mock.patch.object(gpu_multiagent.time, "monotonic", side_effect=lambda: now[0]):
+            ready, reason = gpu_multiagent._wait_for_llm_endpoint(
+                "http://127.0.0.1:11434", "ollama", 30, messages.append,
+                probe_fn=probe, sleep_fn=sleep,
+            )
+
+        self.assertTrue(ready)
+        self.assertEqual(reason, "")
+        self.assertEqual(probes[0], 7)
+        self.assertEqual(now[0], 18.0)
+        self.assertEqual(len(messages), 6)
+
     def test_worker_failure_summary_prefers_root_cause_over_code_context(self) -> None:
         error = (
             "STUCK_WARNING: meme erreur\n"

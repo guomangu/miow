@@ -31,7 +31,15 @@
 | **Clés & sujet** | `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `PROJECT_SUBJECT`, `COMPETITOR_REPOS` | Identifiants hôte uniquement + cadrage produit |
 | **Moteur d'inférence** | `INFERENCE_ENGINE` (`ollama`/`vllm`), `VLLM_MODEL`, `VLLM_MAX_MODEL_LEN`, `VLLM_MAX_NUM_SEQS`, `VLLM_ENABLE_NGRAM_SPEC`, `VLLM_NGRAM_PROMPT_LOOKUP_MAX`, `OLLAMA_FLASH_ATTENTION` | Routage OpenAI-compatible vLLM ou Ollama, avec fallback borné |
 | **Image GPU & qualité hôte** | `VAST_OLLAMA_IMAGE`, `VAST_PREFER_OLLAMA_IMAGE`, `VAST_IMAGE`, `MIN_RELIABILITY`, `VAST_MIN_INET_DOWN` | Image Ollama prioritaire, image générique de repli et seuils Vast de fiabilité/réseau |
-| **Délais et reprises** | `GPU_TASK_WALL_TIMEOUT`, `CYCLE_TIMEOUT_GPU`, `OLLAMA_INSTALL_TIMEOUT_SEC`, `APT_UPDATE_TIMEOUT_SEC`, `APT_INSTALL_TIMEOUT_SEC`, `NODE_SETUP_TIMEOUT_SEC`, `SYNC_TRANSFER_RETRIES` | Sépare le démarrage du temps worker, borne les téléchargements et retente les transferts |
+| **Délais et reprises** | `GPU_TASK_WALL_TIMEOUT`, `CYCLE_TIMEOUT_GPU`, `GPU_API_RECOVERY_TIMEOUT_SEC`, `OLLAMA_INSTALL_TIMEOUT_SEC`, `OLLAMA_PULL_TIMEOUT_SEC`, `APT_UPDATE_TIMEOUT_SEC`, `APT_INSTALL_TIMEOUT_SEC`, `NODE_SETUP_TIMEOUT_SEC`, `SYNC_TRANSFER_RETRIES` | Borne toute la préparation au cycle, la reprise de l'API, le runtime/modèle et les transferts |
+
+Le superviseur lance `scripts/vast_remote_preflight.sh` après l'authentification SSH et avant la synchronisation du projet. Le rapport `logs/vast_preflight_last.log` consigne l'hôte, l'étape, la durée, le statut HTTP et le code de sortie. Il vérifie l'installateur et les assets Ollama réellement servis depuis `ollama.com/download` ainsi que le manifeste du modèle dans le registre Ollama. Une URL bloquée écarte l'offre avant le transfert du code.
+
+Quand `GPU_TASK_WALL_TIMEOUT` est vide, le superviseur transmet au worker le temps qui reste dans `CYCLE_DURATION_MIN`, calculé depuis la création (ou la reprise) de l'instance. Une valeur explicite surcharge ce calcul. Après une coupure, le client attend au plus `GPU_API_RECOVERY_TIMEOUT_SEC` (30 s par défaut), sans dépasser sa marge GPU, pour laisser le watchdog relancer Ollama. Les derniers journaux Ollama, du watchdog et de la sonde sont rapatriés dans `logs/ollama/` pour diagnostiquer une perte d'API après le cycle.
+
+Après un échec SSH, réseau Ollama ou API Ollama, l'image de repli choisie est mémorisée dans `.VAST_IMAGE_PREFERENCE` afin qu'un lancement suivant essaie l'autre chemin. Supprimer ce fichier local rétablit le choix de `.env` / `config/factory.conf`.
+
+Les sorties détaillées de l'intégration locale sont archivées par cycle dans `logs/history/cycle_NNNN.integration.log`; le rapport garde les résultats synthétiques et un lien vers ce journal. `logs/history/cycle_NNNN.vast.log` conserve les offres, l'instance, l'image, les étapes SSH/préflight et la confirmation de destruction. Si Vast ne confirme pas la suppression, le marqueur d'instance reste présent et le superviseur bloque une nouvelle location.
 | **Contrats & modules** | `FULL_REWRITE_MAX_LINES`, `SHARED_DB_REQUIRED_EXPORTS`, `GPU_GIT_WORKTREES`, `GPU_GIT_WORKTREE_ISOLATION`, `GPU_ALLOW_SCHEMA_EDIT` | Réécriture complète <= 150 lignes, exports critiques, worktrees Git par worker, migration de schéma explicitement autorisée |
 
 ---
@@ -53,7 +61,10 @@ Pour maximiser le débit et la fiabilité des workers code sur une RTX 5090 :
 # 0. Aide superviseur (aucun appel réseau, aucun GPU)
 scripts/vast_supervisor.sh --help
 
-# 0 bis. Contrôle universel pré-vol (clés, cible, avancement, écarts documentaires)
+# 0 bis. Prévisualiser les commandes et garde-fous sans appel Vast ni location
+scripts/vast_supervisor.sh --dry-run
+
+# 0 ter. Contrôle universel pré-vol (clés, cible, avancement, écarts documentaires)
 cd /chemin/vers/Dev
 python3 ai-hybrid-factory/scripts/env_loader.py --workdir ai-hybrid-factory --preflight
 

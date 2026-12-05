@@ -48,7 +48,7 @@ Audit stratégique multi-facettes de **`RealStackCMS`** supervisé par **Gemini 
 **Preuves d'exécution locales :** `python3 -m unittest discover -s tests/unit` → **47 tests OK** ; `npm run test` → **14 tests OK** ; `npm --workspace harvester run test` → **3 tests OK** ; `npm run typecheck` et `npm --workspace harvester run typecheck` → OK ; `npm run lint` → OK.
 
 <!-- AUTO-IMPROVEMENT-SYNC-START -->
-## Synthese d'Iteration Continue (Mise a jour : 2026-12-05T07:45:35Z)
+## Synthese d'Iteration Continue (Mise a jour : 2026-12-05T09:19:20Z)
 
 - **Etat QA Localhost / BrowserOS :** Pret (HTTP 200)
 - **Ameliorations retenues :** 256 | **Rejetees (A < 5) :** 0
@@ -314,9 +314,9 @@ Audit stratégique multi-facettes de **`RealStackCMS`** supervisé par **Gemini 
 | 255 | [Audit Interne] Decouper frontend/src/constants/theme.ts (101 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
 | 256 | [Audit Interne] Decouper harvester/src/core/webhook-delivery.ts (147 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
 
-### Prochaine Action Immédiate (historique du backlog produit)
+### Prochaine Action Immediate
 
-La priorité active est désormais la fiabilité de la factory décrite dans la section « Audit infrastructure — clôture 2026-12-05 » ci-dessous. Le backlog de tests RealStackCMS qui suit reste en attente jusqu’à validation de l’exécution Vast de bout en bout.
+**Priorite #1 (S=36.00) :** [Audit Interne] Ajouter tests unitaires pour backend/src/bootstrap-app-routes.ts — Couvrir backend/src/bootstrap-app-routes.ts dans tests/unit/
 <!-- AUTO-IMPROVEMENT-SYNC-END -->
 
 ## Audit infrastructure — clôture 2026-12-05

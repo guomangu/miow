@@ -32,6 +32,7 @@ if [ -z "${CYCLE_TIMEOUT_GPU:-}" ] || [ "${CYCLE_TIMEOUT_GPU:-}" = "auto" ]; the
 fi
 
 TASK_MODE="${TASK_MODE:-code}"
+OLLAMA_DIAGNOSTICS_TMP_DIR="${OLLAMA_DIAGNOSTICS_TMP_DIR:-/tmp}"
 CYCLE_TIMEOUT_GPU="${CYCLE_TIMEOUT_GPU:-26m}"
 INFERENCE_ENGINE="${INFERENCE_ENGINE:-ollama}"
 INFERENCE_ENGINE_FALLBACK="${INFERENCE_ENGINE_FALLBACK:-true}"
@@ -177,7 +178,7 @@ ensure_native_tools() {
     log "Installation de Node.js 22..."
     local node_setup
     node_setup="$(mktemp /tmp/nodesource.XXXXXX.sh)"
-    if curl -fsSL https://deb.nodesource.com/setup_22.x -o "$node_setup" >/dev/null 2>&1; then
+    if curl -fsSL --connect-timeout 8 --max-time 25 --retry 1 --retry-all-errors https://deb.nodesource.com/setup_22.x -o "$node_setup" >/dev/null 2>&1; then
       if ! timeout "${NODE_SETUP_TIMEOUT_SEC:-180}s" bash "$node_setup" >/dev/null 2>&1; then
         rm -f "$node_setup"
         log "ERREUR: configuration NodeSource echouee ou expiree"
@@ -203,7 +204,7 @@ ensure_native_tools() {
     log "Installation d'Ollama..."
     local ollama_setup
     ollama_setup="$(mktemp /tmp/ollama_install.XXXXXX.sh)"
-    if curl -fsSL https://ollama.com/install.sh -o "$ollama_setup" >/dev/null 2>&1; then
+    if curl -fsSL --connect-timeout 8 --max-time 25 --retry 1 --retry-all-errors https://ollama.com/install.sh -o "$ollama_setup" >/dev/null 2>&1; then
       local install_status=0
       timeout --kill-after=10s "${OLLAMA_INSTALL_TIMEOUT_SEC:-600}s" sh "$ollama_setup" >/dev/null 2>&1 || install_status=$?
       if [ "$install_status" -ne 0 ]; then
@@ -358,7 +359,7 @@ wait_llm_ready() {
   local url="$1" max_tries="${2:-60}" tries=0
   while [ "$tries" -lt "$max_tries" ]; do
     if command -v curl >/dev/null 2>&1; then
-      if curl -sf "$url" >/dev/null 2>&1; then
+      if curl -sf --connect-timeout 2 --max-time 3 "$url" >/dev/null 2>&1; then
         return 0
       fi
     elif python3 - "$url" <<'PY' >/dev/null 2>&1
@@ -394,7 +395,7 @@ start_ollama_watchdog() {
         failures=$((failures + 1))
         if [ "$failures" -ge 3 ]; then
           printf "[%s] API Ollama indisponible; redemarrage du serveur\\n" "$(date -u +%FT%TZ)" >>/tmp/ollama-watchdog.log
-          server_pid="$(pgrep -f "^ollama serve$" | head -n 1 || true)"
+          server_pid="$(pgrep -fo "^ollama serve$" || true)"
           [ -z "$server_pid" ] || kill "$server_pid" 2>/dev/null || true
           sleep 2
           nohup ollama serve >>/tmp/ollama.log 2>&1 </dev/null &
@@ -414,6 +415,24 @@ stop_ollama_watchdog() {
     kill "$(cat "$pid_file")" 2>/dev/null || true
     rm -f "$pid_file"
   fi
+}
+
+persist_ollama_diagnostics() {
+  local name source_path diag_dir="$WORKDIR/logs/ollama"
+  mkdir -p "$diag_dir" || return 0
+  for name in ollama.log ollama-watchdog.log ollama_probe.log ollama_install.log; do
+    source_path="$OLLAMA_DIAGNOSTICS_TMP_DIR/$name"
+    if [ -f "$source_path" ]; then
+      tail -n 200 "$source_path" >"$diag_dir/$name" 2>/dev/null || true
+    fi
+  done
+  return 0
+}
+
+install_ollama_diagnostic_traps() {
+  trap persist_ollama_diagnostics EXIT
+  trap 'persist_ollama_diagnostics; exit 143' TERM HUP
+  trap 'persist_ollama_diagnostics; exit 130' INT
 }
 
 probe_ollama_model() {
@@ -454,7 +473,7 @@ PY
 }
 
 install_ollama_runtime() {
-  local ollama_setup
+  local ollama_setup install_status=0
   ollama_setup="$(mktemp /tmp/ollama_install.XXXXXX.sh)"
   if ! curl -fsSL --connect-timeout 8 --max-time 25 --retry 1 --retry-all-errors \
       https://ollama.com/install.sh -o "$ollama_setup"; then
@@ -462,9 +481,10 @@ install_ollama_runtime() {
     log "Telechargement de l'installateur Ollama echoue"
     return 1
   fi
-  if ! sh "$ollama_setup" >>/tmp/ollama_install.log 2>&1; then
+  timeout --kill-after=10s "${OLLAMA_INSTALL_TIMEOUT_SEC:-600}s" sh "$ollama_setup" >>/tmp/ollama_install.log 2>&1 || install_status=$?
+  if [ "$install_status" -ne 0 ]; then
     rm -f "$ollama_setup"
-    log "Reparation de l'installation Ollama echouee (voir /tmp/ollama_install.log)"
+    log "Reparation Ollama echouee (code ${install_status}; voir /tmp/ollama_install.log)"
     return 1
   fi
   rm -f "$ollama_setup"
@@ -563,7 +583,16 @@ start_ollama() {
       log "Modele $OLLAMA_MODEL deja en cache"
     else
       log "Tirage du modele $OLLAMA_MODEL..."
-      ollama pull "$OLLAMA_MODEL" >>/tmp/ollama.log 2>&1 || log "Pull $OLLAMA_MODEL echoue"
+      local pull_status=0
+      timeout --kill-after=10s "${OLLAMA_PULL_TIMEOUT_SEC:-720}s" ollama pull "$OLLAMA_MODEL" >>/tmp/ollama.log 2>&1 || pull_status=$?
+      if [ "$pull_status" -ne 0 ]; then
+        if [ "$pull_status" -eq 124 ]; then
+          log "ERREUR: telechargement du modele depasse ${OLLAMA_PULL_TIMEOUT_SEC:-720}s"
+        else
+          log "ERREUR: telechargement du modele echoue (code ${pull_status})"
+        fi
+        return 1
+      fi
     fi
     local probe_log="/tmp/ollama_probe.log"
     if ! probe_ollama_model >"$probe_log" 2>&1; then
@@ -681,6 +710,7 @@ run_media_mode() {
 }
 
 main() {
+  install_ollama_diagnostic_traps
   log "Demarrage natif sur Vast.ai (mode=$TASK_MODE, timeout=${CYCLE_TIMEOUT_GPU})"
   case "$TASK_MODE" in
     code) run_code_mode ;;
@@ -690,4 +720,6 @@ main() {
   return 0
 }
 
-main "$@"
+if [ "${GPU_TASK_LIBRARY_ONLY:-0}" != "1" ]; then
+  main "$@"
+fi

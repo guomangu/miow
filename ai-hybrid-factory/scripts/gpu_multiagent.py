@@ -15,7 +15,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from gpu_context import (
     SHARED_SYSTEM_PREFIX,
@@ -118,6 +118,32 @@ def _llm_endpoint_ready(api_url: str, style: str, timeout_sec: float = 3.0) -> t
         return True, ""
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         return False, f"{probe_url}: {str(exc)[:240]}"
+
+
+def _wait_for_llm_endpoint(
+    api_url: str,
+    style: str,
+    timeout_sec: int,
+    log_fn: Callable[[str], None],
+    *,
+    probe_fn: Callable[[str, str], tuple[bool, str]] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> tuple[bool, str]:
+    """Attend une relance bornée du serveur d'inférence après une coupure brève."""
+    probe = probe_fn or _llm_endpoint_ready
+    sleep = sleep_fn or time.sleep
+    deadline = time.monotonic() + max(0, timeout_sec)
+    attempt = 0
+    while True:
+        ready, error = probe(api_url, style)
+        if ready:
+            return True, ""
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False, error
+        attempt += 1
+        log_fn(f"API LLM indisponible ({error}); attente de reprise {attempt} (max {timeout_sec}s)")
+        sleep(min(3.0, remaining))
 
 
 def _preinject_target_files(workdir: Path, target_files: list[str], max_chars: int = 12000) -> str:
@@ -789,6 +815,7 @@ def run_multiagent_session(
     min_remaining_sec = int(base_env.get("GPU_MIN_REMAINING_SEC", "180"))
     num_ctx = int(base_env.get("OLLAMA_NUM_CTX", "16384"))
     llm_timeout = int(base_env.get("GPU_LLM_TIMEOUT_SEC", "180"))
+    api_recovery_timeout = max(0, int(base_env.get("GPU_API_RECOVERY_TIMEOUT_SEC", "30")))
     cmd_timeout = int(base_env.get("GPU_COMMAND_TIMEOUT_SEC", "90"))
     use_qa = base_env.get("GPU_QA_AUDITOR", "true").lower() == "true"
     max_lines = int(base_env.get("GPU_MAX_FILE_LINES", "100"))
@@ -808,30 +835,26 @@ def run_multiagent_session(
         if time.monotonic() >= soft_deadline:
             return 1, sorted(set(all_changed)), "Marge temporelle atteinte avant nouveau micro-sprint"
 
-        ready, probe_error = _llm_endpoint_ready(api_url, style)
+        recovery_timeout = min(api_recovery_timeout, max(0, int(soft_deadline - time.monotonic())))
+        ready, probe_error = _wait_for_llm_endpoint(
+            api_url, style, recovery_timeout, log_fn
+        )
         if not ready:
-            for retry_idx in range(3):
-                log_fn(f"[Sprint {sprint_idx}] API LLM indisponible ({probe_error}); attente {retry_idx + 1}/3")
-                time.sleep(3)
-                ready, probe_error = _llm_endpoint_ready(api_url, style)
-                if ready:
-                    break
-            if not ready:
-                failure = {
-                    "worker": "*",
-                    "stage": "inference_preflight",
-                    "category": "inference_unavailable",
-                    "cause": probe_error,
-                    "remediation": "redemarrer le moteur puis relancer le cycle; ne pas lancer de workers sans API LLM disponible",
-                    "retryable": False,
-                }
-                record_gpu_memory(
-                    workdir,
-                    failed_attempt=f"Sprint {sprint_idx} moteur d'inference indisponible: {probe_error}",
-                    failure_event=failure,
-                )
-                log_fn(f"[Session] Arret anticipe : API LLM indisponible ({probe_error})")
-                return 1, sorted(set(all_changed)), f"API LLM indisponible avant sprint {sprint_idx}: {probe_error}"
+            failure = {
+                "worker": "*",
+                "stage": "inference_preflight",
+                "category": "inference_unavailable",
+                "cause": probe_error,
+                "remediation": "redemarrer le moteur puis relancer le cycle; ne pas lancer de workers sans API LLM disponible",
+                "retryable": False,
+            }
+            record_gpu_memory(
+                workdir,
+                failed_attempt=f"Sprint {sprint_idx} moteur d'inference indisponible: {probe_error}",
+                failure_event=failure,
+            )
+            log_fn(f"[Session] Arret anticipe : API LLM indisponible ({probe_error})")
+            return 1, sorted(set(all_changed)), f"API LLM indisponible avant sprint {sprint_idx}: {probe_error}"
 
         sprint = plan_micro_sprint(
             workdir,
