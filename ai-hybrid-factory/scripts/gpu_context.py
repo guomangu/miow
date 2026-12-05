@@ -649,6 +649,7 @@ def load_gpu_memory(workdir: Path) -> dict[str, Any]:
         "completed_sprints": [],
         "condensed_history": "",
         "failed_attempts": [],
+        "failure_events": [],
         "notes": [],
         "kv_prefix_hash": "",
         "token_usage": {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "latency_ms": 0},
@@ -668,6 +669,7 @@ def record_gpu_memory(
     workdir: Path,
     sprint_summary: str | None = None,
     failed_attempt: str | None = None,
+    failure_event: dict[str, Any] | None = None,
     note: str | None = None,
     token_delta: tuple[int, int] | None = None,
     latency_ms: int | None = None,
@@ -693,6 +695,13 @@ def record_gpu_memory(
                 {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "detail": failed_attempt[:320]}
             )
             mem["failed_attempts"] = mem["failed_attempts"][-10:]
+        if failure_event:
+            events = mem.setdefault("failure_events", [])
+            events.append({
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                **{k: v for k, v in failure_event.items() if k != "at"},
+            })
+            mem["failure_events"] = events[-30:]
         if note and note not in mem["notes"]:
             mem["notes"].append(note[:240])
             mem["notes"] = mem["notes"][-15:]
@@ -711,6 +720,20 @@ def record_gpu_memory(
         mem_path = workdir / "logs" / "gpu_memory.json"
         mem_path.parent.mkdir(parents=True, exist_ok=True)
         mem_path.write_text(json.dumps(mem, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def recent_failure_lessons(workdir: Path, worker: str | None = None, limit: int = 4) -> str:
+    """Retourne les causes et remediations recentes utiles au worker courant."""
+    events = load_gpu_memory(workdir).get("failure_events", [])
+    matches = [e for e in events if isinstance(e, dict) and (not worker or e.get("worker") in {worker, "*"})]
+    if not matches:
+        return ""
+    lines = ["=== LECONS D'ECHECS PRECEDENTS (diagnostics verifies) ==="]
+    for event in matches[-max(1, limit):]:
+        cause = str(event.get("cause") or event.get("signature") or "cause inconnue")[:220]
+        remedy = str(event.get("remediation") or "")[:240]
+        lines.append(f"- {event.get('stage', 'stage inconnu')} / {cause}; remediation: {remedy or 'diagnostiquer avant de repeter'}")
+    return "\n".join(lines)
 
 
 def _extract_error_paths(workdir: Path, text: str) -> list[Path]:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import json
 import os
 import re
@@ -22,6 +23,7 @@ from gpu_context import (
     compute_prefix_hash,
     inspect_requested_context,
     record_gpu_memory,
+    recent_failure_lessons,
     resolve_llm_endpoint,
 )
 from gpu_planner import audit_diff_with_qa, plan_micro_sprint
@@ -292,6 +294,47 @@ def _worker_failure_summary(error_text: str) -> str:
     return (lines[-1] if lines else "Cause non detaillee")[:360]
 
 
+def _failure_learning(worker: str, stage: str, error_text: str) -> dict[str, Any]:
+    """Classifie un echec, produit une remediation concrete et une signature stable."""
+    cause = _worker_failure_summary(error_text)
+    normalized = re.sub(r"\s+", " ", cause.lower()).strip()
+    if "vitest" in normalized or "node:test" in normalized:
+        category, remediation = "test_runner_mismatch", "reutiliser le runner configure du workspace (node:test pour backend/harvester); verifier imports et exports existants."
+    elif "err_module_not_found" in normalized or "cannot find package" in normalized or "does not provide an export" in normalized:
+        category, remediation = "invalid_import_or_export", "verifier le package.json et les exports du worktree avant d'editer; ne pas inventer de chemin ni de symbole."
+    elif "reecriture suspecte" in normalized or "tronc" in normalized:
+        category, remediation = "unsafe_large_rewrite", "repartir du fichier complet du sandbox et faire un search/replace exact, sans remplacer le fichier entier."
+    elif "write-first" in normalized or stage == "write_first":
+        category, remediation = "empty_or_noop_edit", "faire une modification source reelle, cible et verifiable; comparer le diff avant de repondre."
+    elif stage in {"scoped_checks", "repair_checks"}:
+        category, remediation = "scoped_check_failure", "corriger l'assertion ou l'implementation a partir du premier diagnostic imbrique, puis relancer les checks du scope."
+    elif "timeout" in normalized:
+        category, remediation = "timeout", "reduire le lot a une modification atomique et respecter les limites de temps; ne pas repeter le meme appel bloque."
+    else:
+        category, remediation = "worker_failure", "diagnostiquer le log complet, changer d'approche et produire un diff minimal avant de relancer."
+    signature = hashlib.sha256(f"{worker}|{stage}|{category}|{normalized}".encode()).hexdigest()[:16]
+    retryable = stage in {"worker_response", "llm_response", "write_first", "apply", "scoped_checks", "repair_checks", "repair_apply"}
+    return {
+        "worker": worker,
+        "stage": stage,
+        "category": category,
+        "cause": cause,
+        "signature": signature,
+        "remediation": remediation,
+        "retryable": retryable,
+    }
+
+
+def _retry_feedback(event: dict[str, Any]) -> str:
+    return (
+        "Echec precedent diagnostique (signature " + str(event.get("signature", "?")) + "): "
+        + str(event.get("cause", "cause inconnue")) + "\n"
+        + "Cause classee: " + str(event.get("category", "inconnue")) + ". Correction obligatoire: "
+        + str(event.get("remediation", "diagnostiquer avant de repeter"))
+        + "\nCette relance repart d'un sandbox propre. Ne reproduis pas l'approche fautive."
+    )
+
+
 def _merge_worker_outputs(workdir: Path, worker_results: list[dict[str, Any]]) -> list[str]:
     merged, _collisions, _rejected = merge_worker_outputs_transactional(workdir, worker_results, allow_failed=True)
     return merged
@@ -381,7 +424,7 @@ def build_worker_messages(
         f"Worker `{worker_name}` | Scope exclusif: {', '.join(scope)} | Iteration {iteration}/{max_iter}",
         f"Objectif: {goal}",
         "Contrat Write-First : au moins une edition reelle et differente du contenu source.",
-        "Avant d'ajouter un import de test, verifie que le module et les exports existent dans ce worktree; "
+        "Avant d'ajouter un import de test, verifie que les modules et les exports existent dans ce worktree; "
         "copie la convention d'un test deja vert et ne cree pas de stub pour cacher un import casse.",
         "Fichiers <= 150 lignes : reecriture complete (`edits[].mode=replace_file/create_file`).",
         "Maximum 2 fichiers modifies par reponse. Ne reduis jamais un fichier existant de plus de 45%.",
@@ -483,7 +526,10 @@ def _run_worker_task(
                 "llm_calls": 0,
             }
         locked = lock_protected_paths(sandbox)
+        lessons = recent_failure_lessons(workdir, worker_name)
         last_error = f"Objectif worker `{worker_name}` : {goal}"
+        if lessons:
+            last_error += f"\n{lessons}"
         failure_stage = "worker_response"
         inspection_notes = ""
         inspect_used = 0
@@ -878,6 +924,71 @@ def run_multiagent_session(
                         prune_worktrees(workdir)
                     worktree_paths.clear()
 
+            # Une seule relance par micro-sprint : sandbox neuf, diagnostic memorise,
+            # et uniquement si le temps restant permet encore une verification.
+            retry_limit = min(1, max(0, int(base_env.get("GPU_WORKER_FAILURE_RETRY_LIMIT", "1"))))
+            retry_budget_sec = max(60, min_remaining_sec // 2)
+            retried = 0
+            for result_index, result in enumerate(worker_results):
+                if retried >= retry_limit or result.get("passed"):
+                    continue
+                stage = str(result.get("failure_stage") or "unknown")
+                event = _failure_learning(str(result.get("worker") or "unknown"), stage, str(result.get("last_error") or ""))
+                record_gpu_memory(
+                    workdir,
+                    failed_attempt=f"Sprint {sprint_idx} {event['worker']} {event['category']}: {event['cause']}",
+                    failure_event=event,
+                )
+                remaining_now = int(soft_deadline - time.monotonic()) if soft_deadline < 1e15 else 1800
+                if not event["retryable"] or remaining_now < retry_budget_sec:
+                    continue
+                original_task = next((t for t in tasks if str(t.get("worker")) == event["worker"]), None)
+                if not original_task:
+                    continue
+                retry_task = dict(original_task)
+                retry_task.pop("worktree_path", None)
+                retry_task["goal"] = f"{retry_task.get('goal', '')}\n\n{_retry_feedback(event)}"
+                log_fn(
+                    f"[Sprint {sprint_idx}] Relance apprenante `{event['worker']}` "
+                    f"(signature={event['signature']}, marge={remaining_now}s)"
+                )
+                retried += 1
+                retry_result = _run_worker_task(
+                    workdir,
+                    retry_task,
+                    max_workers + result_index + 1,
+                    base_env,
+                    api_url,
+                    model,
+                    style,
+                    existing_tests,
+                    apply_fn,
+                    max_iter=min(2, worker_max_iter),
+                    num_ctx=num_ctx,
+                    timeout_sec=llm_timeout,
+                    cmd_timeout=cmd_timeout,
+                    sprint_id=f"sprint{sprint_idx}_retry1",
+                )
+                retry_result["retry_of"] = event["signature"]
+                retry_result["previous_failure"] = event
+                worker_results[result_index] = retry_result
+                if retry_result.get("passed"):
+                    log_fn(f"[Sprint {sprint_idx}] Relance apprenante `{event['worker']}` reussie")
+                else:
+                    retry_stage = str(retry_result.get("failure_stage") or "unknown")
+                    retry_event = _failure_learning(
+                        str(retry_result.get("worker") or "unknown"),
+                        retry_stage,
+                        str(retry_result.get("last_error") or ""),
+                    )
+                    retry_event["retry_of"] = event["signature"]
+                    record_gpu_memory(
+                        workdir,
+                        failed_attempt=f"Sprint {sprint_idx} relance {retry_event['worker']} {retry_event['category']}: {retry_event['cause']}",
+                        failure_event=retry_event,
+                    )
+                    log_fn(f"[Sprint {sprint_idx}] Relance apprenante `{event['worker']}` en echec : {retry_event['cause']}")
+
             if git_transactions_enabled(workdir) and not has_uncommitted_changes(workdir):
                 incremental = merge_worker_outputs_incremental(
                     workdir,
@@ -910,14 +1021,6 @@ def run_multiagent_session(
                         f"(stage={stage}, changed={len(res.get('changed', []))}): {cause}"
                     )
                     # Memoire inter-sprints : evite que le planner rejoue a l'identique une tache deja echouee.
-                    record_gpu_memory(
-                        workdir,
-                        failed_attempt=(
-                            f"Sprint {sprint_idx} worker {res.get('worker')} echec "
-                            f"(fichiers={', '.join(str(c) for c in res.get('changed', [])[:4])}): "
-                            f"stage={stage}: {cause} -> corriger la cause racine et changer d'approche"
-                        ),
-                    )
             if rejected:
                 log_fn(f"[Sprint {sprint_idx}] Workers en echec ecartes du merge : {', '.join(rejected)}")
             if collisions:

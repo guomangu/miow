@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
@@ -123,6 +124,27 @@ class GpuMultiAgentTests(unittest.TestCase):
     def test_worker_failure_summary_reports_policy_guard_directly(self) -> None:
         error = "STUCK_WARNING: meme erreur\nINTERDIT : mode replace_file sur ce fichier. Utilise search/replace."
         self.assertTrue(gpu_multiagent._worker_failure_summary(error).startswith("INTERDIT :"))
+
+    def test_failure_learning_classifies_errors_and_blocks_baseline_retry(self) -> None:
+        imported = gpu_multiagent._failure_learning(
+            "backend", "scoped_checks", "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vitest'"
+        )
+        self.assertEqual(imported["category"], "test_runner_mismatch")
+        self.assertTrue(imported["retryable"])
+        self.assertIn("node:test", imported["remediation"])
+        baseline = gpu_multiagent._failure_learning("backend", "infra_baseline", "tsc missing")
+        self.assertFalse(baseline["retryable"])
+        feedback = gpu_multiagent._retry_feedback(imported)
+        self.assertIn(imported["signature"], feedback)
+        self.assertIn(imported["remediation"], feedback)
+
+    def test_structured_failure_memory_returns_worker_scoped_lessons(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wd = Path(tmp)
+            event = gpu_multiagent._failure_learning("harvester", "scoped_checks", "not ok 1 - jitter")
+            gpu_context.record_gpu_memory(wd, failure_event=event)
+            self.assertIn("jitter", gpu_context.recent_failure_lessons(wd, "harvester"))
+            self.assertEqual(gpu_context.recent_failure_lessons(wd, "frontend"), "")
 
     def test_existing_large_targets_get_patch_guidance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -266,6 +288,56 @@ class GpuMultiAgentTests(unittest.TestCase):
                 self.assertTrue(worker_msgs[0][1]["content"].startswith("=== API_CHEATSHEETS"))
         finally:
             _MultiRoleMockServer.inspect_first = False
+            server.shutdown()
+            server.server_close()
+
+    def test_failed_worker_retries_once_with_prior_diagnostic(self) -> None:
+        _MultiRoleMockServer.chat_calls = []
+        _MultiRoleMockServer.recorded_messages = []
+        _MultiRoleMockServer.fail_qa_audit = False
+        _MultiRoleMockServer.inspect_first = False
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MultiRoleMockServer)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        calls: list[tuple[str, str]] = []
+
+        def fake_worker(_wd, task, _idx, *_args, **_kwargs):
+            worker = str(task["worker"])
+            goal = str(task["goal"])
+            calls.append((worker, goal))
+            if worker == "backend" and len([c for c in calls if c[0] == "backend"]) == 1:
+                return {"worker": worker, "scope": ("backend",), "passed": False, "failure_stage": "scoped_checks",
+                        "changed": [], "staged_files": {}, "last_error": "not ok 1 - assertion mismatch"}
+            rel = f"{worker}/src/retry.py"
+            return {"worker": worker, "scope": (worker,), "passed": True, "failure_stage": "", "changed": [rel],
+                    "staged_files": {rel: f"# {worker} verified\n"}, "last_error": ""}
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                wd = Path(tmp)
+                for sub in ("docs", "backend/src", "harvester/src", "frontend/src", "tests/unit"):
+                    (wd / sub).mkdir(parents=True)
+                (wd / "docs" / "WHITE_PAPER.md").write_text("# Vision", encoding="utf-8")
+                (wd / "docs" / "NEXT_SPRINT.md").write_text("Ajouter un helper et tests", encoding="utf-8")
+                with mock.patch.object(gpu_multiagent, "_run_worker_task", side_effect=fake_worker):
+                    rc, changed, note = gpu_multiagent.run_multiagent_session(
+                        workdir=wd,
+                        base_env={"OLLAMA_NUM_CTX": "8192", "GPU_MAX_MICRO_SPRINTS": "1", "GPU_WORKERS": "3",
+                                  "GPU_QA_AUDITOR": "false", "GPU_ITERATIVE_EXPANSION": "false",
+                                  "GPU_WORKER_FAILURE_RETRY_LIMIT": "1"},
+                        api_url=f"http://127.0.0.1:{port}", configured_model="qwen2.5-coder:32b",
+                        existing_tests=set(), apply_fn=gpu_dev_loop.apply_plan_with_rollback,
+                        full_verify_fn=lambda: (True, "OK"), log_fn=lambda _msg: None, soft_deadline=1e18,
+                    )
+                backend_calls = [goal for worker, goal in calls if worker == "backend"]
+                self.assertEqual(len(backend_calls), 2, backend_calls)
+                self.assertIn("Echec precedent diagnostique", backend_calls[1])
+                self.assertIn("signature", backend_calls[1])
+                self.assertEqual(rc, 0, note)
+                self.assertIn("backend/src/retry.py", changed)
+                events = gpu_context.load_gpu_memory(wd).get("failure_events", [])
+                self.assertEqual(events[0]["category"], "scoped_check_failure")
+        finally:
             server.shutdown()
             server.server_close()
 
