@@ -1,6 +1,6 @@
 # Prompts Système de l'Usine AI Hybrid Factory
 
-Ce dossier contient les **prompts système officiels** à fournir aux agents de l'usine avant toute mission. Ils condensent les chapitres `00` à `10`, la doctrine Anti-Akira, le protocole « Copier et Faire Mieux », le guide UX/UI TDAH-Friendly, les invariants d'architecture, les garde-fous de sécurité et le cycle orchestrateur de 20 minutes.
+Ce dossier contient les **prompts système officiels** à fournir aux agents de l'usine avant toute mission. Ils condensent les chapitres `00` à `10`, la doctrine Anti-Akira, le protocole « Copier et Faire Mieux », le guide UX/UI TDAH-Friendly, les invariants d'architecture, les garde-fous de sécurité et le cycle orchestrateur de 20 minutes. Mise à jour du 2026-12-05 : contrôles d'hôte réel Vast (SSH, runtime et accès aux téléchargements), priorité à l'image Ollama, repli sur image générique et conservation des diagnostics. Le sprint actif est la fiabilité de la factory; le chantier RealStackCMS reste en pause jusqu'à validation des critères de `08_NEXT_SPRINT.md`.
 
 | Fichier | Agent cible | Usage |
 | :--- | :--- | :--- |

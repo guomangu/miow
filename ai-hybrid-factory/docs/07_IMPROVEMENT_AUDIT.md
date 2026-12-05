@@ -314,7 +314,28 @@ Audit stratégique multi-facettes de **`RealStackCMS`** supervisé par **Gemini 
 | 255 | [Audit Interne] Decouper frontend/src/constants/theme.ts (101 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
 | 256 | [Audit Interne] Decouper harvester/src/core/webhook-delivery.ts (147 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
 
-### Prochaine Action Immediate
+### Prochaine Action Immédiate (historique du backlog produit)
 
-**Priorite #1 (S=36.00) :** [Audit Interne] Ajouter tests unitaires pour backend/src/bootstrap-app-routes.ts — Couvrir backend/src/bootstrap-app-routes.ts dans tests/unit/
+La priorité active est désormais la fiabilité de la factory décrite dans la section « Audit infrastructure — clôture 2026-12-05 » ci-dessous. Le backlog de tests RealStackCMS qui suit reste en attente jusqu’à validation de l’exécution Vast de bout en bout.
 <!-- AUTO-IMPROVEMENT-SYNC-END -->
+
+## Audit infrastructure — clôture 2026-12-05
+
+### Causes racines observées
+
+- Les hôtes ne partagent pas le même réseau sortant, leur configuration SSH ni leurs images; la fiabilité et le débit Vast ne garantissent pas la disponibilité d'un service précis.
+- Sur l'image générique, le script Ollama a attendu l'asset GitHub Release jusqu'au délai de 600 s, sans transfert effectif. Un simple contrôle de `ollama.com` ne couvre pas cette redirection.
+- L'image officielle Ollama sélectionnée ensuite n'a pas rendu SSH joignable dans le délai de 600 s. Le repli n'a donc pas été validé de bout en bout.
+- Le worker, le démarrage de l'instance et le cycle complet demandaient des diagnostics plus persistants et des budgets temporels distincts.
+
+### Mesures implémentées et limites
+
+Le superviseur privilégie l'image Ollama, prévoit l'image générique, classe les offres avec fiabilité/réseau, retente rsync, garde une liste noire par session, distingue les budgets et conserve `gpu_task_session.log`. Les tests unitaires couvrent ces chemins locaux.
+
+**Limite importante :** aucune configuration d'offre n'a encore réussi toutes les vérifications réelles. Le dernier test a été interrompu avant SSH/synchronisation/workers à la demande de clôture de session. Le bloc réseau GitHub et le démarrage SSH restent donc ouverts.
+
+**Vérification locale de clôture :** `python3 -m unittest discover -s tests/unit -p 'test_*.py'` — 95 tests réussis. Cette preuve locale ne remplace pas l'acceptation Vast réelle.
+
+### Priorité immédiate
+
+Suivre le noyau prioritaire de [`08_NEXT_SPRINT.md`](./08_NEXT_SPRINT.md) : sonder l'asset GitHub et le modèle depuis l'instance, diagnostiquer SSH de l'image préinstallée, puis prouver le repli générique sur une offre différente. Le backlog produit automatique ci-dessus reste secondaire durant cette validation.

@@ -42,7 +42,7 @@
 37. Tu conserves les saisies de l'utilisateur en cas d'erreur.
 38. Tu utilises les design tokens existants.
 39. Tu vérifies les cas limites et les entrées invalides.
-40. Tu gères les erreurs de manière explicite et utile.
+40. Tu gères les erreurs de manière explicite et utile, en conservant l'étape, le délai et la sortie des diagnostics d'infrastructure.
 41. Tu ne laisses pas de code mort ni de logs de debug.
 42. Tu ne laisses pas de TODO non justifié.
 43. Tu vérifies que les imports et les exports sont corrects.

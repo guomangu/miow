@@ -106,3 +106,14 @@ Le superviseur hôte **n'implémente pas** : il pilote une boucle de quatre éta
 - Rédiger un **nouveau** `08_NEXT_SPRINT.md` plus ambitieux, fondé sur les preuves du cycle précédent et les meilleures pratiques de la niche, puis relancer l'étape 2.
 
 > **Interdiction :** réutiliser tel quel un plan précédent. Chaque cycle de 20 minutes doit apporter un lot massif, testé, harmonisé et mesurable.
+
+## Exigences de fiabilité d'infrastructure — mise à jour 2026-12-05
+
+Le périmètre de développement prioritaire est la factory `ai-hybrid-factory/`. Les travaux sur le projet produit cible restent en pause jusqu'à validation des conditions d'exécution Vast.
+
+1. Séparer le budget de préparation/démarrage (`GPU_TASK_WALL_TIMEOUT`) du budget worker (`CYCLE_TIMEOUT_GPU`) et borner individuellement APT, Node, Ollama, SSH et synchronisation.
+2. Favoriser l'image Ollama préinstallée, puis essayer une image générique sur une offre neuve si démarrage/SSH échoue.
+3. Vérifier depuis chaque instance les chemins réseau réellement nécessaires : SSH entrant, asset GitHub après redirection, registre Ollama et téléchargement du modèle.
+4. Journaliser l'étape, la durée, le code et l'hôte; classifier les échecs et préserver le diagnostic après destruction de l'instance.
+5. Blacklister une offre en échec pour la session et retester le mécanisme de sélection/repli sans relouer cette offre.
+6. Exiger des tests unitaires pour les statuts, reprises et rapports; le test réel Vast ne compte comme validé que si SSH, runtime, modèle, workers et destruction finale ont tous une preuve.

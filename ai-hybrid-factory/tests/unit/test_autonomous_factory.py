@@ -743,6 +743,41 @@ printf '%s|%s' "$OFFER_ID" "$OLLAMA_FALLBACK_MODELS"
             proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
             self.assertEqual(proc.stdout.strip().splitlines()[-1], "202|qwen2.5-coder:14b, llama3:8b")
 
+    def test_pick_offer_prioritizes_reliability_and_network_quality(self) -> None:
+        supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            (root / "logs" / "history").mkdir(parents=True)
+            offers = [
+                {"id": 101, "dph_total": 0.10, "num_gpus": 1, "gpu_name": "RTX_5090", "verified": True,
+                 "reliability2": 0.991, "inet_down": 1000, "direct_port_count": 20, "dlperf_per_dphtotal": 200},
+                {"id": 202, "dph_total": 0.15, "num_gpus": 1, "gpu_name": "RTX_5090", "verified": True,
+                 "reliability2": 0.997, "inet_down": 1500, "direct_port_count": 20, "dlperf_per_dphtotal": 250},
+            ]
+            payload = json.dumps(offers)
+            (bin_dir / "vastai").write_text(
+                f"#!/usr/bin/env bash\nprintf '%s\\n' '{payload}'\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "vastai").chmod(0o755)
+            cmd = f"""
+export PATH="{bin_dir}:$PATH"
+export SUPERVISOR_LIBRARY_ONLY=1
+export FACTORY_DIR="{root}"
+export GPU_QUERY=RTX_5090
+export VAST_MAX_DPH=0.20
+export MIN_RELIABILITY=0.99
+export VAST_MIN_INET_DOWN=800
+source "{supervisor_path}"
+pick_offer
+printf '%s|%s' "$OFFER_ID" "$INSTANCE_DPH"
+"""
+            proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            self.assertTrue(proc.stdout.strip().endswith("202|0.15"))
+            self.assertIn("fiabilite=0.99700", proc.stderr + proc.stdout)
+
     def test_external_mock_api_server_and_serve_static(self) -> None:
         mock_script = FACTORY_DIR / "tests" / "mocks" / "external_api_server.mjs"
         env = os.environ.copy()

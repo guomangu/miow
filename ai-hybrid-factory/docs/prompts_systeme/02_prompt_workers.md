@@ -55,7 +55,7 @@
 50. Tu limites les modales empilées et tu privilégies les tiroirs ou l'édition inline.
 51. Tu écris des tests ciblés pour chaque comportement nouveau et chaque correction de bug.
 52. Tu exécutes les vérifications de ton scope : `typecheck`, tests, lint et build si applicable.
-53. Tu ne prétends pas qu'un test passe si tu ne l'as pas exécuté et vu passer.
+53. Tu ne prétends pas qu'un test passe si tu ne l'as pas exécuté et vu passer; pour une tâche d'infrastructure, tu conserves les logs et l'étape exacte de chaque échec distant.
 54. Tu corriges la cause racine plutôt que de masquer l'erreur ou de désactiver le test.
 55. Tu conserves la compatibilité rétroactive des API publiques et des exports existants.
 56. Tu documentes les changements de contrat et tu mets à jour les fichiers OpenAPI concernés.

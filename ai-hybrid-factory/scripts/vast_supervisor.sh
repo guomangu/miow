@@ -295,7 +295,7 @@ PY
 }
 
 pick_offer() {
-  local raw parsed query gpu_filter
+  local raw parsed query gpu_filter selected_reliability selected_down
   gpu_filter="$(python3 - "${GPU_QUERY:-}" <<'PY'
 import re, sys
 tokens = [re.sub(r"[\s-]+", "_", t.strip()) for t in re.split(r"[\s,]+", sys.argv[1]) if t.strip()]
@@ -313,7 +313,7 @@ PY
   if [ -z "$raw" ]; then
     return 1
   fi
-  parsed="$(GPU_QUERY="${GPU_QUERY:-}" VAST_STRICT_GPU="${VAST_STRICT_GPU:-false}" MAX_PRICE="${VAST_MAX_DPH:-0.20}" BAD_OFFERS_FILE="$BAD_OFFERS_FILE" python3 - "$raw" <<'PY'
+  parsed="$(GPU_QUERY="${GPU_QUERY:-}" VAST_STRICT_GPU="${VAST_STRICT_GPU:-false}" MAX_PRICE="${VAST_MAX_DPH:-0.20}" MIN_RELIABILITY="${MIN_RELIABILITY:-0.99}" VAST_MIN_INET_DOWN="${VAST_MIN_INET_DOWN:-800}" BAD_OFFERS_FILE="$BAD_OFFERS_FILE" python3 - "$raw" <<'PY'
 import json, os, re, sys
 from pathlib import Path
 try:
@@ -331,13 +331,31 @@ allowed_list = [norm(g) for g in re.split(r"[\s,]+", os.environ.get("GPU_QUERY",
 allowed = set(allowed_list)
 pref_rank = {g: i for i, g in enumerate(allowed_list)}
 maxp = float(os.environ.get("MAX_PRICE", "0.20"))
+min_rel = float(os.environ.get("MIN_RELIABILITY", "0.99"))
+min_down = float(os.environ.get("VAST_MIN_INET_DOWN", "800"))
 strict_gpu = os.environ.get("VAST_STRICT_GPU", "false").strip().lower() == "true"
 excluded_fallback = ("CMP", "P40", "P100", "K80", "M40", "M60")
+def metric(offer, *keys, default=0.0):
+    for key in keys:
+        value = offer.get(key)
+        if value is not None:
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                continue
+    return default
+def verified(offer):
+    value = offer.get("verified", offer.get("verification", True))
+    return str(value).strip().lower() in ("true", "1", "yes", "verified")
 cands = [
     o for o in offers
     if str(o.get("id", "")) not in bad_ids
     and float(o.get("dph_total", 1e9)) <= maxp
     and int(o.get("num_gpus", 1)) >= 1
+    and verified(o)
+    and metric(o, "reliability2", "reliability", default=min_rel) >= min_rel
+    and metric(o, "inet_down", default=min_down) >= min_down
+    and int(o.get("direct_port_count", 1) or 0) >= 1
     and "CN" not in str(o.get("geolocation", "")).upper()
     and "CHINA" not in str(o.get("geolocation", "")).upper()
     and (not allowed or norm(o.get("gpu_name", "")) in allowed)
@@ -347,11 +365,24 @@ if not cands and not strict_gpu:
         o for o in offers
         if str(o.get("id", "")) not in bad_ids
         and float(o.get("dph_total", 1e9)) <= maxp
+        and verified(o)
+        and metric(o, "reliability2", "reliability", default=min_rel) >= min_rel
+        and metric(o, "inet_down", default=min_down) >= min_down
+        and int(o.get("direct_port_count", 1) or 0) >= 1
         and not any(bad_kw in norm(o.get("gpu_name", "")) for bad_kw in excluded_fallback)
     ]
-cands.sort(key=lambda o: (pref_rank.get(norm(o.get("gpu_name", "")), 99), float(o.get("dph_total", 1e9))))
+cands.sort(key=lambda o: (
+    pref_rank.get(norm(o.get("gpu_name", "")), 99),
+    -metric(o, "reliability2", "reliability", default=min_rel),
+    -metric(o, "inet_down", default=min_down),
+    -metric(o, "dlperf_per_dphtotal", default=0.0),
+    float(o.get("dph_total", 1e9)),
+))
 if cands:
-    print(f"{cands[0]['id']} {cands[0].get('dph_total', maxp)}")
+    best = cands[0]
+    rel = metric(best, "reliability2", "reliability", default=min_rel)
+    down = metric(best, "inet_down", default=min_down)
+    print(f"{best['id']} {best.get('dph_total', maxp)} {rel:.5f} {down:.0f}")
 PY
 )"
   OFFER_ID="$(printf '%s' "$parsed" | awk '{print $1}')"
@@ -360,7 +391,9 @@ PY
     return 1
   fi
   INSTANCE_DPH="${INSTANCE_DPH:-${VAST_MAX_DPH:-0.20}}"
-  log "Offre Vast.ai retenue : $OFFER_ID ($INSTANCE_DPH \$/h)"
+  selected_reliability="$(printf '%s' "$parsed" | awk '{print $3}')"
+  selected_down="$(printf '%s' "$parsed" | awk '{print $4}')"
+  log "Offre Vast.ai retenue : $OFFER_ID ($INSTANCE_DPH \$/h, fiabilite=${selected_reliability:-n/a}, debit_descendant=${selected_down:-n/a} Mbps)"
   return 0
 }
 

@@ -172,3 +172,13 @@ Avant de lancer un agent, tu **dois** lui fournir le prompt système corresponda
 6. **Vérification** : avant lancement, contrôler que le prompt choisi est présent, complet et cohérent avec le scope de l'agent.
 
 > **Règle d'or :** le prompt système est le contrat de comportement de l'agent ; il prime sur toute instruction locale contraire et ne peut être contourné par la tâche.
+
+## Retour d'expérience Vast.ai — 2026-12-05
+
+Les instances Vast sont des hôtes indépendants : l'image, le réseau sortant, les règles de pare-feu, le port SSH et le runtime réellement démarré varient. Un score `verified`/`reliability` ou un débit annoncé ne certifie pas l'accès à GitHub Release ni au registre du modèle.
+
+- Préférer l'image `VAST_OLLAMA_IMAGE`, puis tenter `VAST_IMAGE` sur une nouvelle offre si l'image ou SSH échoue.
+- Avant transfert du workspace et démarrage des workers, sonder réellement SSH, le binaire Ollama, l'asset GitHub et le téléchargement du modèle avec des délais distincts.
+- Préserver le journal distant et classifier les codes : 124 workers, 143/137 enveloppe globale, 255 SSH ; documenter les erreurs réseau et d'installation avec l'étape exacte.
+- Une offre qui échoue à une sonde est écartée pour le reste de la session ; un échec de téléchargement ne doit pas être rejoué indéfiniment sur le même hôte.
+- La sélection de meilleure qualité est un tri statistique, pas une garantie. Consigner les mesures réelles et le résultat dans `docs/09_CYCLE_REPORT.md`.

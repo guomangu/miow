@@ -30,6 +30,8 @@
 | **Session chaude** | `GPU_REUSE_WARM_INSTANCE`, `GPU_MAX_WARM_CYCLES`, `GPU_CHECKPOINT_INTERVAL_SEC` | Réutilisation d'instance entre cycles + checkpoints périodiques |
 | **Clés & sujet** | `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `PROJECT_SUBJECT`, `COMPETITOR_REPOS` | Identifiants hôte uniquement + cadrage produit |
 | **Moteur d'inférence** | `INFERENCE_ENGINE` (`ollama`/`vllm`), `VLLM_MODEL`, `VLLM_MAX_MODEL_LEN`, `VLLM_MAX_NUM_SEQS`, `VLLM_ENABLE_NGRAM_SPEC`, `VLLM_NGRAM_PROMPT_LOOKUP_MAX`, `OLLAMA_FLASH_ATTENTION` | Routage OpenAI-compatible vLLM ou Ollama, avec fallback borné |
+| **Image GPU & qualité hôte** | `VAST_OLLAMA_IMAGE`, `VAST_PREFER_OLLAMA_IMAGE`, `VAST_IMAGE`, `MIN_RELIABILITY`, `VAST_MIN_INET_DOWN` | Image Ollama prioritaire, image générique de repli et seuils Vast de fiabilité/réseau |
+| **Délais et reprises** | `GPU_TASK_WALL_TIMEOUT`, `CYCLE_TIMEOUT_GPU`, `OLLAMA_INSTALL_TIMEOUT_SEC`, `APT_UPDATE_TIMEOUT_SEC`, `APT_INSTALL_TIMEOUT_SEC`, `NODE_SETUP_TIMEOUT_SEC`, `SYNC_TRANSFER_RETRIES` | Sépare le démarrage du temps worker, borne les téléchargements et retente les transferts |
 | **Contrats & modules** | `FULL_REWRITE_MAX_LINES`, `SHARED_DB_REQUIRED_EXPORTS`, `GPU_GIT_WORKTREES`, `GPU_GIT_WORKTREE_ISOLATION`, `GPU_ALLOW_SCHEMA_EDIT` | Réécriture complète <= 150 lignes, exports critiques, worktrees Git par worker, migration de schéma explicitement autorisée |
 
 ---
@@ -83,6 +85,13 @@ node scripts/reset_project.mjs --dry-run     # Prévisualiser la réinitialisati
 ## 3 bis. Que Faire si `--preflight` Signale un Écart ou des Clés Manquantes ?
 - **Clé `VAST_API_KEY`, clé SSH ou crédit manquant :** ne pas louer de GPU ; informer clairement l'utilisateur des éléments absents et l'inviter à les configurer localement (dans `.env` + `vastai set api-key` / `vastai create ssh-key`).
 - **Nouveau projet ou changement de `TARGET_PROJECT_DIR` :** vérifier `.gitignore` racine, réinitialiser l'état runtime via `node scripts/reset_project.mjs --yes` si nécessaire, adapter [`01_WHITE_PAPER.md`](./01_WHITE_PAPER.md) & [`05_ARCHITECTURE.md`](./05_ARCHITECTURE.md) au vrai stade du projet, puis exécuter `--improve` et `--plan`.
+
+### Pannes d'image, de SSH ou de téléchargement GPU
+
+- Le sélecteur préfère `VAST_OLLAMA_IMAGE` (`ollama/ollama:latest`) et retombe sur `VAST_IMAGE` si création/SSH échoue. Le statut « verified » et `reliability2` sont des indicateurs ; vérifier le démarrage réel et le port SSH avant de synchroniser le gros workspace.
+- Une coupure rsync déclenche jusqu'à `SYNC_TRANSFER_RETRIES` tentatives. Si l'API Vast indique que l'instance n'est plus disponible, le cycle échoue explicitement et l'offre est écartée.
+- La sortie du worker est sauvegardée dans `logs/gpu_task_session.log`. Consulter ce fichier et `docs/09_CYCLE_REPORT.md` avant de conclure : code 124 = budget worker, 143/137 = enveloppe totale, 255 = SSH ; code 1 accompagné d'une erreur runtime Ollama = installation/téléchargement.
+- Lorsqu'un hôte ne peut pas accéder aux assets GitHub, le superviseur blacklist cette offre pour la session et choisit une nouvelle instance. Le chemin GitHub de l'archive runtime n'est pas couvert par le seul test HTTP de `ollama.com`.
 
 ---
 

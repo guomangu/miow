@@ -1,5 +1,7 @@
 # Sprint massif — Cycle 2 / 3 (Supervision Gemini Hydrogen High)
 
+> **Priorité active au 2026-12-05 : fiabiliser `ai-hybrid-factory` elle-même.** Le sprint RealStackCMS ci-dessous est historique et en pause tant que la sélection d'hôtes, le bootstrap Ollama/SSH et le diagnostic réseau ne sont pas validés en conditions réelles. Le prochain agent doit suivre exclusivement le noyau prioritaire ci-dessous.
+
 - **Superviseur hôte :** `Gemini Hydrogen (High)` (remplace Gemini Neon)
 - **GPU dédiée & exécuteur :** `RTX_5090` -> `qwen3-coder:30b` (`GPU_WORKERS=3`, `OLLAMA_NUM_CTX=32768`, session chaude conservée)
 - **Budget temps :** 20 min par cycle, enveloppe 1 h (3 cycles)
@@ -7,16 +9,17 @@
 - **Doctrine :** `03_CULTURE_COPIER_ET_FAIRE_MIEUX.md` (§4 Anti-Akira) + `04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md` + `docs/14_ux_tdah_zero_friction.md`
 
 <!-- PLANNER-CORE:START -->
-## PLAN MAÎTRE 20 MIN — 4 WORKERS EN PARALLÈLE (lu par le planner)
+## PLAN PRIORITAIRE — FACTORY / RÉSILIENCE VAST (lu par le planner)
 
-**But :** surpasser Strapi, Directus, Sanity, Payload et Contentful sur 4 axes : modélisation no-code, édition visuelle, publication collaborative et AI Control Plane. Chaque worker reçoit un objectif massif, modifie de vrais fichiers, garde les tests verts et les fichiers `<= 100` lignes.
+**But :** résoudre les causes racines avant tout nouveau sprint produit. Les scores Vast (verified, reliability, débit) sont des indices, pas des garanties de SSH, GitHub Release ou accès au registre du modèle.
 
-- **worker `backend` (scope `backend`)** — Contrat & robustesse : (1) rendre `OPENAPI_SYSTEM_PATHS` exhaustif (`card-templates`, `components`, `webhooks`, `webhooks/{id}/deliveries`, `dlq`, `redirects`, `ai/export/{siteSlug}`, `mcp`, `expo/{appSlug}/config`, `/metrics`) ; (2) valider défensivement les entrées publiques/admin avec Zod sans casser les tests ; (3) créer 3 tests : `cms-ai-helpers.test.ts` (diff/planner blueprint), `cms-i18n-preview.test.ts` (fallback locale + preview gate), `cms-bootstrap.test.ts` (wireEmbeddingIndexer + admin schemas). *Inspiration : Strapi/Directus. Faire mieux : une seule vérité routes ↔ OpenAPI ↔ SDK.*
-- **worker `harvester` (scope `harvester`)** — Résilience : (1) `job-backoff.ts` pur (exponentiel borné 30 s→15 min, jitter, `classifyHttpStatus`, `shouldRetry`) ; (2) intégrer dans `webhook-delivery.ts` : 4xx permanent → DLQ immédiate, 408/425/429/5xx/réseau → retry ; (3) tests backoff, `image-size`, `webhook-dlq`. *Inspiration : BullMQ. Faire mieux : zéro retry inutile, DLQ inspectable, métriques.*
-- **worker `frontend` (scope `frontend`)** — Studio no-code zéro-friction : transformer les 7 ateliers `components`, `webhooks`, `releases`, `mobile`, `team`, `member-form`, `forms-tab` : `FormField` avec label permanent, `MultiChoiceRow` (puces), `ComponentFieldBuilder` (champs visuels + JSON en strate 3 via `AdvancedSection`), `StudioQuickJump` (filtre ateliers/fiches), `confirmAction`, boutons *Verbe + Objet*, cibles `>= 44 px`, `agentProps`/`emitAgentEvent` ; modulariser `site-templates.ts`, `cms-admin-client.ts`, `doc-create-bubble.tsx`, `menu-editor.tsx` ; ajouter `frontend/tests/studio-v3-components.test.tsx`. *Inspiration : Directus/Sanity/Payload. Faire mieux : un seul modèle `Entités → Vues → Cartes → Pages` + 3 strates, zéro JSON brut en strate 1.*
-- **worker `packages` (scope `packages`)** — SDK & CLI : (1) SDK TypeScript typé depuis OpenAPI (documents, views, preview, releases, erreurs) ; (2) CLI `realstack` (`blueprint diff`, `pull`, `push`, `snapshot`) ; (3) `expo-sdui` : fallback composants inconnus + a11y + types. *Inspiration : Contentful/Sanity SDK. Faire mieux : zéro `any`, typage généré, mode hors-ligne.*
+1. **P0 — Préflight réseau exact :** ajouter/valider des sondes distinctes depuis l'instance pour SSH entrant, HTTPS GitHub release asset (redirection comprise), `ollama.com` et téléchargement du modèle. Enregistrer durée, étape, hôte et code de sortie dans un rapport persistant avant tout transfert massif ou worker.
+2. **P0 — Image préinstallée :** inspecter l'image `docker.io/ollama/ollama:latest` et corriger le démarrage SSH. Test d'acceptation : création, SSH authentifié, `ollama --version`, puis accès réel au modèle avec délais bornés. Si elle échoue, passer à une offre neuve avec image générique.
+3. **P0 — Repli fiable :** tester automatiquement le chemin image générique, installation/runtime, blacklist de l'offre et sélection d'une offre différente ; ne pas relouer le même hôte défaillant durant la session.
+4. **P1 — Contrats de rapports :** couvrir les codes worker 124, enveloppe 143/137, SSH 255, réseau GitHub, APT et téléchargement Ollama ; garder le journal de session même après une relance.
+5. **P1 — Acceptation locale et réelle :** tests unitaires + dry-run des commandes Vast, puis une seule validation Vast contrôlée avec budget et destruction vérifiée. Ne reprendre le sprint RealStackCMS qu'après succès mesuré des P0.
 
-**Critères d'acceptation globaux :** `npm run typecheck`, `npm run test`, `npm run lint`, `npm run test:cli`, `npm run test:sdui` verts ; aucun test existant modifié ; aucun fichier applicatif `> 100` lignes ; zéro secret ; documentation 09/10 mise à jour. **Ce sprint est massif : ne pas s'arrêter au premier fichier.**
+**Critères :** diagnostic lisible en cas d'échec, temporisation bornée à chaque étape, cause et instance conservées dans le rapport, offre fautive écartée, et aucune instance laissée active après le test.
 <!-- PLANNER-CORE:END -->
 
 ## Règles impératives

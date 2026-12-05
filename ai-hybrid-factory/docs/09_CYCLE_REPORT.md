@@ -2093,3 +2093,16 @@ ok 1 - Intégration PostgreSQL (migrations, filter-sql, relations, domaines)
 - Stack locale : arretee proprement
 
 Resultat global : ECHEC
+# Clôture de session — 2026-12-05
+
+## Synthèse des essais Vast
+
+| Essai | Image / étape | Résultat observé | Conclusion |
+|---|---|---|---|
+| Cycle 19 — instance 64203563 | Image générique, installation Ollama | Échec après 600 s : asset GitHub Release sans transfert utile ; journal classé en erreur d'installation | Cause probable réseau GitHub depuis cet hôte ; le test `ollama.com` seul n'est pas suffisant |
+| Instance 64207390 | `docker.io/ollama/ollama:latest`, attente SSH | SSH non joignable pendant 600 s ; offre détruite | L'image préinstallée n'est pas encore validée avec le superviseur SSH actuel |
+| Instance 64208803 | Image générique, attente de démarrage | Session stoppée sur demande avant validation SSH, synchronisation ou workers | Essai interrompu, pas un résultat de worker |
+
+Les réglages et contrôles ont été améliorés : séparation des budgets, sondes/configuration d'offre, reprises rsync, préférence d'image Ollama, repli générique, blacklist par session et journal GPU persistant. Après les derniers correctifs, `python3 -m unittest discover -s tests/unit -p 'test_*.py'` passe avec **95 tests** ; `bash -n` et `git diff --check` sont également vérifiés à la clôture.
+
+**État final :** aucune instance Vast active, aucun superviseur actif, et aucun worker en cours. Aucun succès de bout en bout sur Vast n'est revendiqué. Voir [`08_NEXT_SPRINT.md`](./08_NEXT_SPRINT.md) et [`07_IMPROVEMENT_AUDIT.md`](./07_IMPROVEMENT_AUDIT.md) pour les priorités restantes.

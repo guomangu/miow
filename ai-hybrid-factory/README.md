@@ -22,6 +22,8 @@ Copiez [`.env.example`](.env.example) vers `.env` (ou lancez `./start.sh` / `.\s
 - **Temps d'un cycle :** `CYCLE_DURATION_MIN=30`, `CYCLE_GPU_MARGIN_MIN=4`, `CYCLE_TIMEOUT_GPU=""` (calcule automatiquement si vide).
 - **Temps de developpement complet :** `AUTONOMOUS_MAX_HOURS=72` (alias `TOTAL_DEV_HOURS`), `MAX_CYCLES=0`, `MAX_BUDGET_USD=10.00`.
 - **Carte graphique dediee & LLM :** `GPU_QUERY="RTX_3090"` (alias `DEDICATED_GPU`), `VAST_MIN_VRAM_GB=24`, `VAST_MAX_DPH="0.20"`, `OLLAMA_MODEL="qwen3-coder:30b"`.
+- **Images / qualité Vast :** `VAST_OLLAMA_IMAGE` est prioritaire, `VAST_IMAGE` sert de repli ; `MIN_RELIABILITY` et `VAST_MIN_INET_DOWN` filtrent les offres.
+- **Délais et reprises :** `GPU_TASK_WALL_TIMEOUT=35m` couvre le démarrage et le worker ; `CYCLE_TIMEOUT_GPU` limite les workers ; `OLLAMA_INSTALL_TIMEOUT_SEC` et `SYNC_TRANSFER_RETRIES` bornent les blocages.
 - **Cles des services & sujet :** `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `NOTIFY_WEBHOOK_URL`, `PROJECT_SUBJECT`, `COMPETITOR_REPOS`.
 
 ## Structure du Monorepo
@@ -85,4 +87,6 @@ node scripts/reset_project.mjs --dry-run  # Previsualiser la reinitialisation d'
 - **Sandboxes hermétiques :** `PATH` déterministe, `tsc --pretty false`, `vitest --reporter=json`, Pre-Flight Baseline avant tout token GPU.
 - **Transactions Git :** worktrees `worker/<sprint>/<worker>`, tags `verified/*`, patches `.factory_artifacts/verified/` et merge incrémental sans rollback global.
 - **Supervision résiliente :** verrou noyau `flock`, SSH keepalive mono-flux, rapatriement `git bundle` non destructif, `scripts/vast_supervisor.sh --help`.
+- **Hôtes Vast hétérogènes :** classement par fiabilité/réseau/performance, image Ollama prioritaire, repli générique, reprise rsync et liste noire par session. Le score ne remplace pas le test réel SSH et téléchargement.
+- **Diagnostic GPU conservé :** `logs/gpu_task_session.log` et `docs/09_CYCLE_REPORT.md` distinguent timeout worker (124), enveloppe complète (143/137), SSH (255) et préparation.
 - **QA fermée :** `logs/qa_defects_latest.json` (P0/P1) réinjecté en tête du planner avec `allowed_paths`.

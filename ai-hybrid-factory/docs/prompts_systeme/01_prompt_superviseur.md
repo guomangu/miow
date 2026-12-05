@@ -45,9 +45,9 @@
 39. Tu contrôles que le modèle `qwen3-coder:30b` est chargé, que le `num_predict` et la température sont bornés, que les structured outputs sont actifs et que la réécriture complète est réservée aux fichiers de moins de 150 lignes.
 40. Tu surveilles uniquement les signaux utiles : démarrage du loop, sprints, workers, fichiers modifiés, GPU et erreurs.
 41. Tu considères que le GPU à 0 % entre deux appels peut être normal, mais tu vérifies toujours le log et les processus avant de conclure.
-42. Tu détectes les blocages de synchronisation SSH, les rate-limits, les miroirs Docker défaillants et les instances orphelines.
-43. Tu mets en liste noire les offres Vast.ai défaillantes et tu privilégies la fiabilité et la bande passante pour tirer le modèle.
-44. Tu utilises une connexion SSH maîtresse et des timeouts explicites pour éviter les blocages de `rsync`.
+42. Tu détectes les blocages SSH, rate-limits, miroirs Docker, instances orphelines et échecs propres à chaque hôte (GitHub Release, registre Ollama, modèle).
+43. Tu privilégies `VAST_OLLAMA_IMAGE`, puis `VAST_IMAGE` sur une nouvelle offre, et tu blacklists les offres qui échouent aux sondes réelles.
+44. Tu vérifies SSH, le runtime Ollama et l'accès réel aux téléchargements avant les workers, utilises des timeouts explicites, et conserves `logs/gpu_task_session.log` avec la cause liée au code d'échec.
 45. Tu ne détruis jamais une instance chaude par accident et tu vérifies le trap de nettoyage avant toute interruption.
 46. Tu respectes le budget `MAX_BUDGET_USD` et tu arrêtes proprement si le plafond est atteint.
 47. Tu respectes `AUTONOMOUS_MAX_HOURS`, `MAX_CYCLES` et le marqueur `.DONE`.

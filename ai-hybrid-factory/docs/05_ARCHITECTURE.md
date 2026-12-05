@@ -58,3 +58,15 @@ Document d'architecture synchronisé sur le projet cible réel **`../realstackCM
 | **QA fermée** | QA BrowserOS incrémentale et `logs/qa_defects_latest.json` (P0/P1) réinjecté en tête du planner avec `allowed_paths`. | `vast_supervisor.sh`, `visual_qa_probe.py`, `gpu_planner.py` |
 
 **Invariant de retour :** le rapatriement ne supprime jamais un fichier local ; seuls les artefacts `verified/*` et les branches `sprint/*` sont importés, puis fusionnés explicitement.
+
+## Résilience des hôtes Vast.ai (2026-12-05)
+
+Les offres Vast.ai ne forment pas un parc homogène. Les scores d'hôte et le débit annoncé sont des filtres, pas une preuve que SSH, les assets GitHub ou le registre Ollama sont joignables depuis chaque machine.
+
+- **Sélection préalable :** `pick_offer()` requiert un hôte vérifié, une fiabilité minimale (`MIN_RELIABILITY`), un port direct, le GPU/VRAM, le disque, le débit descendant et le plafond de prix. Le classement départage ensuite les offres par fiabilité, réseau, performance par dollar et prix.
+- **Images :** `VAST_OLLAMA_IMAGE` est essayée en premier ; `VAST_IMAGE` est l'image de repli qui fournit SSH et les outils d'hôte. Une erreur de création ou de démarrage SSH bascule vers le repli et écarte l'offre fautive.
+- **Préparation bornée :** `GPU_TASK_WALL_TIMEOUT` couvre démarrage, installations, inférence et workers ; `CYCLE_TIMEOUT_GPU` limite séparément le temps des workers. Les installations APT, Node et Ollama ont leurs propres délais et erreurs explicites.
+- **Diagnostic persistant :** la sortie distante est enregistrée dans `logs/gpu_task_session.log` et intégrée au rapport. Les statuts 124 (workers), 143/137 (enveloppe totale) et 255 (SSH) sont distingués ; les erreurs runtime Ollama orientent vers une nouvelle offre.
+- **Synchronisation :** rsync est retenté avec contrôle/reconnexion SSH avant l'abandon du transfert. Une offre qui échoue au contrôle réel est mise en liste noire pour la session.
+
+Ces contrôles réduisent les échecs répétitifs, sans garantir l'absence de panne. Le prochain contrôle réel doit vérifier que l'image Ollama favorite accepte SSH puis confirme la présence du binaire et l'accès au téléchargement du modèle avant d'engager les workers.
