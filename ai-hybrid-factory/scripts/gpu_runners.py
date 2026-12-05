@@ -36,6 +36,7 @@ SYNC_HTTP_RE = re.compile(
     r"\b(?:fetch|axios(?:\.(?:get|post|put|patch|delete|request))?|urllib\.request\.urlopen|http\.request|https\.request)\s*\("
 )
 UNSAFE_CODE_RE = re.compile(r"(?:\bsql\.raw\s*\(|(?<!\.)\beval\s*\(|\bnew\s+Function\s*\()")
+VITEST_LOAD_RE = re.compile(r"\b(?:import\s*(?:\(\s*)?|require\s*\(\s*)['\"]vitest(?:/[^'\"]*)?['\"]")
 DANGEROUS_SH_RE = re.compile(
     r"(?:\|\s*head\b|rm\s+-rf\s+/\s|:\(\)\s*\{|\bsed\s+-i(?:\s|$)|(?:curl|wget)[^|\n]*\|\s*(?:ba)?sh\b|\bchmod\s+777\b)"
 )
@@ -985,6 +986,8 @@ def check_policy_guard(
     qualified_node_test = norm.startswith(("backend/tests/", "harvester/tests/"))
     if (qualified_node_test or scoped_node_test) and re.search(r"""\bfrom\s+['"]vitest['"]""", content):
         return False, f"PolicyGuard : {rel_path} ne doit pas importer 'vitest' ; utilise 'node:test' et 'node:assert/strict'"
+    if (qualified_node_test or scoped_node_test) and VITEST_LOAD_RE.search(content):
+        return False, f"PolicyGuard : {rel_path} ne doit pas charger 'vitest' ; utilise 'node:test' et 'node:assert/strict'"
     if norm.endswith(".sh"):
         if DANGEROUS_SH_RE.search(content):
             return False, f"PolicyGuard : construction shell dangereuse ou non portable (`sed -i` / `| head` / `rm -rf /`) dans {rel_path}"

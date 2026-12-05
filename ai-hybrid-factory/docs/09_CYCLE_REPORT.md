@@ -2086,4 +2086,4 @@ ok 1 - Intégration PostgreSQL (migrations, filter-sql, relations, domaines)
 - Boucle d'amelioration constante : synchronisee (docs/07_IMPROVEMENT_AUDIT.md)
 - Stack locale : arretee proprement
 
-Resultat global : OK
+Resultat global : PARTIEL — CI locale et intégration PostgreSQL réussies, mais le cycle GPU a été interrompu avant sa fin ; les workers échoués ou non terminés ne sont pas validés. Ce rapport ne doit pas être interprété comme un cycle GPU réussi.
