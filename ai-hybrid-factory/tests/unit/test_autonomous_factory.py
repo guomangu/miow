@@ -506,6 +506,88 @@ run_remote
             self.assertIn("timeout --preserve-status --kill-after=30s '35m'", remote_command)
             self.assertNotIn("timeout --preserve-status --kill-after=30s '16m'", remote_command)
 
+    def test_run_remote_persists_gpu_failure_output_for_diagnosis(self) -> None:
+        supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "logs" / "history").mkdir(parents=True)
+            cmd = f"""
+export SUPERVISOR_LIBRARY_ONLY=1
+export FACTORY_DIR="{root}"
+export PROJECT_DIR="{root}"
+source "{supervisor_path}"
+TASK_MODE=code
+CYCLE_TIMEOUT_GPU=16m
+GPU_TASK_WALL_TIMEOUT=35m
+GPU_CHECKPOINT_INTERVAL_SEC=0
+SSH_HOST=root@vast.test
+GPU_PORT=2200
+sync_file_push() {{ return 0; }}
+ssh_cmd() {{ echo '[gpu-task] ERREUR: installation Ollama depassee 600s'; return 1; }}
+status=0
+run_remote || status=$?
+printf 'status=%s\\n' "$status"
+"""
+            proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            task_log = (root / "logs" / "gpu_task_session.log").read_text(encoding="utf-8")
+            self.assertIn("installation Ollama depassee 600s", task_log)
+            self.assertIn("status=1", proc.stdout)
+
+    def test_create_instance_prefers_ollama_image_and_falls_back_on_create_error(self) -> None:
+        supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            (root / "logs" / "history").mkdir(parents=True)
+            images = root / "images.txt"
+            (bin_dir / "vastai").write_text(
+                "#!/usr/bin/env bash\n"
+                "[ \"$1\" = create ] || exit 1\n"
+                "image=''\n"
+                "while [ $# -gt 0 ]; do if [ \"$1\" = --image ]; then image=\"$2\"; shift 2; else shift; fi; done\n"
+                f"echo \"$image\" >> '{images}'\n"
+                "case \"$image\" in *ollama*) echo '{\"success\":false,\"error\":\"template unavailable\"}'; exit 0 ;; *) echo '{\"new_contract\":777}'; exit 0 ;; esac\n",
+                encoding="utf-8",
+            )
+            (bin_dir / "vastai").chmod(0o755)
+            cmd = f"""
+export PATH="{bin_dir}:$PATH"
+export SUPERVISOR_LIBRARY_ONLY=1
+export FACTORY_DIR="{root}"
+export VAST_OLLAMA_IMAGE=docker.io/ollama/ollama:latest
+export VAST_IMAGE=docker.io/vastai/base-image:cuda-12.8.1-auto
+source "{supervisor_path}"
+ensure_vast_ssh_key() {{ return 0; }}
+OFFER_ID=100
+create_instance
+printf '%s' "$INSTANCE_ID"
+"""
+            proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            self.assertEqual(proc.stdout.strip().splitlines()[-1], "777")
+            tried = images.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(tried[0], "docker.io/ollama/ollama:latest")
+            self.assertIn("docker.io/vastai/base-image:cuda-12.8.1-auto", tried)
+
+    def test_ollama_network_failure_blacklists_offer_and_selects_generic_fallback(self) -> None:
+        supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "logs" / "history").mkdir(parents=True)
+            task_log = root / "logs" / "gpu_task_session.log"
+            task_log.write_text("[gpu-task] ERREUR: installation Ollama depassee 600s (GitHub)\\n", encoding="utf-8")
+            cmd = f"""
+export SUPERVISOR_LIBRARY_ONLY=1
+export FACTORY_DIR="{root}"
+source "{supervisor_path}"
+OFFER_ID=12345
+VAST_PREFER_OLLAMA_IMAGE=true
+record_remote_gpu_failure 1 "{task_log}"
+printf '%s|%s' "$VAST_PREFER_OLLAMA_IMAGE" "$(cat "$BAD_OFFERS_FILE")"
+"""
+            proc = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            self.assertTrue(proc.stdout.strip().endswith("false|12345"))
+
     def test_wait_for_ssh_parses_uri_and_flag_formats(self) -> None:
         supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
         with tempfile.TemporaryDirectory() as tmp:
@@ -601,6 +683,36 @@ run_integration 124
             self.assertIn("Execution GPU distante : ECHEC (code 124; budget des workers depasse", report)
             self.assertIn("Resultat global : ECHEC", report)
             self.assertTrue(proc.stdout.strip().endswith("ECHEC"))
+
+    def test_run_integration_explains_ollama_download_failure_from_session_log(self) -> None:
+        supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            factory = root / "factory"
+            project = root / "project"
+            (factory / "logs" / "history").mkdir(parents=True)
+            (factory / "docs").mkdir(parents=True)
+            (factory / "docs" / "09_CYCLE_REPORT.md").write_text("", encoding="utf-8")
+            (factory / "logs" / "gpu_task_session.log").write_text(
+                "[gpu-task] ERREUR: installation Ollama depassee 600s (telechargement/runtime bloque)\n",
+                encoding="utf-8",
+            )
+            project.mkdir()
+            cmd = f"""
+export SUPERVISOR_LIBRARY_ONLY=1
+export FACTORY_DIR="{factory}"
+export PROJECT_DIR="{project}"
+export TASK_MODE=media
+export BROWSEROS_ENABLED=false
+export CONTINUOUS_IMPROVEMENT_ENABLED=false
+export HOST_PLANNER_MODE=off
+source "{supervisor_path}"
+run_integration 1
+"""
+            subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
+            report = (factory / "docs" / "09_CYCLE_REPORT.md").read_text(encoding="utf-8")
+            self.assertIn("assets GitHub", report)
+            self.assertIn("image Ollama preinstallee a privilegier", report)
 
     def test_pick_offer_blacklists_bad_offers_and_safe_remote_env(self) -> None:
         supervisor_path = SCRIPTS_DIR / "vast_supervisor.sh"

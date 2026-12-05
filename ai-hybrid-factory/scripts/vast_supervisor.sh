@@ -366,10 +366,15 @@ PY
 
 create_instance() {
   ensure_vast_ssh_key
-  local image="${VAST_IMAGE:-docker.io/nvidia/cuda:12.8.2-runtime-ubuntu24.04}"
+  local image_fallback="${VAST_IMAGE:-docker.io/vastai/base-image:cuda-12.8.1-auto}"
+  local image_ollama="${VAST_OLLAMA_IMAGE:-docker.io/ollama/ollama:latest}"
+  local image="$image_fallback"
+  if [ "${VAST_PREFER_OLLAMA_IMAGE:-true}" = "true" ]; then
+    image="$image_ollama"
+  fi
   local disk_gb="${VAST_MIN_DISK_GB:-60}"
   log "Creation de l'instance Vast.ai (image $image, disque ${disk_gb} Go)"
-  local create_raw create_err_log="$FACTORY_DIR/logs/vast_create_last.log"
+  local create_raw create_err_log="$FACTORY_DIR/logs/vast_create_last.log" created_id
   create_raw="$(vastai create instance "$OFFER_ID" \
     --image "$image" \
     --disk "$disk_gb" \
@@ -383,7 +388,7 @@ create_instance() {
     --ssh \
     --direct \
     --raw 2>>"$create_err_log" || true)"
-  INSTANCE_ID="$(python3 - "$create_raw" <<'PY'
+  created_id="$(python3 - "$create_raw" <<'PY'
 import json, sys
 try:
     data = json.loads(sys.argv[1])
@@ -393,6 +398,36 @@ except Exception:
     print("")
 PY
 )"
+  if [ -z "$created_id" ] && [ "$image" != "$image_fallback" ]; then
+    warn "Creation avec l'image Ollama impossible; tentative avec l'image generique sur cette offre"
+    VAST_PREFER_OLLAMA_IMAGE=false
+    image="$image_fallback"
+    create_raw="$(vastai create instance "$OFFER_ID" \
+      --image "$image" \
+      --disk "$disk_gb" \
+      --ssh \
+      --direct \
+      --cancel-unavail \
+      --label "ai-hybrid-factory" \
+      --raw 2>>"$create_err_log" || vastai create instance "$OFFER_ID" \
+      --image "$image" \
+      --disk "$disk_gb" \
+      --ssh \
+      --direct \
+      --label "ai-hybrid-factory" \
+      --raw 2>>"$create_err_log" || true)"
+    created_id="$(python3 - "$create_raw" <<'PY'
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+    cid = data.get("new_contract") or data.get("id") or ""
+    print(str(cid) if cid else "")
+except Exception:
+    print("")
+PY
+)"
+  fi
+  INSTANCE_ID="$created_id"
   if [ -z "$INSTANCE_ID" ]; then
     INSTANCE_ID="$(vastai show instances --raw 2>/dev/null | python3 -c '
 import json, sys
@@ -797,6 +832,10 @@ pairs = {
     "GPU_MAX_FILE_LINES": os.environ.get("GPU_MAX_FILE_LINES", "100"),
     "VAST_AUTO_INSTALL_TOOLS": os.environ.get("VAST_AUTO_INSTALL_TOOLS", "true"),
     "VAST_MIN_FREE_DISK_GB": os.environ.get("VAST_MIN_FREE_DISK_GB", "20"),
+    "OLLAMA_INSTALL_TIMEOUT_SEC": os.environ.get("OLLAMA_INSTALL_TIMEOUT_SEC", "600"),
+    "APT_UPDATE_TIMEOUT_SEC": os.environ.get("APT_UPDATE_TIMEOUT_SEC", "240"),
+    "APT_INSTALL_TIMEOUT_SEC": os.environ.get("APT_INSTALL_TIMEOUT_SEC", "600"),
+    "NODE_SETUP_TIMEOUT_SEC": os.environ.get("NODE_SETUP_TIMEOUT_SEC", "180"),
     "MOCK_API_PORT": os.environ.get("MOCK_API_PORT", "3999"),
     "CONTINUOUS_IMPROVEMENT_ENABLED": os.environ.get("CONTINUOUS_IMPROVEMENT_ENABLED", "true"),
     "IMPROVEMENT_MIN_DNA_ALIGN": os.environ.get("IMPROVEMENT_MIN_DNA_ALIGN", "5"),
@@ -818,8 +857,10 @@ run_remote() {
   local wall_timeout="${GPU_TASK_WALL_TIMEOUT:-35m}"
   local remote_dir="${REMOTE_WORKDIR:-/workspace}"
   local local_remote_env="$FACTORY_DIR/logs/.vast_remote_env"
+  local task_log="$FACTORY_DIR/logs/gpu_task_session.log"
   local remote_status=0
   log "Execution GPU (mode=$TASK_MODE, workers=${timeout_gpu}, preparation incluse=${wall_timeout}, modele=${model})"
+  : > "$task_log"
 
   if [ "$TASK_MODE" = "media" ]; then
     media_pull_loop &
@@ -839,7 +880,7 @@ run_remote() {
 
   # Le delai externe couvre la preparation froide; timeout_gpu reste reserve aux workers.
   # Un runtime absent ne doit pas consommer le budget entier avant le premier sprint.
-  if ssh_cmd "cd '${remote_dir}' && timeout --preserve-status --kill-after=30s '${wall_timeout}' bash '${remote_runner}'"; then
+  if ssh_cmd "cd '${remote_dir}' && timeout --preserve-status --kill-after=30s '${wall_timeout}' bash '${remote_runner}'" 2>&1 | tee -a "$task_log"; then
     log "Tache GPU terminee normalement"
   else
     remote_status=$?
@@ -847,6 +888,13 @@ run_remote() {
       124) warn "Delai des workers depasse (${timeout_gpu}); rapatriement des resultats partiels" ;;
       143|137) warn "Enveloppe totale de preparation et execution depassee (${wall_timeout}); rapatriement des resultats partiels" ;;
       255) warn "Connexion SSH interrompue pendant la tache GPU; rapatriement des resultats partiels" ;;
+      1)
+        if grep -Eqi 'ERREUR: installation Ollama depassee|telechargement/runtime bloque|GitHub|curl.*timed out' "$task_log"; then
+          warn "Runtime Ollama impossible a installer depuis cet hote (acces de telechargement bloque); l'offre sera ecartee"
+        else
+          warn "Preparation GPU en echec (code 1); consulter $task_log pour le diagnostic detaille"
+        fi
+        ;;
       *) warn "Tache GPU terminee avec le code ${remote_status}; rapatriement des resultats partiels" ;;
     esac
   fi
@@ -1120,6 +1168,15 @@ run_integration() {
         124) gpu_failure_reason="budget des workers depasse; consulter les erreurs de worker et le journal du GPU" ;;
         143|137) gpu_failure_reason="enveloppe totale de preparation et execution depassee" ;;
         255) gpu_failure_reason="connexion SSH interrompue; resultats distants potentiellement incomplets" ;;
+      1)
+      if grep -Eqi 'ERREUR: installation Ollama depassee|telechargement/runtime bloque|GitHub|curl.*timed out' "$FACTORY_DIR/logs/gpu_task_session.log" 2>/dev/null; then
+        gpu_failure_reason="installation Ollama bloquee par l'acces aux assets GitHub; offre a eviter et image Ollama preinstallee a privilegier"
+      elif grep -Eqi 'ERREUR: installation des outils natifs|apt-get update a echoue' "$FACTORY_DIR/logs/gpu_task_session.log" 2>/dev/null; then
+        gpu_failure_reason="preparation APT impossible; verifier les depots de l'hote et choisir une autre offre"
+      else
+        gpu_failure_reason="echec de preparation; consulter logs/gpu_task_session.log"
+      fi
+      ;;
       esac
       echo "- Execution GPU distante : ECHEC (code ${gpu_status}; ${gpu_failure_reason}); toute modification worker non terminee reste non validee"
     else
@@ -1404,6 +1461,10 @@ ensure_warm_instance() {
     fi
     if ! wait_for_ssh; then
       warn "SSH de l'instance $INSTANCE_ID indisponible apres ${SSH_TIMEOUT_SEC:-300}s"
+      if [ "${VAST_PREFER_OLLAMA_IMAGE:-true}" = "true" ]; then
+        VAST_PREFER_OLLAMA_IMAGE=false
+        warn "Image Ollama incompatible avec le lancement SSH; prochain essai sur une image generique"
+      fi
       mark_offer_bad "$OFFER_ID"
       destroy_instance
       continue
@@ -1412,6 +1473,18 @@ ensure_warm_instance() {
     return 0
   done
   return 1
+}
+
+record_remote_gpu_failure() {
+  local remote_status="${1:-0}"
+  local task_log="${2:-$FACTORY_DIR/logs/gpu_task_session.log}"
+  [ "$remote_status" -ne 0 ] || return 0
+  mark_offer_bad "$OFFER_ID"
+  if grep -Eqi 'ERREUR: installation Ollama depassee|telechargement/runtime bloque|GitHub|curl.*timed out' "$task_log" 2>/dev/null; then
+    VAST_PREFER_OLLAMA_IMAGE=false
+    log "Echec de telechargement Ollama : offre $OFFER_ID ecartee; prochaine tentative sur une nouvelle instance avec l'image generique"
+  fi
+  return 0
 }
 
 run_single_cycle() {
@@ -1425,6 +1498,7 @@ run_single_cycle() {
     return 1
   fi
   run_remote || remote_status=$?
+  record_remote_gpu_failure "$remote_status"
   pull_back
   run_incremental_qa || true
   flush_instance_cost
