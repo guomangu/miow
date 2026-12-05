@@ -32,6 +32,17 @@
 
 ---
 
+## 2 bis. Réglages Code-Only RTX 5090 (pipeline agents)
+
+Pour maximiser le débit et la fiabilité des workers code sur une RTX 5090 :
+
+1. **Parallélisation vLLM / SGLang (Continuous Batching) :** une requête unique sous-exploite la carte (limitée par la bande passante mémoire) ; envoyer **4 à 8 sous-tâches indépendantes** en parallèle à `Qwen3-Coder-30B-A3B` servi en NVFP4/MXFP4 permet d'atteindre **500–800+ tokens/s** cumulés. Utiliser un endpoint OpenAI-compatible (`LOCAL_LLM_STYLE=vllm` ou équivalent) et dimensionner `GPU_WORKERS` en conséquence.
+2. **Structured Outputs (JSON Schema / GBNF) :** imposer au moteur un schéma strict (`{"path": "...", "content": "..."}`) et une température de **0.0 à 0.1** ; cela supprime le texte conversationnel et les erreurs de parsing dans l'orchestrateur.
+3. **Prompt-Lookup / N-gram Speculative Decoding :** activer le décodage spéculatif par n-grams (vLLM, llama.cpp) ; les noms de variables, types, imports et signatures déjà présents dans le plan sont réutilisés, ce qui accélère la génération de **+30 % à +60 %** sans modèle draft ni coût VRAM significatif.
+4. **Calibration des fichiers :** **< 150 lignes** → réécriture complète via `files` (plus rapide, zéro erreur d'alignement) ; **>= 150 lignes** → `edits` Search/Replace ciblés pour diviser par 4 les tokens générés.
+
+---
+
 ## 3. Commandes Essentielles
 
 ```bash

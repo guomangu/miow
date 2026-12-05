@@ -21,7 +21,7 @@ Copiez [`.env.example`](.env.example) vers `.env` (ou lancez `./start.sh` / `.\s
 
 - **Temps d'un cycle :** `CYCLE_DURATION_MIN=30`, `CYCLE_GPU_MARGIN_MIN=4`, `CYCLE_TIMEOUT_GPU=""` (calcule automatiquement si vide).
 - **Temps de developpement complet :** `AUTONOMOUS_MAX_HOURS=72` (alias `TOTAL_DEV_HOURS`), `MAX_CYCLES=0`, `MAX_BUDGET_USD=10.00`.
-- **Carte graphique dediee & LLM :** `GPU_QUERY="RTX_3090"` (alias `DEDICATED_GPU`), `VAST_MIN_VRAM_GB=24`, `VAST_MAX_DPH="0.20"`, `OLLAMA_MODEL="qwen2.5-coder:32b"`.
+- **Carte graphique dediee & LLM :** `GPU_QUERY="RTX_3090"` (alias `DEDICATED_GPU`), `VAST_MIN_VRAM_GB=24`, `VAST_MAX_DPH="0.20"`, `OLLAMA_MODEL="qwen3-coder:30b"`.
 - **Cles des services & sujet :** `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `NOTIFY_WEBHOOK_URL`, `PROJECT_SUBJECT`, `COMPETITOR_REPOS`.
 
 ## Structure du Monorepo

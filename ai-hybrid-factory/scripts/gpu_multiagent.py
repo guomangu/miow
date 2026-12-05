@@ -49,6 +49,13 @@ COPY_IGNORE = shutil.ignore_patterns(
     "outputs_ia",
 )
 
+SCOPE_HINTS = {
+    "backend": "backend/src/cms/ai/openapi-paths.ts (première édition obligatoire), backend/src/lib/env.ts, backend/tests/",
+    "harvester": "harvester/src/core/job-backoff.ts (nouveau, première édition obligatoire), harvester/src/core/webhook-delivery.ts, harvester/tests/",
+    "frontend": "frontend/src/cms/studio/advanced-section.tsx (nouveau, première édition obligatoire, <=60 lignes), frontend/src/cms/studio/form-field.tsx, frontend/src/cms/studio/confirm-action.ts, frontend/tests/",
+    "packages": "packages/cli/ (première édition obligatoire), packages/expo-sdui/",
+}
+
 # Alias retrocompatibles
 _snapshot_files = snapshot_workspace
 
@@ -145,6 +152,9 @@ def _run_worker_task(
     worker_name = str(task["worker"])
     scope = tuple(task["scope"])
     goal = str(task["goal"])
+    hint = SCOPE_HINTS.get(worker_name)
+    if hint:
+        goal = f"{goal}\nFichiers cibles prioritaires (chemins exacts) : {hint}"
 
     with tempfile.TemporaryDirectory(prefix=f"gpu_wt_{worker_name}_") as tmp:
         sandbox = Path(tmp)
@@ -179,13 +189,14 @@ def _run_worker_task(
                     timeout_sec=timeout_sec,
                     style=style,
                     usage_workdir=workdir,
+                    max_tokens=2048,
                 )
                 if not plan:
                     last_error = "Reponse LLM invalide ou timeout."
                     continue
 
                 has_edits = bool(plan.get("edits") or plan.get("files") or plan.get("delete"))
-                if not has_edits and (plan.get("read_files") or plan.get("grep")) and inspect_used < 4:
+                if not has_edits and (plan.get("read_files") or plan.get("grep")) and inspect_used < 1:
                     insp = inspect_requested_context(sandbox, plan, allowed_dirs=("tests/unit", *scope), max_chars=12000)
                     if insp:
                         inspect_used += 1

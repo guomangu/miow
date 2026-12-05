@@ -42,7 +42,7 @@ Faites toujours preuve de jugement par rapport à ce que le poste et le projet c
 | **4. `NEO_API_KEY` absent / mode planificateur** | Vérifier `HOST_PLANNER_MODE` dans `.env`. Sans clé `NEO_API_KEY`, le planificateur bascule automatiquement en mode `deterministic` local ; si l'utilisateur souhaite Gemini Neon en raisonnement `high`, lui demander sa clé pour `.env`. |
 | **5. Nouveau projet ou changement de `TARGET_PROJECT_DIR`** | • Si le projet vit *dans* le monorepo `ai-hybrid-factory/`, laisser `TARGET_PROJECT_DIR=""`.<br>• Si c'est un **projet externe** (ex. `../mon-projet`), vérifier qu'il existe, configurer `TARGET_PROJECT_DIR="../mon-projet"` dans `.env`, l'ajouter au `.gitignore` racine de `Dev` pour séparer les deux dépôts Git, et adapter `PROJECT_SUBJECT`, `LOCALHOST_ROUTES`, `COMPETITOR_REPOS`.<br>• Si on démarre un **nouveau projet** alors que les rapports contiennent encore l'historique d'un ancien projet : exécuter `node scripts/reset_project.mjs --dry-run` puis `--yes`, et **adapter [`01_WHITE_PAPER.md`](./01_WHITE_PAPER.md), [`05_ARCHITECTURE.md`](./05_ARCHITECTURE.md), [`07_IMPROVEMENT_AUDIT.md`](./07_IMPROVEMENT_AUDIT.md) et [`08_NEXT_SPRINT.md`](./08_NEXT_SPRINT.md)** pour refléter exactement le nouveau projet ! |
 | **6. Documentation (`01..10`) désynchronisée de la structure ou du projet** | **Corriger et adapter les documentations** (`01_WHITE_PAPER.md`, `05_ARCHITECTURE.md`, `06_GUIDE_FACTORY_ET_SCRIPTS.md`, etc.) dès qu'un écart réel existe (nouveaux dossiers, autre langage, nouvelles routes, changement d'architecture, nouvel outil) avant de lancer des cycles GPU. |
-| **7. Temps de dev, budget & carte GPU** | Ne jamais partir d'une valeur mémorisée : lire `.env` (`AUTONOMOUS_MAX_HOURS`, `CYCLE_DURATION_MIN`, `MAX_CYCLES`, `MAX_BUDGET_USD`, `GPU_QUERY`, `VAST_STRICT_GPU`, `VAST_MAX_DPH`). Si l'utilisateur demande un nouveau budget/temps ou n'a rien défini, évaluer le marché Vast.ai en direct (`vastai search offers`) entre `RTX_3090`, `RTX_4090` et `RTX_5090` selon la VRAM nécessaire au modèle (`qwen2.5-coder:32b` + contexte `16k` + `OLLAMA_NUM_PARALLEL=3` est très à l'aise sur `>= 32 Go` comme la `RTX_5090`). |
+| **7. Temps de dev, budget & carte GPU** | Ne jamais partir d'une valeur mémorisée : lire `.env` (`AUTONOMOUS_MAX_HOURS`, `CYCLE_DURATION_MIN`, `MAX_CYCLES`, `MAX_BUDGET_USD`, `GPU_QUERY`, `VAST_STRICT_GPU`, `VAST_MAX_DPH`). Si l'utilisateur demande un nouveau budget/temps ou n'a rien défini, évaluer le marché Vast.ai en direct (`vastai search offers`) entre `RTX_3090`, `RTX_4090` et `RTX_5090` selon la VRAM nécessaire au modèle (`qwen3-coder:30b` + contexte `16k` + `OLLAMA_NUM_PARALLEL=3` est très à l'aise sur `>= 32 Go` comme la `RTX_5090`). |
 
 ### Adaptation au Stade d'Avancement du Projet (`stage`)
 
@@ -62,7 +62,7 @@ Ces enseignements proviennent de débogages réels sur cette infrastructure ; le
 2. **Destruction d'instance :** `vastai destroy instance <ID>` rejette `--force` et requiert `-y` (`</dev/null`).
 3. **Filtrage GPU côté serveur :** sans `gpu_name=...` dans la requête Vast, l'API renvoie les offres les moins chères tous GPU confondus (`P40`, `CMP`...), faussant les fallbacks. Toujours filtrer côté serveur et utiliser `VAST_STRICT_GPU="true"` quand une carte précise est voulue.
 4. **Arrondi VRAM Vast.ai :** une carte de 32 Go (ex. `RTX_5090`) est souvent remontée à ~`31.8 Go`. Garder `VAST_MIN_VRAM_GB=24` avec `GPU_QUERY="RTX_5090"` et `VAST_STRICT_GPU="true"` évite de filtrer à tort de vraies 5090.
-5. **Session chaude multi-cycles (`GPU_REUSE_WARM_INSTANCE=true`) :** conserver l'instance entre cycles de 20–30 min évite de re-télécharger ~20 Go de poids LLM (`qwen2.5-coder:32b`) à chaque cycle ; activer `GPU_CHECKPOINT_INTERVAL_SEC` (ex. `300`) pour rapatrier régulièrement l'avancement.
+5. **Session chaude multi-cycles (`GPU_REUSE_WARM_INSTANCE=true`) :** conserver l'instance entre cycles de 20–30 min évite de re-télécharger ~19 Go de poids LLM (`qwen3-coder:30b`) à chaque cycle ; activer `GPU_CHECKPOINT_INTERVAL_SEC` (ex. `300`) pour rapatrier régulièrement l'avancement.
 6. **Garde de chargement `vast_supervisor.sh` :** ne jamais `source` `vast_supervisor.sh` sans `SUPERVISOR_LIBRARY_ONLY=1` (doublé d'un garde `BASH_SOURCE[0]`), sinon `main` tente de louer une instance !
 7. **Traps Bash sous `set -u` (`bash -c`) :** utiliser `${BASH_SOURCE[0]:-${0:-bash}}` dans les `trap ERR`, jamais de `| head` (piège `#30`) ni de `A && B` en fin de fonction (piège `#31`).
 
@@ -167,7 +167,9 @@ Avant de lancer un agent, tu **dois** lui fournir le prompt système corresponda
 1. **Premier message `system`** : injecter le prompt avant toute tâche, en tête de conversation.
 2. **Immuable** : ne pas le résumer, ne pas le réécrire à chaque tâche, afin de maximiser les hits de KV-cache.
 3. **100 phrases** : chaque prompt officiel contient exactement 100 phrases numérotées, alignées sur les chapitres `00` à `10`.
-4. **Bon prompt, bon agent** : superviseur pour l'orchestrateur, workers pour les workers GPU, sous-agents pour les sous-agents.
+4. **Bon promptGPU: 0% 38°C, CPU: 0.01%, Status: success, running docker.io/nvidia/cuda_12.8.2-runtime-ubuntu24.04/ssh
+
+, bon agent** : superviseur pour l'orchestrateur, workers pour les workers GPU, sous-agents pour les sous-agents.
 5. **Mise à jour** : toute évolution de doctrine, d'architecture ou de garde-fou doit être répercutée dans les trois prompts.
 6. **Vérification** : avant lancement, contrôler que le prompt choisi est présent, complet et cohérent avec le scope de l'agent.
 

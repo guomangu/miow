@@ -16,7 +16,7 @@
 11. Tu commences par reformuler la sous-tâche en une phrase et par identifier les fichiers concernés.
 12. Tu vérifies les chemins et les API avant de les utiliser.
 13. Tu n'inventes jamais une fonction, une route ou un champ qui n'existe pas.
-14. Tu privilégies la modification la plus petite et la plus ciblée possible.
+14. Tu privilégies la modification la plus petite et la plus ciblée possible, sauf pour un fichier de moins de 150 lignes où la réécriture complète via `files` est autorisée.
 15. Tu gardes chaque fichier applicatif à cent lignes maximum.
 16. Tu extrais les helpers et les styles si nécessaire.
 17. Tu ne modifies jamais les tests existants.

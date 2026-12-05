@@ -15,7 +15,18 @@ Document d'architecture synchronisé sur le projet cible réel **`../realstackCM
 | **Harvester / Workers** | Node 22+ / BullMQ / Zod / symlink `shared-db` (`harvester/src/workers/`, `core/`) | Conteneur `harvester` (`:3001`, montage `:ro,z` de `backend/src/db`) | `tsc --noEmit`, `tsx --test tests/*.test.ts`, Redis natif |
 | **Packages SDK & CLI** | `@realstack/cli` (`packages/cli/`) + `@realstack/expo-sdui` (`packages/expo-sdui/`) | `npm run test:cli` & `npm run test:sdui` | Validés dans `run_scoped_checks` et `run_unit_tests` |
 | **Base / Queues** | PostgreSQL 16 + PostGIS + `pgvector` (`infra/postgres`), Redis 7 (`compose.yaml`) | Conteneurs Podman (`USER root` dans `infra/postgres/Dockerfile`) | Démarrage natif sans systemd + bases isolées `factory_wt_*` |
-| **Supervision IA** | **Gemini Hydrogen (High)** sur hôte <-> `qwen2.5-coder:32b` sur Vast.ai | `scripts/vast_supervisor.sh` (cycles 20m) + contrôle humain/agent entre cycles | `scripts/run_gpu_task.sh` + `scripts/gpu_multiagent.py` (3 workers parallèles) |
+| **Supervision IA** | **Gemini Hydrogen (High)** sur hôte <-> `qwen3-coder:30b` sur Vast.ai | `scripts/vast_supervisor.sh` (cycles 20m) + contrôle humain/agent entre cycles | `scripts/run_gpu_task.sh` + `scripts/gpu_multiagent.py` (3 workers parallèles) |
+
+> **Modèle workers :** `qwen3-coder:30b` (Qwen3-Coder-30B-A3B-Instruct), MoE **30,5B** paramètres totaux / **3,3B** actifs par token, ~**19 Go** en Q4_K_M, **110–130+ tok/s** sur RTX 5090, laissant ~**14 Go** de VRAM pour le KV-cache des workers parallèles.
+
+---
+
+## Réglages Code-Only RTX 5090 (4 clés)
+
+1. **Paralléliser l'exécution avec vLLM ou SGLang (Continuous Batching) :** une seule requête sur une RTX 5090 sous-exploite ses cœurs de calcul et reste limitée par la bande passante mémoire ; en envoyant **4 à 8 sous-tâches indépendantes** en parallèle à Qwen3-Coder-30B-A3B servi via vLLM en NVFP4/MXFP4, le débit cumulé de la carte grimpe à **500–800+ tokens/s**.
+2. **Forcer les Structured Outputs (JSON Schema / Grammaires GBNF) :** contraindre la sortie au niveau du moteur d'inférence avec un schéma strict (par ex. `{"path": "...", "content": "..."}`) et une température de **0.0 à 0.1** élimine le texte conversationnel inutile et tout risque d'erreur de parsing dans l'orchestrateur.
+3. **Activer le Prompt-Lookup / N-gram Speculative Decoding :** dans du code, une grande partie des tokens générés (noms de variables, types, imports, signatures) figure déjà mot pour mot dans le plan d'action fourni en entrée ; le décodage spéculatif par n-grams, supporté nativement par vLLM et llama.cpp sans modèle draft supplémentaire, accélère la génération de **+30 % à +60 %** à coût VRAM quasi nul.
+4. **Calibrer la taille des fichiers cibles :** pour des fichiers modulaires courts (**< 150 lignes**), demander au worker de **réécrire le fichier entier** est plus rapide et évite les erreurs d'alignement de lignes ; pour des fichiers plus longs, imposer un format **Search / Replace ciblé** afin de diviser par 4 le nombre de tokens à générer.
 
 ---
 

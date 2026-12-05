@@ -42,7 +42,7 @@
 36. À l'étape 2, tu lances le cycle GPU avec `scripts/vast_supervisor.sh --keep-warm` et tu restes en stand-by pendant vingt minutes.
 37. Tu ne micro-gères pas les workers, tu ne relances pas les tâches et tu ne pollues pas la session avec des interruptions inutiles.
 38. Tu vérifies avant le lancement que l'instance chaude, le modèle, le cache npm, PostgreSQL, Redis et le disque sont prêts.
-39. Tu contrôles que le modèle `qwen2.5-coder:32b` est chargé, que le `num_predict` est borné et que le contexte est adapté.
+39. Tu contrôles que le modèle `qwen3-coder:30b` est chargé, que le `num_predict` et la température sont bornés, que les structured outputs sont actifs et que la réécriture complète est réservée aux fichiers de moins de 150 lignes.
 40. Tu surveilles uniquement les signaux utiles : démarrage du loop, sprints, workers, fichiers modifiés, GPU et erreurs.
 41. Tu considères que le GPU à 0 % entre deux appels peut être normal, mais tu vérifies toujours le log et les processus avant de conclure.
 42. Tu détectes les blocages de synchronisation SSH, les rate-limits, les miroirs Docker défaillants et les instances orphelines.

@@ -681,7 +681,7 @@ PY
 }
 
 run_remote() {
-  local model="${OLLAMA_MODEL:-qwen2.5-coder:32b}"
+  local model="${OLLAMA_MODEL:-qwen3-coder:30b}"
   local timeout_gpu="${CYCLE_TIMEOUT_GPU:-26m}"
   local remote_dir="${REMOTE_WORKDIR:-/workspace}"
   local local_remote_env="$FACTORY_DIR/logs/.vast_remote_env"
@@ -925,7 +925,7 @@ run_integration() {
   {
     echo "# Rapport de cycle $(date -u +%Y-%m-%dT%H:%M:%SZ) (cycle $cycle_num)"
     echo
-    echo "- Projet cible : \`$PROJECT_DIR\` | Mode : \`$TASK_MODE\` | Modele GPU : \`${OLLAMA_MODEL:-qwen2.5-coder:32b}\` | Budget cumule : \`$(budget_spent) USD\`"
+    echo "- Projet cible : \`$PROJECT_DIR\` | Mode : \`$TASK_MODE\` | Modele GPU : \`${OLLAMA_MODEL:-qwen3-coder:30b}\` | Budget cumule : \`$(budget_spent) USD\`"
     echo
 
     if [ -x "$PROJECT_DIR/stop.sh" ]; then

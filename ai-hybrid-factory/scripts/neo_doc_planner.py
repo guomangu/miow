@@ -330,7 +330,7 @@ def build_deterministic_plan(workdir: Path, env: dict[str, str], factory_dir: Pa
 
     neo_model = env.get("NEO_MODEL", "gemini-neon")
     effort = env.get("NEO_REASONING_EFFORT", "high")
-    gpu_model = env.get("OLLAMA_MODEL") or env.get("MODEL_NAME", "qwen2.5-coder:32b")
+    gpu_model = env.get("OLLAMA_MODEL") or env.get("MODEL_NAME", "qwen3-coder:30b")
     sprint_lines = [
         "# Prochain sprint massif (concu par Antigravity / Gemini Neon)",
         "",

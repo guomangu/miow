@@ -36,12 +36,19 @@ Créer un **dossier portable, reproductible et agnostique** permettant d'automat
 ### Phase B : Exécution Massive sur GPU (`ContainerGpu`)
 1. `run_gpu_task.sh` démarre dans le conteneur Vast.ai sous un verrou temporel strict (`timeout 30m`).
 2. **Mode Code :**
-   * Démarre `Ollama` (ou `vLLM`) et charge le modèle de code (ex. : `qwen2.5-coder:32b`).
+   * Démarre `Ollama` (ou `vLLM`) et charge le modèle de code `qwen3-coder:30b` (Qwen3-Coder-30B-A3B-Instruct, MoE 30,5B / 3,3B actifs, ~19 Go Q4_K_M).
    * Configure `Podman` en mode rootless (`--storage-driver=vfs` ou `fuse-overlayfs`).
    * Exécute `gpu_dev_loop.py` qui lit `docs/NEXT_SPRINT.md`, modifie `src/`, lance `podman-compose` + `tests/unit/` et boucle sur ses propres erreurs jusqu'à réussite.
 3. **Mode Médias / Vidéos lourdes :**
    * Génère les fichiers `.mp4` ou artefacts dans `/workspace/output/`.
    * En parallèle sur Fedora, `vast_supervisor.sh` exécute toutes les 15 secondes un `rsync --remove-source-files` pour aspirer les vidéos dès leur création vers `outputs_ia/` et libérer le disque du conteneur.
+
+### Réglages Code-Only RTX 5090 (à appliquer au moteur d'inférence)
+
+1. **Continuous Batching vLLM / SGLang :** 4 à 8 sous-tâches indépendantes en parallèle (NVFP4/MXFP4) pour viser **500–800+ tokens/s** cumulés au lieu d'une requête unique limitée par la bande passante mémoire.
+2. **Structured Outputs :** schéma JSON strict (`path`/`content`) et température **0.0–0.1** pour éliminer le texte conversationnel et les erreurs de parsing.
+3. **N-gram Speculative Decoding :** activer le Prompt-Lookup dans vLLM ou llama.cpp pour réutiliser les tokens du plan et gagner **+30 % à +60 %** de vitesse.
+4. **Taille des fichiers :** **< 150 lignes** → réécriture complète via `files` ; **>= 150 lignes** → `edits` Search/Replace ciblés.
 
 ### Phase C : Rapatriement, Destruction, Test Réel & QA BrowserOS (`Vast.ai -> Fedora`)
 1. À l'issue des 30 minutes (ou fin de tâche), `vast_supervisor.sh` rapatrie `src/`, `tests/` et les logs vers Fedora, puis **détruit immédiatement l'instance Vast.ai**.
@@ -85,7 +92,7 @@ Le superviseur hôte **n'implémente pas** : il pilote une boucle de quatre éta
 
 ### Étape 2 — Les workers développent 20 minutes non-stop (`T0 → T0+20`)
 - L'orchestrateur lance `scripts/vast_supervisor.sh --keep-warm` et reste en **stand-by** : il n'interrompt pas la session, ne micro-gère pas et ne relance pas les workers.
-- Les workers GPU travaillent en parallèle dans des sandboxes disjointes (PostgreSQL/Redis isolés), avec le modèle résident (`qwen2.5-coder:32b`), contrats/schémas d'abord, puis code, puis tests.
+- Les workers GPU travaillent en parallèle dans des sandboxes disjointes (PostgreSQL/Redis isolés), avec le modèle résident (`qwen3-coder:30b`), contrats/schémas d'abord, puis code, puis tests.
 - Le timeout GPU (`CYCLE_TIMEOUT_GPU = CYCLE_DURATION_MIN - CYCLE_GPU_MARGIN_MIN`) borne la session ; l'instance reste chaude pour le cycle suivant.
 
 ### Étape 3 — Rapatriement, analyse et tests (`T0+20 → T0+25`)

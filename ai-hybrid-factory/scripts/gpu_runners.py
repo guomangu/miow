@@ -249,7 +249,7 @@ def prepare_isolated_worker_env(
     worker_idx: int,
 ) -> dict[str, str]:
     """Isole Redis DB et base PostgreSQL via TCP pur (sans su) par worker."""
-    env = dict(base_env)
+    env = {**os.environ, **base_env}
     redis_url = env.get("REDIS_URL", "redis://127.0.0.1:6379")
     r_parsed = urllib.parse.urlparse(redis_url)
     if r_parsed.scheme:

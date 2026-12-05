@@ -40,7 +40,7 @@ strip_loopback_proxies()
 WORKDIR = Path(os.environ.get("WORKDIR", "/workspace")).resolve()
 MAX_LOOP_ITER = int(os.environ.get("MAX_LOOP_ITER", "10"))
 CYCLE_DURATION_MIN = int(os.environ.get("CYCLE_DURATION_MIN", "30"))
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL") or os.environ.get("MODEL_NAME", "qwen2.5-coder:32b")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL") or os.environ.get("MODEL_NAME", "qwen3-coder:30b")
 OLLAMA_API_URL = os.environ.get("OLLAMA_API_URL", "http://127.0.0.1:11434").rstrip("/")
 LOCAL_LLM_STYLE = os.environ.get("LOCAL_LLM_STYLE", "auto")
 OLLAMA_FALLBACK_MODELS = os.environ.get("OLLAMA_FALLBACK_MODELS", "")
@@ -315,6 +315,7 @@ def call_ollama_coder(
         style=style,
         fallbacks_csv=OLLAMA_FALLBACK_MODELS,
         usage_workdir=WORKDIR,
+        max_tokens=2048,
     )
     if plan is None:
         log("Appel LLM indisponible ou JSON invalide")
@@ -388,7 +389,13 @@ def apply_plan_with_rollback(
         return ""
 
     try:
-        for patch in plan.get("edits", []):
+        edits = plan.get("edits", [])
+        if isinstance(edits, dict):
+            edits = [edits]
+        for patch in edits:
+            if not isinstance(patch, dict):
+                rejected_msgs.append("Entree edit invalide (objet attendu)")
+                continue
             rel = _patch_path(patch)
             search = str(patch.get("search", ""))
             replace = str(patch.get("replace", ""))
@@ -398,9 +405,32 @@ def apply_plan_with_rollback(
                 continue
             target = (root / rel).resolve()
             if not target.exists():
-                raise FileNotFoundError(f"Cible introuvable pour edit : {rel}")
+                if not replace.strip():
+                    rejected_msgs.append(f"Cible introuvable pour edit : {rel}")
+                    continue
+                pol_ok, pol_reason = check_policy_guard(rel, replace)
+                if not pol_ok:
+                    raise ValueError(pol_reason)
+                backups.setdefault(target, None)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(replace, encoding="utf-8")
+                syn_ok, syn_err = _validate_syntax(target)
+                if not syn_ok:
+                    raise SyntaxError(f"Erreur syntaxe dans {rel}: {syn_err}")
+                changed_files.append(rel)
+                continue
             current = target.read_text(encoding="utf-8")
-            updated = apply_flexible_edit(rel, current, search, replace)
+            if not search.strip():
+                if not replace.strip():
+                    rejected_msgs.append(f"Bloc 'search' vide sans remplacement : {rel}")
+                    continue
+                updated = replace
+            else:
+                try:
+                    updated = apply_flexible_edit(rel, current, search, replace)
+                except Exception as exc:
+                    rejected_msgs.append(f"{rel}: {exc}")
+                    continue
             pol_ok, pol_reason = check_policy_guard(rel, updated)
             if not pol_ok:
                 raise ValueError(pol_reason)
@@ -411,9 +441,15 @@ def apply_plan_with_rollback(
                 raise SyntaxError(f"Erreur syntaxe dans {rel}: {syn_err}")
             changed_files.append(rel)
 
-        for entry in plan.get("files", []):
+        files = plan.get("files", [])
+        if isinstance(files, dict):
+            files = [files]
+        for entry in files:
+            if not isinstance(entry, dict):
+                rejected_msgs.append("Entree file invalide (objet attendu)")
+                continue
             rel = _patch_path(entry)
-            content = str(entry.get("content", ""))
+            content = str(entry.get("content", entry.get("replace", "")))
             allow_shrink = bool(entry.get("allow_shrink", False))
             ok, reason = _is_safe_target(rel, existing_tests, allowed_roots=allowed_roots)
             if not ok:

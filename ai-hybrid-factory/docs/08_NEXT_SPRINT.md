@@ -1,7 +1,7 @@
 # Sprint massif — Cycle 2 / 3 (Supervision Gemini Hydrogen High)
 
 - **Superviseur hôte :** `Gemini Hydrogen (High)` (remplace Gemini Neon)
-- **GPU dédiée & exécuteur :** `RTX_5090` -> `qwen2.5-coder:32b` (`GPU_WORKERS=3`, `OLLAMA_NUM_CTX=32768`, session chaude conservée)
+- **GPU dédiée & exécuteur :** `RTX_5090` -> `qwen3-coder:30b` (`GPU_WORKERS=3`, `OLLAMA_NUM_CTX=32768`, session chaude conservée)
 - **Budget temps :** 20 min par cycle, enveloppe 1 h (3 cycles)
 - **Projet cible :** `RealStackCMS` (`../realstackCMS`)
 - **Doctrine :** `03_CULTURE_COPIER_ET_FAIRE_MIEUX.md` (§4 Anti-Akira) + `04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md` + `docs/14_ux_tdah_zero_friction.md`
