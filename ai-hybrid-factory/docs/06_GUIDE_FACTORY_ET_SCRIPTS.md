@@ -64,7 +64,10 @@ scripts/vast_supervisor.sh --help
 # 0 bis. Prévisualiser les commandes et garde-fous sans appel Vast ni location
 scripts/vast_supervisor.sh --dry-run
 
-# 0 ter. Contrôle universel pré-vol (clés, cible, avancement, écarts documentaires)
+# 0 ter. Rapprocher le coût réel d'une instance chaude (aucune création/destruction)
+python3 scripts/reconcile_vast_budget.py --workdir .
+
+# 0 quater. Contrôle universel pré-vol (clés, cible, avancement, écarts documentaires)
 cd /chemin/vers/Dev
 python3 ai-hybrid-factory/scripts/env_loader.py --workdir ai-hybrid-factory --preflight
 
@@ -92,6 +95,10 @@ bash scripts/vast_supervisor.sh --keep-warm  # Exécute 1 cycle et garde l'insta
 bash scripts/vast_supervisor.sh --autonomous # Exécute toute l'enveloppe AUTONOMOUS_MAX_HOURS
 node scripts/reset_project.mjs --dry-run     # Prévisualiser la réinitialisation pour un nouveau projet
 ```
+
+Le rapprochement de budget exige un seul GPU actif correspondant à `.ACTIVE_INSTANCE_ID`, lit le tarif `dph_total` depuis Vast.ai et écrit le ledger avec verrou et journal de reprise atomique. Un statut `multiple_instances`, un marqueur divergent ou une donnée de facturation invalide bloque la mise à jour; aucun GPU n'est créé ou détruit par cette commande.
+
+`CYCLE_DURATION_MIN=20` borne la fenêtre de travail GPU d'un cycle; ce réglage ne démarre pas le superviseur. Quand `vast_supervisor.sh --autonomous` est actif, chaque cycle GPU réussi appelle `pull_back()` avant la QA locale. Le rapatriement des dossiers source est réessayé selon `SYNC_TRANSFER_RETRIES`; s'il reste incomplet, le cycle échoue et la QA ainsi que le checkpoint sont bloqués. Si le worker échoue, le superviseur rapatrie le bundle `sprint/*` et les journaux, puis bloque l'intégration. Le transfert complet se produit donc à la fin de chaque cycle réussi, après le temps de démarrage et le délai de reprise éventuels.
 
 ## 3 bis. Que Faire si `--preflight` Signale un Écart ou des Clés Manquantes ?
 - **Clé `VAST_API_KEY`, clé SSH ou crédit manquant :** ne pas louer de GPU ; informer clairement l'utilisateur des éléments absents et l'inviter à les configurer localement (dans `.env` + `vastai set api-key` / `vastai create ssh-key`).

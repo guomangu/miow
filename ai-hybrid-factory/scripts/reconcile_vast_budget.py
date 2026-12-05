@@ -6,7 +6,9 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import math
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -74,7 +76,7 @@ def atomic_write(path: Path, content: str) -> None:
 
 
 def update_warm_metadata(path: Path, now: int, rate: float) -> None:
-    updates = {"WARM_SAVED_EPOCH": str(now), "INSTANCE_DPH": f"{rate:.12g}"}
+    updates = {"WARM_SAVED_EPOCH": str(now), "INSTANCE_DPH": repr(rate)}
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     written: set[str] = set()
     output: list[str] = []
@@ -89,6 +91,44 @@ def update_warm_metadata(path: Path, now: int, rate: float) -> None:
         if key not in written:
             output.append(f"{key}={shlex.quote(value)}")
     atomic_write(path, "\n".join(output) + "\n")
+
+
+def apply_pending_transaction(root: Path) -> bool:
+    pending_path = root / ".BUDGET_RECONCILE_PENDING"
+    if not pending_path.exists():
+        return False
+    try:
+        transaction = json.loads(pending_path.read_text(encoding="utf-8"))
+        instance_id = str(transaction["instance_id"])
+        spent = float(transaction["spent_usd"])
+        billed = int(transaction["billed_seconds"])
+        saved = int(transaction["warm_saved_epoch"])
+        rate = float(transaction["dph_total"])
+        now = int(time.time())
+        if (
+            not re.fullmatch(r"[A-Za-z0-9_-]+", instance_id)
+            or not math.isfinite(spent)
+            or not math.isfinite(rate)
+            or spent < 0
+            or billed < 0
+            or saved <= 0
+            or saved > now + 300
+            or rate <= 0
+        ):
+            raise ValueError("invalid transaction fields")
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        raise ValueError("invalid pending reconciliation transaction") from None
+
+    atomic_write(root / ".BUDGET_SPENT_USD", f"{spent:.4f}\n")
+    atomic_write(root / f".INSTANCE_BILLED_{instance_id}", f"{billed}\n")
+    active_path = root / ".ACTIVE_INSTANCE_ID"
+    active_id = active_path.read_text(encoding="utf-8").strip() if active_path.exists() else ""
+    warm_path = root / ".WARM_INSTANCE_META"
+    warm = read_assignments(warm_path)
+    if active_id == instance_id and warm.get("INSTANCE_ID") == instance_id:
+        update_warm_metadata(warm_path, saved, rate)
+    pending_path.unlink()
+    return True
 
 
 def main() -> int:
@@ -109,6 +149,12 @@ def main() -> int:
         except BlockingIOError:
             emit("supervisor_busy")
             return 0
+
+        try:
+            pending_recovered = apply_pending_transaction(root)
+        except ValueError:
+            emit("pending_transaction_invalid")
+            return 1
 
         try:
             raw_instances = subprocess.run(
@@ -139,7 +185,7 @@ def main() -> int:
             emit("multiple_instances", active_count=len(active))
             return 2
         if not active:
-            emit("no_active_instance")
+            emit("no_active_instance", pending_recovered=pending_recovered)
             return 0
 
         try:
@@ -181,6 +227,13 @@ def main() -> int:
             emit("instance_detail_unavailable", instance_id=active_id)
             return 1
 
+        if not all(math.isfinite(value) for value in (rate, previous_rate, spent, cap)) or previous_rate < 0 or spent < 0 or cap < 0:
+            emit("instance_detail_invalid", instance_id=active_id)
+            return 1
+        if saved_epoch > now + 300:
+            emit("warm_marker_timestamp_invalid", instance_id=active_id)
+            return 1
+
         state = str(detail.get("actual_status") or detail.get("cur_state") or "unknown").lower()
         gpu_name = str(detail.get("gpu_name") or "")
         if str(detail.get("id") or active_id) != active_id or state != "running" or "3090" not in gpu_name or rate <= 0 or start_epoch <= 0:
@@ -192,17 +245,27 @@ def main() -> int:
         rate_correction = billed_seconds * (rate - previous_rate) / 3600 if previous_rate > 0 else 0.0
         added_cost = delta * rate / 3600
         if delta or rate_correction:
-            spent = max(0.0, spent + rate_correction + added_cost)
-            atomic_write(spent_path, f"{spent:.4f}\n")
-            atomic_write(billed_path, f"{billed_seconds + delta}\n")
-            update_warm_metadata(warm_path, now, rate)
+            spent = round(max(0.0, spent + rate_correction + added_cost), 4)
+            transaction = {
+                "instance_id": active_id,
+                "spent_usd": spent,
+                "billed_seconds": billed_seconds + delta,
+                "warm_saved_epoch": now,
+                "dph_total": rate,
+            }
+            pending_path = root / ".BUDGET_RECONCILE_PENDING"
+            atomic_write(pending_path, json.dumps(transaction, sort_keys=True) + "\n")
+            apply_pending_transaction(root)
         status = "cap_reached" if cap > 0 and spent >= cap else "reconciled"
+        reported_correction = round(rate_correction, 6)
+        if reported_correction == 0:
+            reported_correction = 0.0
         emit(
             status,
             instance_id=active_id,
             dph_total=round(rate, 10),
             accounted_seconds=delta,
-            rate_correction_usd=round(rate_correction, 6),
+            rate_correction_usd=reported_correction,
             spent_usd=round(spent, 4),
             cap_usd=round(cap, 4),
             headroom_usd=round(max(0.0, cap - spent), 4) if cap > 0 else None,

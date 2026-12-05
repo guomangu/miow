@@ -782,27 +782,61 @@ sync_file_push() {
 
 sync_dir_pull() {
   local remote_src="$1" local_dst="$2"
+  local max_attempts="${SYNC_TRANSFER_RETRIES:-3}" attempt rsh
+  [[ "$max_attempts" =~ ^[1-9][0-9]*$ ]] || max_attempts=3
+  mkdir -p "$local_dst" || return 1
   if command -v rsync >/dev/null 2>&1; then
     # JAMAIS --delete au retour : un lot local valide ne doit jamais etre efface.
-    rsync -az -e "$(ssh_rsh_str)" \
-      --exclude='node_modules/' \
-      --exclude='dist/' \
-      --exclude='.env' \
-      --exclude='data/' \
-      --exclude='.logs/' \
-      --exclude='logs/' \
-      --exclude='.expo/' \
-      --exclude='.venv/' \
-      --exclude='__pycache__/' \
-      --exclude='.pytest_cache/' \
-      --exclude='.factory_artifacts/' \
-      --exclude='.git/' \
-      "${SSH_HOST}:${remote_src}/" "$local_dst/" || true
-    return 0
+    rsh="$(ssh_rsh_str)"
+    for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+      if rsync -az -e "$rsh" \
+        --exclude='node_modules/' \
+        --exclude='dist/' \
+        --exclude='.env' \
+        --exclude='data/' \
+        --exclude='.logs/' \
+        --exclude='logs/' \
+        --exclude='.expo/' \
+        --exclude='.venv/' \
+        --exclude='__pycache__/' \
+        --exclude='.pytest_cache/' \
+        --exclude='.factory_artifacts/' \
+        --exclude='.git/' \
+        "${SSH_HOST}:${remote_src}/" "$local_dst/"; then
+        return 0
+      fi
+      warn "Rsync de rapatriement echoue (${remote_src}, tentative ${attempt}/${max_attempts})"
+      if [ "$attempt" -lt "$max_attempts" ]; then
+        if ! ssh_cmd "true" >/dev/null 2>&1; then
+          if ! SSH_TIMEOUT_SEC="${SYNC_RECONNECT_TIMEOUT_SEC:-45}" wait_for_ssh; then
+            warn "Instance indisponible pendant le rapatriement de ${remote_src}"
+            return 1
+          fi
+          rsh="$(ssh_rsh_str)"
+        fi
+        sleep "${SYNC_RETRY_DELAY_SEC:-3}"
+      fi
+    done
+    warn "Rsync de rapatriement epuise; essai du repli tar/SSH (${remote_src})"
   fi
-  ssh_cmd "tar -C '${remote_src}' --exclude='node_modules' --exclude='dist' --exclude='.env' --exclude='data' --exclude='.logs' --exclude='logs' --exclude='.expo' --exclude='.venv' --exclude='__pycache__' --exclude='.pytest_cache' -cf - ." \
-    | tar -C "$local_dst" -xf - || true
-  return 0
+  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+    if ssh_cmd "tar -C '${remote_src}' --exclude='node_modules' --exclude='dist' --exclude='.env' --exclude='data' --exclude='.logs' --exclude='logs' --exclude='.expo' --exclude='.venv' --exclude='__pycache__' --exclude='.pytest_cache' --exclude='.factory_artifacts' --exclude='.git' -cf - ." \
+      | tar -C "$local_dst" -xf -; then
+      return 0
+    fi
+    warn "Transfert tar/SSH de rapatriement echoue (${remote_src}, tentative ${attempt}/${max_attempts})"
+    if [ "$attempt" -lt "$max_attempts" ]; then
+      if ! ssh_cmd "true" >/dev/null 2>&1; then
+        if ! SSH_TIMEOUT_SEC="${SYNC_RECONNECT_TIMEOUT_SEC:-45}" wait_for_ssh; then
+          warn "Instance indisponible pendant le repli tar/SSH de ${remote_src}"
+          return 1
+        fi
+      fi
+      sleep "${SYNC_RETRY_DELAY_SEC:-3}"
+    fi
+  done
+  warn "Rapatriement distant incomplet pour ${remote_src}"
+  return 1
 }
 
 push_code() {
@@ -1266,7 +1300,11 @@ pull_back() {
   local dir
   for dir in "${dirs[@]}"; do
     if [[ -d "$PROJECT_DIR/$dir" ]]; then
-      sync_dir_pull "${remote_dir}/${dir}" "$PROJECT_DIR/${dir}"
+      if ! sync_dir_pull "${remote_dir}/${dir}" "$PROJECT_DIR/${dir}"; then
+        record_vast_failure "pull_back" "rapatriement distant incomplet: ${dir}"
+        warn "Cycle invalide : le dossier ${dir} n'a pas ete rapatrie; QA et checkpoint bloques"
+        return 1
+      fi
     fi
   done
 
@@ -1906,8 +1944,11 @@ run_single_cycle() {
       run_remote || remote_status=$?
       record_remote_gpu_failure "$remote_status"
       if [ "$remote_status" -eq 0 ]; then
-        pull_back
-        run_incremental_qa || remote_status=1
+        if pull_back; then
+          run_incremental_qa || remote_status=1
+        else
+          remote_status=1
+        fi
       else
         log "Cycle GPU non valide : code et sources distantes gardes dans la branche d'audit, sans integration dans le projet"
         pull_back_bundle || true

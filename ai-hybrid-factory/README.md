@@ -46,7 +46,7 @@ ai-hybrid-factory/
 ├── backend/                      # Hono ^4.13, Zod ^4.6, Drizzle ^0.45, GeoHash-6, security/rate-limit, /openapi.json
 ├── harvester/                    # BullMQ ^5.81, spatial-buffer, cache-invalidation, executeBatch, shared-db
 ├── infra/                        # Dockerfiles qualifies (docker.io/node:22-alpine)
-├── scripts/                      # Supervision, Multi-Agent GPU, transactions, QA BrowserOS, reset
+├── scripts/                      # Supervision, rapprochement budget, Multi-Agent GPU, transactions, QA, reset
 └── tests/
     ├── mocks/external_api_server.mjs  # Serveur HTTP Node natif (MOCK_API_PORT)
     ├── unit/                          # Tests unitaires Python & TS/Node (proteges SHA-256)

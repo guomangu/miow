@@ -372,6 +372,63 @@ printf '%s' "$?"'''
         result = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout, "7")
 
+    def test_successful_gpu_cycle_pulls_code_back_before_incremental_qa(self) -> None:
+        script = ROOT / "scripts" / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "logs" / "history").mkdir(parents=True)
+            calls = root / "calls.log"
+            cmd = f'''export SUPERVISOR_LIBRARY_ONLY=1 FACTORY_DIR="{root}"
+source "{script}"
+CALLS="{calls}"
+check_guards() {{ :; }}
+ensure_warm_instance() {{ :; }}
+push_code() {{ :; }}
+run_remote() {{ :; }}
+record_remote_gpu_failure() {{ :; }}
+pull_back() {{ printf 'pull_back\\n' >>"$CALLS"; }}
+run_incremental_qa() {{ printf 'incremental_qa\\n' >>"$CALLS"; }}
+flush_instance_cost() {{ :; }}
+record_vast_cycle_event() {{ :; }}
+archive_vast_cycle_logs() {{ :; }}
+run_integration() {{ echo OK; }}
+cycle_passed_validation() {{ return 0; }}
+auto_git_checkpoint() {{ :; }}
+bump_cycle() {{ :; }}
+destroy_instance() {{ :; }}
+cleanup() {{ :; }}
+current_cycle() {{ echo 0; }}
+run_single_cycle false'''
+            result = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), ["pull_back", "incremental_qa"])
+
+    def test_pull_back_transfer_failure_is_reported_after_rsync_and_tar_fail(self) -> None:
+        script = ROOT / "scripts" / "vast_supervisor.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "bin"
+            bindir.mkdir()
+            rsync = bindir / "rsync"
+            rsync.write_text("#!/bin/sh\\nexit 23\\n", encoding="utf-8")
+            rsync.chmod(0o755)
+            destination = root / "retrieved"
+            cmd = f'''export SUPERVISOR_LIBRARY_ONLY=1 FACTORY_DIR="{root}"
+export SYNC_TRANSFER_RETRIES=1 SYNC_RETRY_DELAY_SEC=0
+source "{script}"
+PATH="{bindir}:$PATH"
+SSH_HOST=vast.example GPU_PORT=22
+ssh_cmd() {{ return 1; }}
+if sync_dir_pull /workspace/worker "{destination}"; then
+  printf 'success'
+else
+  printf 'failure'
+fi'''
+            result = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.strip(), "failure")
+            self.assertTrue(destination.is_dir())
+
     def test_remote_preflight_probes_runtime_model_and_redirected_assets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             bindir = Path(tmp) / "bin"

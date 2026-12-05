@@ -40,7 +40,7 @@ class VastBudgetReconciliationTests(unittest.TestCase):
                     "id": "instance-1",
                     "actual_status": "running",
                     "gpu_name": "RTX 3090",
-                    "dph_total": 0.2566666667,
+                    "dph_total": 0.2566666666666667,
                     "start_date": int(time.time()) - 665,
                 }
             ),
@@ -78,7 +78,7 @@ class VastBudgetReconciliationTests(unittest.TestCase):
         self.assertGreater(float((self.root / ".BUDGET_SPENT_USD").read_text()), 4.5)
         self.assertEqual((self.root / ".INSTANCE_BILLED_instance-1").read_text().strip(), str(600 + record["accounted_seconds"]))
         marker = dict(line.split("=", 1) for line in (self.root / ".WARM_INSTANCE_META").read_text().splitlines())
-        self.assertEqual(marker["INSTANCE_DPH"], "0.2566666667")
+        self.assertEqual(marker["INSTANCE_DPH"], "0.2566666666666667")
         self.assertGreaterEqual(int(marker["WARM_SAVED_EPOCH"]), int(time.time()) - 1)
 
     def test_multiple_active_instances_fail_closed_without_changing_ledger(self) -> None:
@@ -107,6 +107,29 @@ class VastBudgetReconciliationTests(unittest.TestCase):
         self.assertEqual((self.root / ".BUDGET_SPENT_USD").read_text(), before)
         self.assertFalse(self.vastai_called.exists())
 
+    def test_pending_transaction_recovers_after_interrupted_multi_file_commit(self) -> None:
+        now = int(time.time())
+        pending = {
+            "instance_id": "instance-1",
+            "spent_usd": 4.51,
+            "billed_seconds": 665,
+            "warm_saved_epoch": now,
+            "dph_total": 0.2566666667,
+        }
+        (self.root / ".BUDGET_RECONCILE_PENDING").write_text(json.dumps(pending), encoding="utf-8")
+        self.env["MOCK_INSTANCES"] = "[]"
+
+        recovered = self.run_reconciler()
+        self.assertEqual(recovered.returncode, 0, recovered.stderr)
+        self.assertTrue(json.loads(recovered.stdout)["pending_recovered"])
+        self.assertEqual((self.root / ".BUDGET_SPENT_USD").read_text().strip(), "4.5100")
+        self.assertEqual((self.root / ".INSTANCE_BILLED_instance-1").read_text().strip(), "665")
+        self.assertFalse((self.root / ".BUDGET_RECONCILE_PENDING").exists())
+
+        repeated = self.run_reconciler()
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        self.assertEqual((self.root / ".BUDGET_SPENT_USD").read_text().strip(), "4.5100")
+
     def test_reconciler_reports_budget_cap_after_recording_real_usage(self) -> None:
         (self.root / ".env").write_text("MAX_BUDGET_USD=4.5001\n", encoding="utf-8")
         result = self.run_reconciler()
@@ -114,6 +137,50 @@ class VastBudgetReconciliationTests(unittest.TestCase):
         record = json.loads(result.stdout)
         self.assertEqual(record["status"], "cap_reached")
         self.assertGreaterEqual(record["spent_usd"], record["cap_usd"])
+
+    def test_non_finite_live_rate_fails_closed_without_changing_ledger(self) -> None:
+        detail = json.loads(self.env["MOCK_INSTANCE"])
+        detail["dph_total"] = float("nan")
+        self.env["MOCK_INSTANCE"] = json.dumps(detail)
+        before_budget = (self.root / ".BUDGET_SPENT_USD").read_text()
+        before_billed = (self.root / ".INSTANCE_BILLED_instance-1").read_text()
+        result = self.run_reconciler()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["status"], "instance_detail_invalid")
+        self.assertEqual((self.root / ".BUDGET_SPENT_USD").read_text(), before_budget)
+        self.assertEqual((self.root / ".INSTANCE_BILLED_instance-1").read_text(), before_billed)
+
+    def test_non_finite_pending_cost_is_not_applied(self) -> None:
+        pending = {
+            "instance_id": "instance-1",
+            "spent_usd": float("nan"),
+            "billed_seconds": 665,
+            "warm_saved_epoch": int(time.time()),
+            "dph_total": 0.2566666667,
+        }
+        (self.root / ".BUDGET_RECONCILE_PENDING").write_text(json.dumps(pending), encoding="utf-8")
+        before = (self.root / ".BUDGET_SPENT_USD").read_text()
+        result = self.run_reconciler()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["status"], "pending_transaction_invalid")
+        self.assertEqual((self.root / ".BUDGET_SPENT_USD").read_text(), before)
+        self.assertTrue((self.root / ".BUDGET_RECONCILE_PENDING").exists())
+
+    def test_future_warm_timestamp_fails_closed(self) -> None:
+        marker = self.root / ".WARM_INSTANCE_META"
+        marker.write_text(
+            "\n".join(
+                f"WARM_SAVED_EPOCH={int(time.time()) + 3600}" if line.startswith("WARM_SAVED_EPOCH=") else line
+                for line in marker.read_text().splitlines()
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        before_budget = (self.root / ".BUDGET_SPENT_USD").read_text()
+        result = self.run_reconciler()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["status"], "warm_marker_timestamp_invalid")
+        self.assertEqual((self.root / ".BUDGET_SPENT_USD").read_text(), before_budget)
 
 
 if __name__ == "__main__":
