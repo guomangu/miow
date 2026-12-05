@@ -1079,6 +1079,7 @@ PY
 }
 
 run_integration() {
+  local gpu_status="${1:-0}"
   local status="OK"
   local stack_started=0
   local cycle_num
@@ -1091,6 +1092,12 @@ run_integration() {
     echo
     echo "- Projet cible : \`$PROJECT_DIR\` | Mode : \`$TASK_MODE\` | Modele GPU : \`${OLLAMA_MODEL:-qwen3-coder:30b}\` | Budget cumule : \`$(budget_spent) USD\`"
     echo "- Moteur inference : \`${INFERENCE_ENGINE:-ollama}\` | structured_output=json_schema | ngram_spec=${VLLM_ENABLE_NGRAM_SPEC:-false} | full_rewrite_max_lines=${FULL_REWRITE_MAX_LINES:-150}"
+    if [ "$gpu_status" -ne 0 ]; then
+      status="ECHEC"
+      echo "- Execution GPU distante : ECHEC (code ${gpu_status}); toute modification worker non terminee reste non validee"
+    else
+      echo "- Execution GPU distante : OK"
+    fi
     if [ -f "$FACTORY_DIR/logs/checkpoint_mirror/gpu_memory.json" ]; then
       python3 - "$FACTORY_DIR/logs/checkpoint_mirror/gpu_memory.json" <<'PY' || true
 import json, sys
@@ -1397,7 +1404,7 @@ run_single_cycle() {
   WARM_CYCLE_USED=$((WARM_CYCLE_USED + 1))
   local next_cycle
   next_cycle=$(( $(current_cycle "$CYCLE_FILE") + 1 ))
-  if [ "$keep_warm" = "true" ] && [ "$WARM_CYCLE_USED" -lt "${GPU_MAX_WARM_CYCLES:-6}" ] && { [ "${MAX_CYCLES:-0}" -le 0 ] || [ "$next_cycle" -lt "${MAX_CYCLES:-0}" ]; }; then
+  if [ "$keep_warm" = "true" ] && [ "$remote_status" -eq 0 ] && [ "$WARM_CYCLE_USED" -lt "${GPU_MAX_WARM_CYCLES:-6}" ] && { [ "${MAX_CYCLES:-0}" -le 0 ] || [ "$next_cycle" -lt "${MAX_CYCLES:-0}" ]; }; then
     KEEP_WARM_ON_EXIT=1
     printf 'INSTANCE_ID=%q\nSSH_HOST=%q\nSSH_PORT=%q\nGPU_PORT=%q\nINSTANCE_DPH=%q\nWARM_CYCLE_USED=%q\nWARM_SAVED_EPOCH=%q\n' \
       "$INSTANCE_ID" "$SSH_HOST" "$SSH_PORT" "$GPU_PORT" "$INSTANCE_DPH" "$WARM_CYCLE_USED" "$(date +%s)" > "$WARM_META_FILE"
@@ -1408,7 +1415,7 @@ run_single_cycle() {
     destroy_instance
   fi
   local result
-  result="$(run_integration)"
+  result="$(run_integration "$remote_status")"
   bump_cycle
   auto_git_checkpoint
   if [ "$remote_status" -ne 0 ]; then

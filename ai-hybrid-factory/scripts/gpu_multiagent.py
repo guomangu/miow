@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,7 @@ from gpu_context import (
     record_gpu_memory,
     recent_failure_lessons,
     resolve_llm_endpoint,
+    urlopen_no_proxy,
 )
 from gpu_planner import audit_diff_with_qa, plan_micro_sprint
 from gpu_runners import (
@@ -99,6 +102,22 @@ def _derive_allowed_paths(task: dict[str, Any], scope: tuple[str, ...]) -> list[
     if isinstance(explicit, list) and explicit:
         return [str(p) for p in explicit if str(p).strip()]
     return [f"{s}/**" for s in scope]
+
+
+def _llm_endpoint_ready(api_url: str, style: str, timeout_sec: float = 3.0) -> tuple[bool, str]:
+    """Sonde l'API du modele avant de consommer un micro-sprint et ses workers."""
+    base = api_url.rstrip("/")
+    if style == "ollama":
+        probe_url = f"{base}/api/tags"
+    else:
+        probe_url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+    try:
+        with urlopen_no_proxy(probe_url, timeout=timeout_sec) as response:
+            if response.status >= 400:
+                return False, f"HTTP {response.status} sur {probe_url}"
+        return True, ""
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return False, f"{probe_url}: {str(exc)[:240]}"
 
 
 def _preinject_target_files(workdir: Path, target_files: list[str], max_chars: int = 12000) -> str:
@@ -282,6 +301,7 @@ def _worker_failure_summary(error_text: str) -> str:
         r"Contrat Write-First viole\s*:\s*[^\n]+",
         r"Error \[ERR_MODULE_NOT_FOUND\]:[^\n]+",
         r"Error \[[A-Z0-9_]+\]:[^\n]+",
+        r"\bTS\d{4}\b[^\n]*",
         r"error TS\d+:[^\n]+",
         r"AssertionError:[^\n]+",
         r"ERR_ASSERTION[^\n]*",
@@ -303,10 +323,14 @@ def _failure_learning(worker: str, stage: str, error_text: str) -> dict[str, Any
     normalized = re.sub(r"\s+", " ", cause.lower()).strip()
     if "vitest" in normalized or "node:test" in normalized:
         category, remediation = "test_runner_mismatch", "reutiliser le runner configure du workspace (node:test pour backend/harvester); verifier imports et exports existants."
+    elif "export(s) requis" in normalized or ("export" in normalized and "supprim" in normalized):
+        category, remediation = "public_api_break", "conserver les exports publics existants; ajouter une implementation compatible sans supprimer ni renommer le symbole utilise par les tests ou appelants."
     elif "err_module_not_found" in normalized or "cannot find package" in normalized or "does not provide an export" in normalized:
         category, remediation = "invalid_import_or_export", "verifier le package.json et les exports du worktree avant d'editer; ne pas inventer de chemin ni de symbole."
-    elif "reecriture suspecte" in normalized or "tronc" in normalized:
+    elif "reecriture suspecte" in normalized or "tronc" in normalized or "mode replace_file" in normalized:
         category, remediation = "unsafe_large_rewrite", "repartir du fichier complet du sandbox et faire un search/replace exact, sans remplacer le fichier entier."
+    elif re.search(r"\bts\d{4}\b", normalized) or "unterminated string" in normalized or "unexpected token" in normalized:
+        category, remediation = "typescript_syntax_error", "corriger la premiere erreur TypeScript/JSX indiquee, par search/replace local; verifier l'equilibre des balises et des guillemets sans reecrire le fichier entier."
     elif "write-first" in normalized or stage == "write_first":
         category, remediation = "empty_or_noop_edit", "faire une modification source reelle, cible et verifiable; comparer le diff avant de repondre."
     elif stage in {"scoped_checks", "repair_checks"}:
@@ -784,6 +808,31 @@ def run_multiagent_session(
         if time.monotonic() >= soft_deadline:
             return 1, sorted(set(all_changed)), "Marge temporelle atteinte avant nouveau micro-sprint"
 
+        ready, probe_error = _llm_endpoint_ready(api_url, style)
+        if not ready:
+            for retry_idx in range(3):
+                log_fn(f"[Sprint {sprint_idx}] API LLM indisponible ({probe_error}); attente {retry_idx + 1}/3")
+                time.sleep(3)
+                ready, probe_error = _llm_endpoint_ready(api_url, style)
+                if ready:
+                    break
+            if not ready:
+                failure = {
+                    "worker": "*",
+                    "stage": "inference_preflight",
+                    "category": "inference_unavailable",
+                    "cause": probe_error,
+                    "remediation": "redemarrer le moteur puis relancer le cycle; ne pas lancer de workers sans API LLM disponible",
+                    "retryable": False,
+                }
+                record_gpu_memory(
+                    workdir,
+                    failed_attempt=f"Sprint {sprint_idx} moteur d'inference indisponible: {probe_error}",
+                    failure_event=failure,
+                )
+                log_fn(f"[Session] Arret anticipe : API LLM indisponible ({probe_error})")
+                return 1, sorted(set(all_changed)), f"API LLM indisponible avant sprint {sprint_idx}: {probe_error}"
+
         sprint = plan_micro_sprint(
             workdir,
             api_url,
@@ -937,6 +986,14 @@ def run_multiagent_session(
                 if retry_limit == 0 or result.get("passed"):
                     continue
                 stage = str(result.get("failure_stage") or "unknown")
+                if stage == "llm_response":
+                    api_ready, api_error = _llm_endpoint_ready(api_url, style)
+                    if not api_ready:
+                        log_fn(
+                            f"[Sprint {sprint_idx}] Relance worker ignoree : moteur d'inference indisponible "
+                            f"({api_error}); les autres relances sont suspendues"
+                        )
+                        break
                 event = _failure_learning(str(result.get("worker") or "unknown"), stage, str(result.get("last_error") or ""))
                 record_gpu_memory(
                     workdir,

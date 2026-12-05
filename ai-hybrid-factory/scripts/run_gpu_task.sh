@@ -334,6 +334,43 @@ wait_ollama_ready() {
   wait_llm_ready "${OLLAMA_API_URL}/api/tags" 30
 }
 
+start_ollama_watchdog() {
+  local pid_file="/tmp/ollama-watchdog.pid"
+  if [ -s "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2>/dev/null; then
+    return 0
+  fi
+  nohup bash -c '
+    api="$1"
+    failures=0
+    while :; do
+      if curl -fsS --connect-timeout 2 --max-time 3 "$api/api/tags" >/dev/null 2>&1; then
+        failures=0
+      else
+        failures=$((failures + 1))
+        if [ "$failures" -ge 3 ]; then
+          printf "[%s] API Ollama indisponible; redemarrage du serveur\\n" "$(date -u +%FT%TZ)" >>/tmp/ollama-watchdog.log
+          server_pid="$(pgrep -f "^ollama serve$" | head -n 1 || true)"
+          [ -z "$server_pid" ] || kill "$server_pid" 2>/dev/null || true
+          sleep 2
+          nohup ollama serve >>/tmp/ollama.log 2>&1 </dev/null &
+          failures=0
+        fi
+      fi
+      sleep 5
+    done
+  ' ollama-watchdog "$OLLAMA_API_URL" >/tmp/ollama-watchdog.log 2>&1 </dev/null &
+  echo "$!" >"$pid_file"
+  log "Surveillance Ollama activee"
+}
+
+stop_ollama_watchdog() {
+  local pid_file="/tmp/ollama-watchdog.pid"
+  if [ -s "$pid_file" ]; then
+    kill "$(cat "$pid_file")" 2>/dev/null || true
+    rm -f "$pid_file"
+  fi
+}
+
 probe_ollama_model() {
   python3 - "${OLLAMA_API_URL}/api/chat" "$OLLAMA_MODEL" <<'PY'
 import json
@@ -468,7 +505,7 @@ start_ollama() {
   export OLLAMA_NUM_PARALLEL
 
   if ! wait_ollama_ready >/dev/null 2>&1; then
-    ollama serve >/tmp/ollama.log 2>&1 &
+    nohup ollama serve >/tmp/ollama.log 2>&1 </dev/null &
   fi
 
   if wait_ollama_ready; then
@@ -492,7 +529,7 @@ start_ollama() {
           return 1
         fi
         pkill -f '[o]llama serve' >/dev/null 2>&1 || true
-        ollama serve >>/tmp/ollama.log 2>&1 &
+        nohup ollama serve >>/tmp/ollama.log 2>&1 </dev/null &
         if ! wait_ollama_ready || ! probe_ollama_model >"$probe_log" 2>&1; then
           log "Modele Ollama indisponible apres reparation"
           cat "$probe_log" >&2
@@ -519,7 +556,11 @@ run_code_mode() {
   start_native_redis
   setup_monorepo_deps_and_schema
   start_inference_engine || return 1
+  if [ "$INFERENCE_ENGINE" = "ollama" ]; then
+    start_ollama_watchdog
+  fi
 
+  local loop_status=0
   WORKDIR="$WORKDIR" \
   INFERENCE_ENGINE="$INFERENCE_ENGINE" \
   VLLM_MODEL="$VLLM_MODEL" \
@@ -569,9 +610,10 @@ run_code_mode() {
   PROJECT_LICENSE="${PROJECT_LICENSE:-MIT}" \
   PROJECT_SUBJECT="${PROJECT_SUBJECT:-}" \
   COMPETITOR_REPOS="${COMPETITOR_REPOS:-}" \
-  FACTORY_DOCS_DIR="${FACTORY_DOCS_DIR:-$WORKDIR/docs}" \
-    timeout "${CYCLE_TIMEOUT_GPU}" python3 "$SCRIPTS_DIR/gpu_dev_loop.py"
-  return 0
+  FACTORY_DOCS_DIR="${FACTORY_DOCS_DIR:-$WORKDIR/docs}"
+  timeout "${CYCLE_TIMEOUT_GPU}" python3 "$SCRIPTS_DIR/gpu_dev_loop.py" || loop_status=$?
+  stop_ollama_watchdog
+  return "$loop_status"
 }
 
 run_media_mode() {

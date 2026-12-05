@@ -48,7 +48,7 @@ Audit stratégique multi-facettes de **`RealStackCMS`** supervisé par **Gemini 
 **Preuves d'exécution locales :** `python3 -m unittest discover -s tests/unit` → **47 tests OK** ; `npm run test` → **14 tests OK** ; `npm --workspace harvester run test` → **3 tests OK** ; `npm run typecheck` et `npm --workspace harvester run typecheck` → OK ; `npm run lint` → OK.
 
 <!-- AUTO-IMPROVEMENT-SYNC-START -->
-## Synthese d'Iteration Continue (Mise a jour : 2026-12-05T05:41:30Z)
+## Synthese d'Iteration Continue (Mise a jour : 2026-12-05T06:30:17Z)
 
 - **Etat QA Localhost / BrowserOS :** Pret (HTTP 200)
 - **Ameliorations retenues :** 256 | **Rejetees (A < 5) :** 0
@@ -312,7 +312,7 @@ Audit stratégique multi-facettes de **`RealStackCMS`** supervisé par **Gemini 
 | 253 | [Audit Interne] Decouper frontend/src/components/animated-icon.tsx (148 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
 | 254 | [Audit Interne] Decouper frontend/src/components/animated-icon.web.tsx (108 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
 | 255 | [Audit Interne] Decouper frontend/src/constants/theme.ts (101 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 256 | [Audit Interne] Decouper harvester/src/core/webhook-delivery.ts (137 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 256 | [Audit Interne] Decouper harvester/src/core/webhook-delivery.ts (147 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
 
 ### Prochaine Action Immediate
 
