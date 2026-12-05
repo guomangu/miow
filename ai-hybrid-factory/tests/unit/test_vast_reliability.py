@@ -399,6 +399,36 @@ case "$url" in *.tgz) echo 404 ;; *manifests*) echo "${MOCK_MANIFEST_STATUS:-200
             self.assertEqual(failed.returncode, 1)
             self.assertIn("FAIL stage=model_manifest", failed.stdout)
 
+    def test_instance_rate_refresh_uses_vast_billed_rate_and_keeps_fallback(self) -> None:
+        script = ROOT / "scripts" / "vast_supervisor.sh"
+        for actual_rate, expected_rate, expected_status in (
+            ("0.2566666667", "0.2566666667", "updated"),
+            ("0", "0.2414", "unavailable"),
+        ):
+            with self.subTest(actual_rate=actual_rate), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bindir = root / "bin"
+                bindir.mkdir()
+                vastai = bindir / "vastai"
+                vastai.write_text(
+                    "#!/bin/sh\n"
+                    "[ \"$1\" = show ] && [ \"$2\" = instance ] || exit 2\n"
+                    "printf '{\\\"id\\\":\\\"%s\\\",\\\"dph_total\\\":%s}\\n' \"$3\" \"$MOCK_RATE\"\n",
+                    encoding="utf-8",
+                )
+                vastai.chmod(0o755)
+                cmd = f'''export SUPERVISOR_LIBRARY_ONLY=1 FACTORY_DIR="{root}"
+source "{script}"
+INSTANCE_ID=instance-1
+INSTANCE_DPH=0.2414
+if refresh_instance_rate; then status=updated; else status=unavailable; fi
+printf 'rate=%s\\nstatus=%s\\n' "$INSTANCE_DPH" "$status"'''
+                env = dict(os.environ, PATH=f"{bindir}:{os.environ.get('PATH', '')}", MOCK_RATE=actual_rate)
+                result = subprocess.run(["bash", "-c", cmd], env=env, capture_output=True, text=True, check=True)
+                values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+                self.assertEqual(values["rate"], expected_rate)
+                self.assertEqual(values["status"], expected_status)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

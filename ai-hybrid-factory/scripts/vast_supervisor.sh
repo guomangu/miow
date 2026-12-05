@@ -586,11 +586,37 @@ except Exception:
   fi
   INSTANCE_IMAGE="$image"
   printf '%s\n' "$INSTANCE_ID" > "$ACTIVE_INST_FILE"
+  refresh_instance_rate || warn "Tarif de facturation Vast.ai non disponible; conservation du tarif de l'offre ($INSTANCE_DPH \$/h)"
   CYCLE_START_EPOCH="$(date +%s)"
   CYCLE_BUDGET_START_EPOCH="$CYCLE_START_EPOCH"
   printf 'creation reussie: image=%s offre=%s instance=%s\n' "$image" "$OFFER_ID" "$INSTANCE_ID" >"$create_err_log"
   record_vast_cycle_event instance_created
   log "Instance Vast.ai creee : $INSTANCE_ID"
+  return 0
+}
+
+refresh_instance_rate() {
+  # Le tarif dph_total de l'instance peut différer légèrement du résultat de recherche.
+  [ -n "${INSTANCE_ID:-}" ] || return 1
+  local raw actual_dph
+  raw="$(vastai show instance "$INSTANCE_ID" --raw 2>/dev/null || true)"
+  actual_dph="$(python3 - "$raw" <<'PY'
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    if isinstance(data, dict) and isinstance(data.get("instances"), list):
+        data = data["instances"][0] if data["instances"] else {}
+    value = float(data.get("dph_total") or 0)
+    print(value if value > 0 else "")
+except Exception:
+    print("")
+PY
+)"
+  [[ "$actual_dph" =~ ^[0-9]+([.][0-9]+)?$ ]] || return 1
+  INSTANCE_DPH="$actual_dph"
+  log "Tarif horaire reel Vast.ai : $INSTANCE_DPH \$/h (instance $INSTANCE_ID)"
   return 0
 }
 
