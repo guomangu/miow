@@ -5,9 +5,9 @@
 Document vivant recensant les essais interactifs du frontend Expo Web (`scripts/serve-static.mjs` / `./start.sh`) sur `localhost` avec **BrowserOS neo**.
 
 <!-- AUTO-LOCALHOST-QA-START -->
-## Etat Localhost & Sonde Automatique (2026-12-06T01:43:01Z)
+## Etat Localhost & Sonde Automatique (2026-12-06T14:58:17Z)
 
-- **URL cible :** `http://127.0.0.1:8081`
+- **URL cible :** `http://localhost:8081`
 - **Disponibilite localhost :** Pret (HTTP 200)
 - **Routes testees :** `/`, `/login`, `/studio`
 - **Viewports BrowserOS cibles :** `1440x900`, `390x844`
@@ -15,9 +15,9 @@ Document vivant recensant les essais interactifs du frontend Expo Web (`scripts/
 
 | Route | Statut HTTP | Temps (ms) | Assets verifies | Defauts detectes |
 | :--- | :--- | :--- | :--- | :--- |
-| `/` | 200 | 6 | 4 | 0 |
-| `/login` | 200 | 4 | 4 | 0 |
-| `/studio` | 200 | 5 | 4 | 0 |
+| `/` | 200 | 5 | 4 | 0 |
+| `/login` | 200 | 6 | 4 | 0 |
+| `/studio` | 200 | 7 | 4 | 0 |
 <!-- AUTO-LOCALHOST-QA-END -->
 
 ## Portée de la dernière preuve

@@ -1,30 +1,28 @@
-# Reprise de développement — cycles RTX 3090, 2026-12-06
+# Développement CMS — campagne Vast.ai autorisée, 2026-12-06
 
-> **État de campagne : arrêt financier après le cycle 46.** Le code 124, le typecheck frontend échoué et l'audit QA refusé ont rendu le cycle invalide; aucun bundle du cycle n'a été intégré. Après le rapport, une correction locale RealStackCMS a supprimé les défauts HTML de titre/hiérarchie sur `/`, `/login` et `/studio`, et le serveur statique sert maintenant correctement les routes exportées. Cette correction n'a pas été intégrée au GPU; l'audit BrowserOS reste en attente.
+> **Autorisation opérateur pour cette campagne :** dépenser au plus 5,00 USD du crédit Vast.ai mesuré à 10,594619 USD au démarrage. Comme le crédit réel est supérieur aux 10 USD estimés, le plafond de dépense implique un solde final minimal d'environ 5,594619 USD ; ne jamais dépenser davantage pour forcer un solde rond de 5 USD. Cette autorisation remplace pour cette campagne le plancher historique de 10 USD; le garde effectif est réglé à 4,994619 USD + 0,60 USD de réserve et le plafond de campagne limite l'ajout à 5,00 USD. Suivre le crédit et les journaux au moins toutes les quatre minutes. Ne créer qu'une instance à la fois; arrêter/détruire l'instance et clôturer dès qu'un de ces seuils est atteint.
 
-> **Verrou de reprise :** ne reloue pas d'instance pour contourner la garde ou remplacer l'instance détruite. Une reprise GPU exige un crédit qui satisfait à nouveau le plancher, la réserve et le coût complet du cycle, ainsi qu'une autorisation applicable. Conserve `GPU_WORKERS=1`, le modèle configuré, la correction locale et l'audit BrowserOS ouvert.
+> **Dernier cycle historique :** le cycle 46 a échoué (code 124), aucun bundle invalide n'a été intégré. Les corrections locales de `/`, `/login` et `/studio` ont ensuite été vérifiées par typecheck/build/sonde HTTP, mais l'audit BrowserOS interactif reste en attente. Préserver ces changements.
 
 - **Superviseur hôte :** boucle autonome unique, démarrée et surveillée depuis ce poste
-- **GPU dédiée & exécuteur :** dernière instance RTX 3090 détruite par la garde financière; aucune GPU n'est active. Si une reprise ultérieure est autorisée et franchit la garde, relire le profil `qwen3-coder:30b`, `OLLAMA_NUM_CTX=8192`, `GPU_WORKERS=1` et n'utiliser qu'une instance épinglée confirmée active.
-- **Budget** : plafond de campagne supplémentaire `3 USD`; garder le crédit Vast au-dessus de `10 USD`. Le garde réserve `0.60 USD` et le coût projeté des 10 prochaines minutes au tarif réel, puis vérifie le compte chaque minute.
+- **GPU dédiée & exécuteur :** aucune GPU n'est active. Utiliser le profil `qwen3-coder:30b`, `OLLAMA_NUM_CTX=8192`, `GPU_WORKERS=1` et une seule instance RTX 3090 épinglée.
+- **Budget** : plafond de campagne supplémentaire `5 USD`; seuil d'arrêt de crédit `5,594619 USD`, réserve incluse selon le crédit mesuré au démarrage. Le garde vérifie le coût projeté au tarif réel; le superviseur hôte reste responsable du plafond et de l'arrêt.
 - **Projet cible :** `RealStackCMS` (`../realstackCMS`)
 - **Doctrine :** `03_CULTURE_COPIER_ET_FAIRE_MIEUX.md` (§4 Anti-Akira) + `04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md` + `../../realstackCMS/docs/14_ux_tdah_zero_friction.md`
 
 <!-- PLANNER-CORE:START -->
 ## PLAN PRIORITAIRE — FACTORY / RÉSILIENCE VAST (lu par le planner)
 
-**But :** faire avancer les objectifs RealStackCMS valides. Les contrôles d'infrastructure de la factory sont gérés par le superviseur hôte. Les scores Vast (verified, reliability, débit) sont des indices, pas des garanties de SSH, GitHub Release ou accès au registre du modèle.
+**But :** intégrer au CMS les écarts Strapi utiles, selon `realstackCMS/docs/15_audit_fonctionnalites_strapi.md`. Les contrôles d'infrastructure Vast, le plafond de 5 USD et l'arrêt au crédit 5 USD restent sous contrôle du superviseur hôte.
 
-1. **P0 — Préflight exact : validé sur la 3090 chaude.** SSH, Ollama, asset d'installation avec redirections et manifeste du modèle passent à chaque cycle; preuve dans `logs/history/cycle_0040.preflight.log` et `cycle_0041.preflight.log`. Le modèle reste en cache.
-2. **P0 — Limite murale : validée.** Le journal distant affiche `360s` configurées, `90s` de marge et `270s` disponibles pour les workers; les tests locaux couvrent le deadline absolu et ignorent le `.env` du projet cible.
-3. **P0 — Diagnostics et échéance finale : validés.** Après des sprints fusionnés, la session arrête la planification à l'échéance, exécute la vérification globale finale et journalise son résultat. Cycle 42 a montré l'appel planner dépasser la fenêtre avant le worker 3 ; le garde post-plan a empêché le démarrage du sprint 4 au cycle 43. Les tests de régression et la vérification GPU sont passés.
-4. **P0 — QA et checkpoint : garde confirmée au cycle 46.** Les patchs en erreur, sans diff ou refusés par audit n'ont pas été intégrés; le rapport reste globalement en échec même si `ci-local.sh` passe.
-5. **P1 — Réutilisation/budget : validés en continu.** Conserver la même instance et son cache Ollama. Refuser un nouveau cycle avant le seuil de crédit; ne pas relancer une autre instance pour contourner ce garde.
-6. **P1 — Portée des workers : validée localement.** Le prompt planner exclut les tâches Vast, préflight, `gpu_dev_loop.py`, `vast_supervisor.sh` et budget hôte ; le filtre déterministe écarte aussi ces objectifs et reprend un plan produit.
+1. **P0 — Workflows configurables (Strapi Review Workflows) :** remplacer les transitions figées de `backend/src/cms/collaboration/workflow.ts` par des règles de workflow persistées et validées, rétrocompatibles avec le flux par défaut. Configurer étapes, rôles source/destination, types de contenu concernés, assigné et étape requise pour publier. Enforce côté backend; auditer les changements et vérifier la cohérence avec Releases.
+2. **P1 — Studio workflow :** un écran de configuration clair, assignation d'éditeur et filtres par étape/assigné, avec état vide, chargement, erreur récupérable et feedback accessible.
+3. **P1 — Écarts CMS restants :** parcourir l'inventaire Strapi du doc 15; ne retenir que les écarts confirmés dans le code. Évaluer d'abord l'impact des options de champs, la navigation de l'audit, les dossiers DAM, et l'import/export CLI.
+4. **Hors périmètre :** ne pas ajouter GraphQL ni une autre base de données; ne pas recopier le code ou les textes de Strapi. Garder `GPU_WORKERS=1`, les contrats REST/OpenAPI et les migrations explicites.
 
 **Derniers cycles et correction locale (2026-12-06) :** les cycles 44 et 45 ont réutilisé la même RTX 3090 et le modèle en cache; préflight, `ci-local.sh` et intégration PostgreSQL (2/2) réussis. Les six défauts `<title>`/`<h1>` ont persisté jusqu'au cycle 46, qui a échoué (code 124) et n'a intégré aucun bundle. Après ce cycle, les routes locales ont été corrigées; typecheck, 64 tests frontend et build statique réussis, puis sonde HTTP sur trois routes avec 0 défaut automatique. Le changement reste local; la QA BrowserOS interactive n'était pas connectée.
 
-**Critères de reprise :** le dernier contrôle a trouvé le crédit sous le seuil complet du vérificateur, aucune instance active et `.ACCOUNT_BUDGET_STOP` présent. Garder l'arrêt; ne pas relouer une autre instance tant que le crédit ne satisfait pas le coût complet, le plancher et la réserve, que le plafond de campagne ne laisse pas de marge, et qu'une autorisation applicable n'est pas confirmée. Après levée des gardes, exiger un préflight réussi, le rapatriement et la revue de la correction locale, l'audit BrowserOS, les tests locaux et le contrôle HTML de `/`, `/login` et `/studio`.
+**État de campagne :** l'autorisation de 5 USD ci-dessus s'applique à la campagne active. Une RTX 3090 est réutilisée; le superviseur vérifie le crédit et le coût selon le garde configuré et arrête l'instance avant de dépasser le plafond ou le solde d'arrêt. Clôturer après arrêt, restaurer les gardes financiers d'origine et conserver le rapport des cycles.
 <!-- PLANNER-CORE:END -->
 
 ## Règles impératives

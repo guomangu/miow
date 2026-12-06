@@ -48,10 +48,10 @@ Audit stratégique multi-facettes de **`RealStackCMS`** piloté par le supervise
 **Preuves d'exécution locales :** `python3 -m unittest discover -s tests/unit` → **47 tests OK** ; `npm run test` → **14 tests OK** ; `npm --workspace harvester run test` → **3 tests OK** ; `npm run typecheck` et `npm --workspace harvester run typecheck` → OK ; `npm run lint` → OK.
 
 <!-- AUTO-IMPROVEMENT-SYNC-START -->
-## Synthese d'Iteration Continue (Mise a jour : 2026-12-06T01:15:01Z)
+## Synthese d'Iteration Continue (Mise a jour : 2026-12-06T15:00:39Z)
 
-- **Etat QA Localhost / BrowserOS :** export statique local et sonde des routes `/`, `/login`, `/studio` réussis avec 0 défaut `<title>`/`<h1>`; audit BrowserOS interactif toujours en attente.
-- **Ameliorations retenues :** 256 | **Rejetees (A < 5) :** 0
+- **Etat QA Localhost / BrowserOS :** Pret (HTTP 200)
+- **Ameliorations retenues :** 251 | **Rejetees (A < 5) :** 0
 
 ### Plan d'Amelioration Priorise (« Faire Mieux »)
 
@@ -297,22 +297,17 @@ Audit stratégique multi-facettes de **`RealStackCMS`** piloté par le supervise
 | 238 | [Audit Interne] Ajouter tests unitaires pour packages/cli/bin/realstack.mjs | Audit Interne (Phase 1) (`INTERNAL`) | Couvrir packages/cli/bin/realstack.mjs dans tests/unit/ | **36.00** (I=8, A=9, E=2) | Licence compatible (INTERNAL -> MIT) |
 | 239 | [Audit Interne] Ajouter tests unitaires pour packages/expo-sdui/src/sdui-renderer.tsx | Audit Interne (Phase 1) (`INTERNAL`) | Couvrir packages/expo-sdui/src/sdui-renderer.tsx dans tests/unit/ | **36.00** (I=8, A=9, E=2) | Licence compatible (INTERNAL -> MIT) |
 | 240 | [Faire Mieux Anti-Akira + Chapitre 4] Harmonisation globale UX/UI TDAH-Friendly & Reconciliation des fonctionnalites opposees | Guide Technique UX/UI TDAH-Friendly & Protocole Anti-Akira (Interne) (`MIT`) | Unifier les fonctionnalites potentiellement opposees (debutant vs expert, no-code vs code, brouillon vs temps reel) dans un modele unique a boutons segmentes et divulgation 3 strates ; appliquer groupement fractal <= 3-5 controles/carte, nav chronologique <= 5 entrees icone+libelle, 5 etats complets et 10 tests BrowserOS. | **33.33** (I=10, A=10, E=3) | Licence compatible (MIT -> MIT) |
-| 241 | [QA Localhost /] Corriger hierarchy | Audit BrowserOS / Sonde Localhost (`INTERNAL`) | Aucun titre principal <h1> detecte — corriger a la source + ajouter assertion de non-regression | **28.00** (I=4, A=7, E=1) | Licence compatible (INTERNAL -> MIT) |
-| 242 | [QA Localhost /login] Corriger hierarchy | Audit BrowserOS / Sonde Localhost (`INTERNAL`) | Aucun titre principal <h1> detecte — corriger a la source + ajouter assertion de non-regression | **28.00** (I=4, A=7, E=1) | Licence compatible (INTERNAL -> MIT) |
-| 243 | [QA Localhost /studio] Corriger hierarchy | Audit BrowserOS / Sonde Localhost (`INTERNAL`) | Aucun titre principal <h1> detecte — corriger a la source + ajouter assertion de non-regression | **28.00** (I=4, A=7, E=1) | Licence compatible (INTERNAL -> MIT) |
-| 244 | [QA Localhost /] Corriger meta-title | Audit BrowserOS / Sonde Localhost (`INTERNAL`) | Balise <title> absente ou vide — corriger a la source + ajouter assertion de non-regression | **24.00** (I=6, A=8, E=2) | Licence compatible (INTERNAL -> MIT) |
-| 245 | [QA Localhost /login] Corriger meta-title | Audit BrowserOS / Sonde Localhost (`INTERNAL`) | Balise <title> absente ou vide — corriger a la source + ajouter assertion de non-regression | **24.00** (I=6, A=8, E=2) | Licence compatible (INTERNAL -> MIT) |
-| 246 | [QA Localhost /studio] Corriger meta-title | Audit BrowserOS / Sonde Localhost (`INTERNAL`) | Balise <title> absente ou vide — corriger a la source + ajouter assertion de non-regression | **24.00** (I=6, A=8, E=2) | Licence compatible (INTERNAL -> MIT) |
-| 247 | [Audit Interne] Decouper frontend/src/app/studio/[siteSlug]/views.tsx (105 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 248 | [Audit Interne] Decouper frontend/src/cms/api/cms-admin-client.ts (129 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 249 | [Audit Interne] Decouper frontend/src/cms/studio/doc-create-bubble.tsx (126 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 250 | [Audit Interne] Decouper frontend/src/cms/studio/menu-editor.tsx (105 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 251 | [Audit Interne] Decouper frontend/src/cms/studio/site-templates.ts (147 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 252 | [Audit Interne] Decouper frontend/src/cms/studio/view-builder.tsx (117 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 253 | [Audit Interne] Decouper frontend/src/components/animated-icon.tsx (148 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 254 | [Audit Interne] Decouper frontend/src/components/animated-icon.web.tsx (108 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 255 | [Audit Interne] Decouper frontend/src/constants/theme.ts (101 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
-| 256 | [Audit Interne] Decouper harvester/src/core/webhook-delivery.ts (147 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 241 | [Audit Interne] Decouper backend/src/cms/collaboration/workflow.ts (106 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 242 | [Audit Interne] Decouper frontend/src/app/studio/[siteSlug]/views.tsx (105 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 243 | [Audit Interne] Decouper frontend/src/cms/api/cms-admin-client.ts (129 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 244 | [Audit Interne] Decouper frontend/src/cms/studio/doc-create-bubble.tsx (126 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 245 | [Audit Interne] Decouper frontend/src/cms/studio/menu-editor.tsx (105 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 246 | [Audit Interne] Decouper frontend/src/cms/studio/site-templates.ts (147 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 247 | [Audit Interne] Decouper frontend/src/cms/studio/view-builder.tsx (117 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 248 | [Audit Interne] Decouper frontend/src/components/animated-icon.tsx (148 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 249 | [Audit Interne] Decouper frontend/src/components/animated-icon.web.tsx (108 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 250 | [Audit Interne] Decouper frontend/src/constants/theme.ts (101 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
+| 251 | [Audit Interne] Decouper harvester/src/core/webhook-delivery.ts (147 lignes) | Audit Interne (Phase 1) (`INTERNAL`) | Extraire des helpers SRP pour rester <= 100 lignes | **12.00** (I=6, A=8, E=4) | Licence compatible (INTERNAL -> MIT) |
 
 ### Prochaine Action Immediate
 
