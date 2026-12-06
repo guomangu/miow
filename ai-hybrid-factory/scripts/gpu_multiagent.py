@@ -981,7 +981,11 @@ def run_multiagent_session(
     for sprint_idx in range(1, max_sprints + 1):
         remaining_sec = int(soft_deadline - time.monotonic()) if soft_deadline < 1e15 else 1800
         if time.monotonic() >= soft_deadline:
-            return 1, sorted(set(all_changed)), "Marge temporelle atteinte avant nouveau micro-sprint"
+            log_fn(
+                f"[Session] Marge worker atteinte avant le micro-sprint {sprint_idx}; "
+                "lancement de la vérification finale des changements déjà fusionnés"
+            )
+            break
 
         recovery_timeout = min(api_recovery_timeout, max(0, int(soft_deadline - time.monotonic())))
         ready, probe_error = _wait_for_llm_endpoint(

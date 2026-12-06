@@ -450,6 +450,71 @@ class GpuMultiAgentTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_deadline_after_sprint_still_runs_final_verification(self) -> None:
+        now = [10.0]
+        verify_calls = 0
+
+        def fake_worker(_wd, task, _idx, *_args, **_kwargs):
+            now[0] = 20.0
+            rel = "backend/src/deadline.py"
+            return {
+                "worker": str(task["worker"]),
+                "scope": ("backend",),
+                "passed": True,
+                "failure_stage": "",
+                "changed": [rel],
+                "staged_files": {rel: "def deadline_check() -> bool:\n    return True\n"},
+                "last_error": "",
+            }
+
+        def verify() -> tuple[bool, str]:
+            nonlocal verify_calls
+            verify_calls += 1
+            return True, "OK"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wd = Path(tmp)
+            (wd / "backend" / "src").mkdir(parents=True)
+            (wd / "docs").mkdir()
+            with (
+                mock.patch.object(gpu_multiagent, "resolve_llm_endpoint", return_value=("ollama", "mock")),
+                mock.patch.object(gpu_multiagent, "_wait_for_llm_endpoint", return_value=(True, "")),
+                mock.patch.object(
+                    gpu_multiagent,
+                    "plan_micro_sprint",
+                    return_value={
+                        "sprint_title": "Sprint avant deadline",
+                        "done": False,
+                        "contract_goal": "",
+                        "tasks": [{"worker": "backend", "scope": ["backend"], "goal": "Ajouter le fichier"}],
+                    },
+                ) as planner,
+                mock.patch.object(gpu_multiagent, "_run_worker_task", side_effect=fake_worker),
+                mock.patch.object(gpu_multiagent.time, "monotonic", side_effect=lambda: now[0]),
+            ):
+                rc, changed, note = gpu_multiagent.run_multiagent_session(
+                    workdir=wd,
+                    base_env={
+                        "GPU_MAX_MICRO_SPRINTS": "3",
+                        "GPU_WORKERS": "1",
+                        "GPU_QA_AUDITOR": "false",
+                        "GPU_ITERATIVE_EXPANSION": "false",
+                        "GPU_WORKER_FAILURE_RETRY_LIMIT": "0",
+                    },
+                    api_url="http://127.0.0.1:11434",
+                    configured_model="mock",
+                    existing_tests=set(),
+                    apply_fn=gpu_dev_loop.apply_plan_with_rollback,
+                    full_verify_fn=verify,
+                    log_fn=lambda _msg: None,
+                    soft_deadline=15.0,
+                )
+
+        self.assertEqual(rc, 0, note)
+        self.assertIn("backend/src/deadline.py", changed)
+        self.assertEqual(verify_calls, 2, "Sprint validation plus mandatory final validation")
+        planner.assert_called_once()
+
     def test_failed_worker_retries_once_with_prior_diagnostic(self) -> None:
         _MultiRoleMockServer.chat_calls = []
         _MultiRoleMockServer.recorded_messages = []

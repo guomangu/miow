@@ -1,15 +1,15 @@
-# Rapport de cycle 2026-12-06T00:07:14Z (cycle 40)
+# Rapport de cycle 2026-12-06T00:17:24Z (cycle 41)
 
-- Projet cible : `/home/gamo/Bureau/Dev/realstackCMS` | Mode : `code` | Modele GPU : `qwen3-coder:30b` | Budget cumule : `5.6778 USD`
+- Projet cible : `/home/gamo/Bureau/Dev/realstackCMS` | Mode : `code` | Modele GPU : `qwen3-coder:30b` | Budget cumule : `5.7211 USD`
 - Moteur inference : `ollama` | structured_output=json_schema | ngram_spec=true | full_rewrite_max_lines=150
-- Journal des commandes locales : logs/history/cycle_0040.integration.log
+- Journal des commandes locales : logs/history/cycle_0041.integration.log
 - Contexte Vast.ai : offres=60042128 instance=64306067 image=docker.io/ollama/ollama:latest destruction=conservee_pour_reutilisation
-- Trace Vast.ai : logs/history/cycle_0040.vast.log
-- Journal GPU : logs/history/cycle_0040.gpu.log
-- Journal de préflight : logs/history/cycle_0040.preflight.log
-- Diagnostics Ollama : logs/history/cycle_0040.ollama/
+- Trace Vast.ai : logs/history/cycle_0041.vast.log
+- Journal GPU : logs/history/cycle_0041.gpu.log
+- Journal de préflight : logs/history/cycle_0041.preflight.log
+- Diagnostics Ollama : logs/history/cycle_0041.ollama/
 - Execution GPU distante : ECHEC (code 1; echec de preparation; consulter logs/gpu_task_session.log); toute modification worker non terminee reste non validee
-- Debit/usage LLM : calls=1118 prompt_tokens=7747686 completion_tokens=1415353 latency_ms=13564018
+- Debit/usage LLM : calls=1137 prompt_tokens=7865071 completion_tokens=1425588 latency_ms=13701039
 
 - Stack locale Podman rootless (./start.sh) : demarree
 - Ports actifs recharges : API=3000, HARVESTER=3001, DB=5432, REDIS=6379, WEB=8081
