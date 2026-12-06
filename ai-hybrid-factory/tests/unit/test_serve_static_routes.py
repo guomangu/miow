@@ -12,16 +12,24 @@ SERVER = ROOT / "scripts" / "serve-static.mjs"
 
 
 class StaticRouteTests(unittest.TestCase):
-    def test_extensionless_routes_use_exported_html_and_reject_sibling_traversal(self):
+    def test_extensionless_routes_validate_paths_and_reject_sibling_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             dist = root / "dist"
             sibling = root / "dist-neighbor"
             dist.mkdir()
             sibling.mkdir()
+            (dist / "studio").mkdir()
+            (dist / "studio" / "nested.txt").write_text("route directory exists")
             (dist / "index.html").write_text("<title>Home</title>")
             (dist / "login.html").write_text("<title>Login route</title>")
+            (dist / "studio.html").write_text("<title>Studio route</title>")
             (sibling / "secret.txt").write_text("must not be served")
+            symlink_supported = True
+            try:
+                (dist / "linked-secret.txt").symlink_to(sibling / "secret.txt")
+            except OSError:
+                symlink_supported = False
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
@@ -48,10 +56,32 @@ class StaticRouteTests(unittest.TestCase):
                 conn.close()
 
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                conn.request("GET", "/studio")
+                route = conn.getresponse()
+                self.assertEqual(route.status, 200)
+                self.assertIn("Studio route", route.read().decode())
+                conn.close()
+
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
                 conn.request("GET", "/%2e%2e%2fdist-neighbor/secret.txt")
                 traversal = conn.getresponse()
                 self.assertEqual(traversal.status, 403)
                 conn.close()
+
+                if symlink_supported:
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                    conn.request("GET", "/linked-secret.txt")
+                    linked = conn.getresponse()
+                    self.assertEqual(linked.status, 403)
+                    conn.close()
+
+                    (dist / "index.html").rename(dist / "index.backup.html")
+                    (dist / "index.html").symlink_to(sibling / "secret.txt")
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                    conn.request("GET", "/missing-route")
+                    fallback = conn.getresponse()
+                    self.assertEqual(fallback.status, 403)
+                    conn.close()
 
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
                 conn.request("GET", "/%ZZ")

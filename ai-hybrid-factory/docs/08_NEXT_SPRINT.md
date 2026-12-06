@@ -8,7 +8,7 @@
 - **GPU dédiée & exécuteur :** dernière instance RTX 3090 détruite par la garde financière; aucune GPU n'est active. Si une reprise ultérieure est autorisée et franchit la garde, relire le profil `qwen3-coder:30b`, `OLLAMA_NUM_CTX=8192`, `GPU_WORKERS=1` et n'utiliser qu'une instance épinglée confirmée active.
 - **Budget** : plafond de campagne supplémentaire `3 USD`; garder le crédit Vast au-dessus de `10 USD`. Le garde réserve `0.60 USD` et le coût projeté des 10 prochaines minutes au tarif réel, puis vérifie le compte chaque minute.
 - **Projet cible :** `RealStackCMS` (`../realstackCMS`)
-- **Doctrine :** `03_CULTURE_COPIER_ET_FAIRE_MIEUX.md` (§4 Anti-Akira) + `04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md` + `docs/14_ux_tdah_zero_friction.md`
+- **Doctrine :** `03_CULTURE_COPIER_ET_FAIRE_MIEUX.md` (§4 Anti-Akira) + `04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md` + `../../realstackCMS/docs/14_ux_tdah_zero_friction.md`
 
 <!-- PLANNER-CORE:START -->
 ## PLAN PRIORITAIRE — FACTORY / RÉSILIENCE VAST (lu par le planner)
@@ -24,7 +24,7 @@
 
 **Derniers cycles et correction locale (2026-12-06) :** les cycles 44 et 45 ont réutilisé la même RTX 3090 et le modèle en cache; préflight, `ci-local.sh` et intégration PostgreSQL (2/2) réussis. Les six défauts `<title>`/`<h1>` ont persisté jusqu'au cycle 46, qui a échoué (code 124) et n'a intégré aucun bundle. Après ce cycle, les routes locales ont été corrigées; typecheck, 64 tests frontend et build statique réussis, puis sonde HTTP sur trois routes avec 0 défaut automatique. Le changement reste local; la QA BrowserOS interactive n'était pas connectée.
 
-**Critères de reprise :** solde supérieur au seuil complet du vérificateur de crédit, plafond de campagne respecté, une seule instance explicitement autorisée, préflight réussi, rapatriement et revue de la correction locale, audit BrowserOS approuvé, tests locaux passés, HTML de `/`, `/login` et `/studio` contrôlé. Si un garde refuse, ne pas relouer une autre instance.
+**Critères de reprise :** le dernier contrôle a trouvé le crédit sous le seuil complet du vérificateur, aucune instance active et `.ACCOUNT_BUDGET_STOP` présent. Garder l'arrêt; ne pas relouer une autre instance tant que le crédit ne satisfait pas le coût complet, le plancher et la réserve, que le plafond de campagne ne laisse pas de marge, et qu'une autorisation applicable n'est pas confirmée. Après levée des gardes, exiger un préflight réussi, le rapatriement et la revue de la correction locale, l'audit BrowserOS, les tests locaux et le contrôle HTML de `/`, `/login` et `/studio`.
 <!-- PLANNER-CORE:END -->
 
 ## Règles impératives

@@ -57,6 +57,16 @@ function isInsideDist(candidate) {
   return candidate === DIST_DIR || candidate.startsWith(`${DIST_DIR}${path.sep}`)
 }
 
+function isRealPathInsideDist(candidate) {
+  try {
+    const realDist = fs.realpathSync(DIST_DIR)
+    const realCandidate = fs.realpathSync(candidate)
+    return realCandidate === realDist || realCandidate.startsWith(`${realDist}${path.sep}`)
+  } catch {
+    return false
+  }
+}
+
 const server = http.createServer((req, res) => {
   const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${PORT}`)
   if (reqUrl.pathname === '/health') {
@@ -98,6 +108,11 @@ const server = http.createServer((req, res) => {
   if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
     const spaEntry = path.join(DIST_DIR, 'index.html')
     if (fs.existsSync(spaEntry)) {
+      if (!isRealPathInsideDist(spaEntry)) {
+        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('Forbidden')
+        return
+      }
       const html = injectRuntimeConfig(fs.readFileSync(spaEntry, 'utf-8'))
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       res.end(html)
@@ -105,6 +120,12 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     res.end(fallbackHtml())
+    return
+  }
+
+  if (!isRealPathInsideDist(candidate)) {
+    res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+    res.end('Forbidden')
     return
   }
 
