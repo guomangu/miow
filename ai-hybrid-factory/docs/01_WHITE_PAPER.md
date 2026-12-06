@@ -2,9 +2,9 @@
 
 > **Chapitre 1 sur 10** · [← Retour au Message Initial IA](./00_MESSAGE_INITIAL_IA.md) · [Chapitre 2 →](./02_CAHIER_DES_CHARGES_BOUCLE_IA.md) · [Chapitre 4 (UX/UI TDAH-Friendly) →](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md)
 >
-> **Cible active (`TARGET_PROJECT_DIR="../realstackCMS"`) :** Plateforme **RealStackCMS** supervisée par **Gemini Hydrogen (High)** en cycles de **20 minutes** (enveloppe `.env` : **2 heures** / `MAX_CYCLES=10` / budget max `5.00 USD`).
+> **Cible active (`TARGET_PROJECT_DIR="../realstackCMS"`) :** RealStackCMS est développé par cycles configurés dans `.env`. Profil observé le 2026-12-06 : RTX 3090 épinglée, modèle `qwen3-coder:30b`, `CYCLE_DURATION_MIN=10`, `GPU_WORKERS=1`, contexte `8192`; relire `.env` et le préflight à chaque reprise, car ces valeurs peuvent changer.
 
-Document d'ancrage fonctionnel et architectural lu en permanence par le **GPU Sprint Planner**, les workers autonomes (`backend`, `harvester`, `frontend`, `packages`) et le superviseur hôte (**Gemini Hydrogen High**) afin de maintenir une cohérence métier totale sans dérive.
+Document d'ancrage fonctionnel et architectural lu par le GPU Sprint Planner, les workers du scope actif et le superviseur hôte configuré. Le nombre de workers et le temps disponible dépendent de `.env`; le cycle observé utilise un worker frontend à la fois.
 
 ## 1. Vision & Proposition de Valeur
 

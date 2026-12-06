@@ -3,18 +3,20 @@
 > **[MESSAGE POUR TOUTE INTELLIGENCE ARTIFICIELLE SUPERVISEUR]**  
 > Avant toute installation, planification ou exécution de code :
 > 1. **Au lancement du développement par un agent de supervision IA, lisez intégralement [`ai-hybrid-factory/docs/prompts_systeme/01_prompt_superviseur.md`](./ai-hybrid-factory/docs/prompts_systeme/01_prompt_superviseur.md)** et prenez ses 100 règles comme guide d'intégration rapide à la structure de développement, à son initialisation et à son utilisation.
-> 2. **Lisez [`ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md`](./ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md)** puis parcourez les chapitres **1 à 10** ci-dessous.
-> 3. **Ne présumez jamais que la doc correspond au projet ou au poste actuel :** exécutez `python3 ai-hybrid-factory/scripts/env_loader.py --workdir ai-hybrid-factory --preflight`. S'il manque des clés (`VAST_API_KEY`, clé SSH, crédit), demandez-les à l'humain ; si le projet cible ou son stade d'avancement a changé, **adaptez la documentation (`01`..`10`) et `.env`** avec bon sens avant de continuer.
+> 2. **Lisez intégralement tous les fichiers de [`ai-hybrid-factory/docs/`](./ai-hybrid-factory/docs/)** : chapitres `00` à `10`, prompts workers/sous-agents et `openapi.json`.
+> 3. Comparez les consignes au dépôt et à `.env`, puis exécutez `python3 ai-hybrid-factory/scripts/env_loader.py --workdir ai-hybrid-factory --preflight`. Corrigez les écarts documentaires réels avant la planification et respectez les autorisations, budgets et garde-fous déjà établis.
 
-Une usine logicielle hybride **Multi-OS (Linux, macOS, Windows), Local-First & Multi-Agent** combinant la sécurité de votre poste hôte (**Podman rootless** ou **Docker Desktop**) et la puissance de calcul jetable de **GPU dédiés Vast.ai configurables** (ex. RTX 5090 / 4090 / 3090, ≥ 24 Go VRAM) pour développer et vérifier du code full-stack de manière itérative (« comme Akira », tout en préservant l'harmonie UX/UI grâce à la doctrine Anti-Akira & TDAH-Friendly) pendant plusieurs heures en autonomie totale.
+Une usine logicielle hybride **Multi-OS (Linux, macOS, Windows), Local-First & Multi-Agent** combinant la sécurité du poste hôte (**Podman rootless** ou **Docker Desktop**) et le calcul des GPU Vast.ai configurés pour développer et vérifier le code full-stack par incréments atomiques. La durée suit `.env`; les plafonds de campagne et les gardes financiers priment sur l'autonomie continue.
 
-> **Objectif d'ingénierie :** Maximiser le ratio **Code vérifié / Coût USD / Temps écoulé** en occupant pleinement chaque cycle GPU avec des chantiers massifs guidés par la culture [Chapitre 3 — Copier et Faire Mieux](./ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) et l'ergonomie [Chapitre 4 — UX/UI TDAH-Friendly](./ai-hybrid-factory/docs/04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md).
+> **Objectif d'ingénierie :** Maximiser le ratio **Code vérifié / Coût USD / Temps écoulé** avec des micro-sprints mesurables, atomiques et testés, guidés par la culture [Chapitre 3 — Copier et Faire Mieux](./ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) et l'ergonomie [Chapitre 4 — UX/UI TDAH-Friendly](./ai-hybrid-factory/docs/04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md).
 
 ## Index Ordonné de la Documentation
 
 | Chapitre | Document | Rôle |
 | :---: | :--- | :--- |
 | **Prompt superviseur** | [`ai-hybrid-factory/docs/prompts_systeme/01_prompt_superviseur.md`](./ai-hybrid-factory/docs/prompts_systeme/01_prompt_superviseur.md) | **À LIRE INTÉGRALEMENT AU LANCEMENT** — onboarding rapide, 100 règles d'orchestration et retour d'expérience opérationnel |
+| **Prompts système** | [`ai-hybrid-factory/docs/prompts_systeme/README.md`](./ai-hybrid-factory/docs/prompts_systeme/README.md), [`02_prompt_workers.md`](./ai-hybrid-factory/docs/prompts_systeme/02_prompt_workers.md), [`03_prompt_sous_agents_workers.md`](./ai-hybrid-factory/docs/prompts_systeme/03_prompt_sous_agents_workers.md) | Catalogue et contrats des agents workers/sous-agents |
+| **OpenAPI** | [`ai-hybrid-factory/docs/openapi.json`](./ai-hybrid-factory/docs/openapi.json) | Contrat API publié |
 | **00** | [`ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md`](./ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md) | **À LIRE EN PREMIER PAR L'IA** — Phase 0 `--preflight`, gestion clés manquantes, adaptation multi-projets/stades & pièges résolus |
 | **01** | [`ai-hybrid-factory/docs/01_WHITE_PAPER.md`](./ai-hybrid-factory/docs/01_WHITE_PAPER.md) | Vision produit, principes non négociables & ADN |
 | **02** | [`ai-hybrid-factory/docs/02_CAHIER_DES_CHARGES_BOUCLE_IA.md`](./ai-hybrid-factory/docs/02_CAHIER_DES_CHARGES_BOUCLE_IA.md) | Cahier des charges de la boucle hybride Host ↔ GPU |
@@ -40,9 +42,9 @@ La majorité des pipelines agentiques échouent sur l'un des trois axes :
 
 | Axe | Choix Technique | Impact Mesurable |
 | :--- | :--- | :--- |
-| **Qualité (Fiabilité)** | Modèle codeur `32B` (`OLLAMA_MODEL`) + séparation **Phase 1 Déduction → Phase 2 Action** + contrat `schema.ts` / `openapi.json` + **QA & Security Auditor** non contournable + tests protégés par SHA-256 | Zéro divergence entre couches (`backend` / `harvester` / `frontend`), suppression des régressions silencieuses |
+| **Qualité (Fiabilité)** | Modèle codeur configuré (`OLLAMA_MODEL`; profil RealStackCMS observé : `qwen3-coder:30b`) + séparation **Phase 1 Déduction → Phase 2 Action** + contrat `schema.ts` / `openapi.json` + **QA & Security Auditor** + tests protégés par SHA-256 | Réduire les divergences entre couches (`backend` / `harvester` / `frontend`) et détecter les régressions |
 | **Prix (`$/h` optimal)** | Location GPU dédiée configurable (`GPU_QUERY`, `VAST_MAX_DPH`), **session chaude réutilisable** (`GPU_REUSE_WARM_INSTANCE=true`) avec checkpoints incrémentaux vers l'hôte, **0 appel Gemini Neon** pendant la boucle de production | Amortissement maximal du cold-start GPU ; coût d'inférence marginal quasi nul comparé aux APIs frontier |
-| **Temps & Croissance Itérative (« Akira »)** | **1 seul modèle `32B` résident en VRAM** (`OLLAMA_NUM_PARALLEL=3` ou vLLM *Prefix Caching*) + **workers parallèles** + cahiers des charges massifs d'Antigravity Neon & **expansion itérative** (`GPU_ITERATIVE_EXPANSION=true`) sur toute la durée `CYCLE_DURATION_MIN` / `AUTONOMOUS_MAX_HOURS` | Zéro *VRAM swapping*, saturation productive de chaque cycle GPU avec enrichissement continu inspiré des meilleurs concurrents du même sujet |
+| **Temps & Croissance Itérative (« Akira »)** | Modèle résident en VRAM et concurrence calibrés via `.env`; profil observé : `OLLAMA_NUM_PARALLEL=1`, `GPU_WORKERS=1`; objectifs découpés en micro-sprints bornés par `CYCLE_DURATION_MIN` | Éviter les échanges VRAM/OOM et produire des incréments testés dans la fenêtre disponible |
 
 ---
 
@@ -52,7 +54,7 @@ La majorité des pipelines agentiques échouent sur l'un des trois axes :
 ┌───────────────────────────────────────────────────────────────────────────────┐
 │ POSTE HÔTE MULTI-OS (Linux Fedora/Debian, macOS, Windows — Secrets & Git)     │
 │ • Détient exclusivement `.env` (temps, GPU, clés API, secrets), SSH & Git     │
-│ • Cadrage massif : `neo_doc_planner.py` (WHITE_PAPER + CULTURE + sujet)       │
+│ • Cadrage mesurable : `neo_doc_planner.py` (WHITE_PAPER + CULTURE + sujet)    │
 │ • Orchestration : `scripts/vast_supervisor.sh` (verrou portable, budget, QA)  │
 │ • Validation réelle : `./start.sh` / `.\start.ps1` (Podman rootless / Docker) │
 │ • QA Visuelle & Interactive : BrowserOS neo (`data-agent-*` + `CustomEvent`)  │
@@ -63,18 +65,17 @@ La majorité des pipelines agentiques échouent sur l'un des trois axes :
 ┌───────────────────────────────▼───────────────────────────┴───────────────────┐
 │ WORKER GPU VAST.AI (GPU dédiée configurable `GPU_QUERY` — Jetable)            │
 │ • PostgreSQL 16 + PostGIS + Redis 7 natifs + Mock API configurable            │
-│ • 1 Modèle résident en VRAM (`OLLAMA_NUM_PARALLEL=3`, KV-cache `q8_0`)        │
+│ • Modèle configuré résident en VRAM (`OLLAMA_NUM_PARALLEL=1` observé)        │
 │                                                                               │
 │  [1. GPU Sprint Planner] ──► Lit WHITE_PAPER + CULTURE + openapi + gpu_memory │
-│           │                  Planifie des micro-sprints massifs et itératifs  │
+│           │                  Planifie des micro-sprints atomiques             │
 │           ▼                                                                   │
 │  [2. Contract Gate]      ──► Met à jour `schema.ts` + `docs/openapi.json`     │
 │           │                  Valide `tsc` + `drizzle-kit` + parité `--check`  │
 │           ▼                                                                   │
-│  [3. Workers Parallèles] ──► Sandboxes disjointes (ThreadPoolExecutor)        │
-│    ├── Worker Backend    (`backend/` + DB/Redis TCP isolés)                   │
-│    ├── Worker Harvester  (`harvester/` + DB/Redis TCP isolés)                 │
-│    └── Worker Frontend   (`frontend/` + checks ciblés rapides)                │
+│  [3. Workers selon GPU_WORKERS] ──► Sandboxes si concurrence activée         │
+│    ├── backend / harvester / frontend / packages selon le scope               │
+│    └── Profil RealStackCMS observé : un worker à la fois                      │
 │           │                                                                   │
 │           ▼                                                                   │
 │  [4. Merge Transactionnel, Re-Audit QA & Expansion Akira]                     │
@@ -90,19 +91,19 @@ La majorité des pipelines agentiques échouent sur l'un des trois axes :
 
 ### A. Autonomie Multi-Heures sans Dépendance Cloud
 - **`docs/WHITE_PAPER.md` :** Référentiel produit immuable empêchant toute dérive fonctionnelle lors des sessions longues.
-- **`scripts/gpu_planner.py` (`GPU Sprint Planner`) :** Découpe localement les objectifs en micro-sprints séquentiels/parallèles sur GPU ; Gemini Neon (`scripts/neo_doc_planner.py`) n'est requis qu'au cadrage initial ou en escalade.
+- **`scripts/gpu_planner.py` (`GPU Sprint Planner`) :** Découpe localement les objectifs en micro-sprints séquentiels ou parallèles selon `GPU_WORKERS`; `neo_doc_planner.py` est optionnel et dépend de `HOST_PLANNER_MODE`.
 - **`logs/gpu_memory.json` :** Mémoire inter-sprints conservant décisions d'architecture, sprints validés et tentatives déjà échouées pour éviter toute oscillation.
 - **Checkpoints non bloquants (`checkpoint_pull_loop`) :** Sauvegarde périodique vers `logs/checkpoint_mirror/` sur Fedora pendant les sessions longues sans détruire l'instance GPU chaude.
 
 ### B. Multi-Agent « Contract-First » Sans Conflits
 - **Contrats verrouillés avant parallélisme :** Le schéma Drizzle (`backend/src/db/schema.ts`, partagé via symlink `harvester/shared-db`) et le contrat OpenAPI 3.1 (`docs/openapi.json` généré depuis `backend/src/lib/openapi.ts` / `GET /openapi.json`) sont mis à jour et typés *en premier*.
-- **Sandboxes disjointes & isolation PostgreSQL/Redis :** Chaque worker travaille dans sa propre copie isolée avec son schéma/base cloné (`TEMPLATE`) et son index Redis dédié (`/1`, `/2`, `/3`), exécutant `tsc` et ses tests en parallèle sans collision.
+- **Sandboxes disjointes & isolation PostgreSQL/Redis :** Si `GPU_WORKERS` active plusieurs workers, chacun reçoit sa copie et ses ressources isolées. Le profil RealStackCMS observé n'en active qu'un, donc les tâches s'exécutent en séquence.
 - **Contexte chirurgical & préfixe partagé :** Les prompts commencent par un préfixe fixe (`API_CHEATSHEETS` type Context7 + `WHITE_PAPER.md` + `ARCHITECTURE.md` + `openapi.json` + `schema.ts`) pour exploiter le KV-cache préfixé, suivi uniquement des `README.md` locaux, des fichiers cités dans la stacktrace et du scope du worker.
 
 ### C. Boucle « Zéro Erreur », Garde-fous & Améliorations Issues du Benchmark Concurrentiel
 Inspirés des meilleurs frameworks open source d'agents (`Aider` Apache-2.0, `OpenHands` MIT, `SWE-agent` MIT, `Goose` Apache-2.0, `MetaGPT` MIT, `Cline` Apache-2.0, `vLLM` Apache-2.0, `SkyPilot` Apache-2.0, `Playwright` Apache-2.0) et réécrits en stdlib sans surcoût de dépendances :
 - **Repo Map par graphe d'imports & PageRank (`scripts/repo_map.py`) :** Carte de symboles (Python, TS/TSX, Drizzle `pgTable`, routes Hono, fonctions Bash) classée par centralité réelle d'imports et inspection à la demande (`read_files` / `grep`) sans surcoût `Tree-sitter`.
-- **Préfixe KV-Cache strict & retries LLM (`scripts/gpu_context.py`, `scripts/gpu_multiagent.py`) :** Prompt immuable (`SHARED_SYSTEM_PREFIX` + contrats) placé strictement en tête avant les tâches variables des workers pour maximiser les *KV-cache hits* sous `OLLAMA_NUM_PARALLEL=3`, avec retries exponentiels et contexte classé par graphe d'imports.
+- **Préfixe KV-Cache strict & retries LLM (`scripts/gpu_context.py`, `scripts/gpu_multiagent.py`) :** Prompt immuable (`SHARED_SYSTEM_PREFIX` + contrats) placé en tête avant les tâches variables pour réutiliser le cache; le profil observé garde `OLLAMA_NUM_PARALLEL=1`.
 - **Staging transactionnel, Contract Gate & Rollback (`scripts/gpu_transactions.py`, `scripts/gpu_multiagent.py`) :** Rejet des workers en échec, détection des collisions inter-workers, blocage aval si le contrat échoue et restauration exacte du snapshot pré-sprint sur régression.
 - **Éditions flexibles sans ambiguïté (`apply_flexible_edit`) & `StuckDetector` (`scripts/gpu_runners.py`) :** Rejet d'un `search` ambigu (> 1 occurrence) avec numéros de lignes, indices `difflib`, détection triple signature (`noop`, même erreur, ping-pong) et arrêt par groupe de processus (`os.killpg`) sur timeout.
 - **`PolicyGuard` multi-couches & parité OpenAPI (`scripts/gpu_runners.py`, `scripts/generate_openapi.mjs --check`) :** Bloque secrets (`sk-`, `AKIA`, `ghp_`, `xox`), HTTP synchrone dans tout `backend/src/`, `sql.raw`/`eval`, `sed -i` et pièges Bash `#30`/`#31`, tout en vérifiant la parité `routes/*.ts <-> openapi.ts <-> docs/openapi.json`.
@@ -125,7 +126,7 @@ Inspirés des meilleurs frameworks open source d'agents (`Aider` Apache-2.0, `Op
 
 ### E. Protocole « Copier et Faire Mieux » & Évolution Itérative (« Akira »)
 Formalisé dans [`ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](./ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) et automatisé dans [improvement_loop.py](./ai-hybrid-factory/scripts/improvement_loop.py) via le score $S = \frac{I \times A}{E}$ (rejet automatique si alignement ADN $A < 5$, cohérence stricte avec `PROJECT_SUBJECT` / `docs/01_WHITE_PAPER.md`, vérification des licences open source).
-- **Ordres massifs d'Antigravity Neon (`neo_doc_planner.py`) :** génère des plans multi-chantiers calibrés sur `CYCLE_DURATION_MIN` et `AUTONOMOUS_MAX_HOURS`.
+- **Objectifs mesurables (`neo_doc_planner.py`) :** génère, lorsque le planificateur hôte est activé, des objectifs bornés calibrés sur `CYCLE_DURATION_MIN` et `AUTONOMOUS_MAX_HOURS`.
 - **Expansion itérative sur GPU (`GPU_ITERATIVE_EXPANSION=true`) :** tant qu'il reste du budget temps dans le cycle GPU, l'orchestrateur ré-audite le dépôt, puise dans les améliorations concurrentes du même sujet et étend le système de manière organique et testée.
 *Choix assumés (« No Bloat ») :* zéro CrewAI/LangChain sur GPU (0 surcharge token, 0 fragilité Python 3.14), zéro script monolithique `build_project.sh`, et pas de chargement multi-modèles concurrent sur 24 Go VRAM.
 
@@ -133,12 +134,12 @@ Formalisé dans [`ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](.
 
 L'agent superviseur **ne code pas** : il orchestre, contrôle et arbitre. Chaque cycle suit quatre étapes :
 
-1. **Plan (`T0`)** — après lecture intégrale du [prompt superviseur](./ai-hybrid-factory/docs/prompts_systeme/01_prompt_superviseur.md), analyser le préflight, le rapport de cycle, les défauts visuels et le budget, puis rédiger dans `08_NEXT_SPRINT.md` un plan mesurable dont le noyau tient dans les 3 500 premiers caractères lus par le planner GPU.
-2. **Développement GPU** — lancer un seul superviseur dans le mode configuré (`--autonomous` ou `--keep-warm`). La durée suit `CYCLE_DURATION_MIN`; le nombre de workers suit `GPU_WORKERS` (un worker était configuré sur la RTX 3090 observée). Au démarrage à froid, prévoir le préflight, les dépendances et le téléchargement du modèle; les cycles suivants réutilisent l'instance chaude et son cache.
+1. **Plan (`T0`)** — après lecture intégrale de tous les documents de `docs/`, analyser le préflight, le rapport de cycle, les défauts QA et le budget; rédiger dans `08_NEXT_SPRINT.md` un objectif atomique avec critères, tests et scope.
+2. **Développement GPU** — lancer un seul superviseur dans le mode configuré (`--autonomous` ou `--keep-warm`) seulement si crédit, budget et garde autorisent un cycle complet. La durée suit `CYCLE_DURATION_MIN` et le nombre de workers suit `GPU_WORKERS`. Réutiliser la même instance chaude tant qu'elle est active et épinglée.
 3. **Rapatriement, analyse & tests** — à chaque fin de cycle configurée, récupérer code et journaux sans écraser le dépôt, vérifier les tests protégés et exécuter les vérifications disponibles pour le projet. Consigner les résultats réels dans `09_CYCLE_REPORT.md` et `10_VISUAL_DEFECTS_REPORT.md`; une proposition rejetée ou sans diff n'est pas intégrée.
 4. **Amélioration & nouveau plan** — analyser les diffs et erreurs, mettre à jour `07_IMPROVEMENT_AUDIT.md`, corriger ou rollback les régressions, puis rédiger un plan fondé sur les preuves pour le cycle suivant.
 
-> **Règle d'or :** aucun plan n'est recyclé tel quel. À chaque cycle de `CYCLE_DURATION_MIN`, de nouveaux objectifs mesurables sont produits à partir des preuves du cycle précédent, jusqu'à la perfection du projet ou l'atteinte des garde-fous (`.DONE`, `MAX_CYCLES`, `AUTONOMOUS_MAX_HOURS`, `MAX_BUDGET_USD` et seuil minimal de solde).
+> **Règle d'or :** aucun plan n'est recyclé tel quel. À chaque cycle, les preuves guident un nouvel objectif mesurable. Les limites s'appliquent toutes : autorisation de campagne, `MAX_BUDGET_USD`, `MAX_CYCLES`, `AUTONOMOUS_MAX_HOURS`, plancher du compte et réserve configurée. Une valeur zéro désactive uniquement le plafond auquel elle appartient; elle ne supprime jamais les autres garde-fous.
 
 ---
 
@@ -149,7 +150,7 @@ L'agent superviseur **ne code pas** : il orchestre, contrôle et arbitre. Chaque
 | Catégorie `.env` | Variables Clés | Rôle |
 | :--- | :--- | :--- |
 | **Temps de cycle** | `CYCLE_DURATION_MIN`, `CYCLE_GPU_MARGIN_MIN`, `CYCLE_TIMEOUT_GPU` | Durée d'un cycle complet ; `CYCLE_TIMEOUT_GPU` est calculé automatiquement (`durée - marge`) s'il reste vide |
-| **Temps complet & budget** | `AUTONOMOUS_MAX_HOURS` (`TOTAL_DEV_HOURS`), `MAX_CYCLES`, `MAX_BUDGET_USD` | Enveloppe totale de développement autonome (`MAX_CYCLES=0` = continu dans la limite d'heures et de budget) |
+| **Temps complet & budget** | `AUTONOMOUS_MAX_HOURS` (`TOTAL_DEV_HOURS`), `MAX_CYCLES`, `MAX_BUDGET_USD` | Plafonds cumulés; `0` signifie sans plafond pour cette variable seulement. Toujours appliquer la plus petite limite entre `.env`, la campagne autorisée et le plancher/réserve Vast |
 | **GPU dédiée & LLM** | `GPU_QUERY` (`DEDICATED_GPU`), `VAST_MIN_VRAM_GB`, `VAST_MAX_DPH`, `OLLAMA_MODEL`, `GPU_WORKERS` | Sélection exacte du GPU Vast.ai, du modèle local résident et du parallélisme |
 | **Clés des services** | `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `NOTIFY_WEBHOOK_URL`, `COMPETITOR_REPOS`, `PROJECT_SUBJECT` | Identifiants locaux exclusivement sur l'hôte (jamais copiés sur le GPU) et cibles concurrentes |
 

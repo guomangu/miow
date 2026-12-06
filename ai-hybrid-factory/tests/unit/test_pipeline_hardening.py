@@ -738,6 +738,8 @@ class QaDefectReinjectionTests(unittest.TestCase):
             payload = visual_qa_probe.build_qa_defects_payload(summary, resolved, cycle="cycle_3")
             self.assertIn("frontend/src/app/login.tsx", payload["defects"][0]["suspected_files"])
             self.assertIn('import ExpoHead from "expo-router/head"', visual_qa_probe.UX_DEFECT_MAP["meta-title"][1])
+            self.assertIn("composant d'ecran `export default`", visual_qa_probe.UX_DEFECT_MAP["meta-title"][1])
+            self.assertIn("fonction `Head()` isolée", visual_qa_probe.UX_DEFECT_MAP["meta-title"][1])
 
     def test_inference_engine_config_is_wired_end_to_end(self) -> None:
         conf = env_loader.parse_kv_file(FACTORY_DIR / "config" / "factory.conf")

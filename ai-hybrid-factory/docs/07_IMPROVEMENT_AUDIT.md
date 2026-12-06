@@ -2,7 +2,7 @@
 
 > **Chapitre 7 sur 10** · [← Chapitre 6](./06_GUIDE_FACTORY_ET_SCRIPTS.md) · [Chapitre 8 →](./08_NEXT_SPRINT.md) · [Chapitre 4 (UX/UI TDAH-Friendly)](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md) · [Message Initial IA](./00_MESSAGE_INITIAL_IA.md)
 
-Audit stratégique multi-facettes de **`RealStackCMS`** supervisé par **Gemini Hydrogen (High)** selon le protocole [`03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](./03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) ($S = \frac{I \times A}{E}$, filtre $A \ge 5$) et [`04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md`](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md).
+Audit stratégique multi-facettes de **`RealStackCMS`** piloté par le superviseur hôte configuré, selon le protocole [`03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](./03_CULTURE_COPIER_ET_FAIRE_MIEUX.md) ($S = \frac{I \times A}{E}$, filtre $A \ge 5$) et [`04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md`](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md).
 
 ## 1. Diagnostic Réel de `RealStackCMS` (Avant Cycle 1)
 
@@ -48,9 +48,9 @@ Audit stratégique multi-facettes de **`RealStackCMS`** supervisé par **Gemini 
 **Preuves d'exécution locales :** `python3 -m unittest discover -s tests/unit` → **47 tests OK** ; `npm run test` → **14 tests OK** ; `npm --workspace harvester run test` → **3 tests OK** ; `npm run typecheck` et `npm --workspace harvester run typecheck` → OK ; `npm run lint` → OK.
 
 <!-- AUTO-IMPROVEMENT-SYNC-START -->
-## Synthese d'Iteration Continue (Mise a jour : 2026-12-06T00:20:16Z)
+## Synthese d'Iteration Continue (Mise a jour : 2026-12-06T01:15:01Z)
 
-- **Etat QA Localhost / BrowserOS :** Pret (HTTP 200)
+- **Etat QA Localhost / BrowserOS :** export statique local et sonde des routes `/`, `/login`, `/studio` réussis avec 0 défaut `<title>`/`<h1>`; audit BrowserOS interactif toujours en attente.
 - **Ameliorations retenues :** 256 | **Rejetees (A < 5) :** 0
 
 ### Plan d'Amelioration Priorise (« Faire Mieux »)
@@ -319,23 +319,22 @@ Audit stratégique multi-facettes de **`RealStackCMS`** supervisé par **Gemini 
 **Priorite #1 (S=36.00) :** [Audit Interne] Ajouter tests unitaires pour backend/src/bootstrap-app-routes.ts — Couvrir backend/src/bootstrap-app-routes.ts dans tests/unit/
 <!-- AUTO-IMPROVEMENT-SYNC-END -->
 
-## Audit infrastructure — clôture 2026-12-05
+## Audit infrastructure — état réel au 2026-12-06
 
-### Causes racines observées
+### Résultats observés
 
-- Les hôtes ne partagent pas le même réseau sortant, leur configuration SSH ni leurs images; la fiabilité et le débit Vast ne garantissent pas la disponibilité d'un service précis.
-- Sur l'image générique, le script Ollama a attendu l'asset GitHub Release jusqu'au délai de 600 s, sans transfert effectif. Un simple contrôle de `ollama.com` ne couvre pas cette redirection.
-- L'image officielle Ollama sélectionnée ensuite n'a pas rendu SSH joignable dans le délai de 600 s. Le repli n'a donc pas été validé de bout en bout.
-- Le worker, le démarrage de l'instance et le cycle complet demandaient des diagnostics plus persistants et des budgets temporels distincts.
+- Les cycles 44 et 45 ont pré-validé SSH, le binaire Ollama et le manifeste modèle sur la même RTX 3090; le modèle était en cache et `npm ci` a été ignoré.
+- Les cycles 44 et 45 ont rapatrié les bundles sans écraser les changements locaux. `ci-local.sh` et l'intégration PostgreSQL (2/2) ont passé; cycle 44 reste globalement `OK` même si six défauts visuels persistent.
+- Le cycle 46 a échoué globalement (code 124) : un patch frontend a échoué au typecheck (`TS17014`), un patch suivant était sans diff, et un troisième sprint a été rejeté par son audit QA (quatre remarques). Le checkpoint a refusé d'intégrer le bundle; les tests locaux passés ne transforment pas l'échec GPU en succès.
+- Après le rapport, la garde de crédit a détruit l'instance : solde `10.600240 USD`, sous le seuil de nouveau cycle `10.642778 USD`, tout en restant au-dessus du plancher utilisateur `10 USD`. Le marqueur d'arrêt financier reste actif et aucun GPU de remplacement n'est autorisé dans cette session.
+- Après l'arrêt, une correction locale a déplacé les titres Expo dans les composants de page, ajouté la sémantique de titre principal et réparé le mapping `/login`/`/studio` du serveur statique. `npm run typecheck`, `npm test` (64 tests), `npm run build` et la sonde HTTP (3 routes, 0 défaut automatique) ont réussi; les changements sont locaux et non intégrés à un bundle GPU.
 
-### Mesures implémentées et limites
+### Mesures confirmées et limites
 
-Le superviseur privilégie l'image Ollama, prévoit l'image générique, classe les offres avec fiabilité/réseau, retente rsync, garde une liste noire par session, distingue les budgets et conserve `gpu_task_session.log`. Les tests unitaires couvrent ces chemins locaux.
+Le superviseur utilise l'image Ollama, le préflight distant, le modèle persistant, les bundles Git non destructifs, les worktrees et les timeouts séparés. Les cycles 44–45 valident le chemin chaud; le cycle 46 confirme qu'un patch worker mal formé, un no-op ou un audit refusé restent non intégrés.
 
-**Limite importante :** aucune configuration d'offre n'a encore réussi toutes les vérifications réelles. Le dernier test a été interrompu avant SSH/synchronisation/workers à la demande de clôture de session. Le bloc réseau GitHub et le démarrage SSH restent donc ouverts.
+La dernière sonde locale a vérifié HTTP/HTML initial et n'a détecté aucun des six défauts `<title>`/`<h1>` dans les trois routes prioritaires. Aucun MCP BrowserOS interactif n'était disponible; captures, snapshots et interactions desktop/mobile n'ont donc pas été exécutés. La fermeture visuelle complète reste à confirmer avec BrowserOS.
 
-**Vérification locale de clôture :** `python3 -m unittest discover -s tests/unit -p 'test_*.py'` — 95 tests réussis. Cette preuve locale ne remplace pas l'acceptation Vast réelle.
+### Priorité à la reprise
 
-### Priorité immédiate
-
-Suivre le noyau prioritaire de [`08_NEXT_SPRINT.md`](./08_NEXT_SPRINT.md) : sonder l'asset GitHub et le modèle depuis l'instance, diagnostiquer SSH de l'image préinstallée, puis prouver le repli générique sur une offre différente. Le backlog produit automatique ci-dessus reste secondaire durant cette validation.
+Ne pas relouer une autre instance pour contourner la garde ou remplacer l'instance détruite. Préserver la correction locale des titres et la régression de routage statique; maintenir l'audit BrowserOS en attente. Toute reprise GPU doit d'abord passer le préflight financier, puis rapatrier et vérifier ces changements avant l'intégration.

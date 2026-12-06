@@ -73,7 +73,7 @@ Pour les améliorations retenues (score $S$ le plus élevé), conçois une impl�
 ### Phase 5 : Exécution Incrémentale & Évolution Itérative (« Style Akira »)
 Applique les améliorations de manière atomique, continue et vérifiable pendant toute la durée allouée (`CYCLE_DURATION_MIN` / `AUTONOMOUS_MAX_HOURS`) :
 1. Implémente une facette ou amélioration prioritaire à la fois (contrat/schéma d'abord, puis logique métier/services tiers, puis UI/UX/workflows).
-2. Écris ou mets à jour les tests unitaires, d'intégration et sondes visuelles/interactives (BrowserOS) correspondants pour prouver la non-régression.
+2. Écris ou mets à jour les tests unitaires, d'intégration et assertions du HTML initial pour prouver la non-régression; réserve les captures, snapshots et interactions à une session BrowserOS réellement connectée. Un audit de sprint approuvé ne remplace jamais la vérification du résultat livré.
 3. Mets à jour la documentation (`README.md`, `ARCHITECTURE.md`, `IMPROVEMENT_AUDIT.md`, `openapi.json`) pour refléter la nouvelle maturité du projet.
 4. Tant qu'il reste du budget temps dans le cycle, passe itérativement à la facette ou priorité suivante la mieux scorée ($S$).
 

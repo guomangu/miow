@@ -1,6 +1,6 @@
 # ai-hybrid-factory
 
-> **[POUR TOUTE INTELLIGENCE ARTIFICIELLE]** : Avant toute action, lisez [`docs/00_MESSAGE_INITIAL_IA.md`](docs/00_MESSAGE_INITIAL_IA.md), exécutez `python3 scripts/env_loader.py --workdir . --preflight` pour vérifier l'état réel (clés API, projet cible, stade d'avancement, écarts documentaires) et adaptez les chapitres [`01`](./docs/01_WHITE_PAPER.md) à [`10`](./docs/10_VISUAL_DEFECTS_REPORT.md) au projet réel si nécessaire.
+> **[POUR TOUT AGENT SUPERVISEUR IA]** : Au lancement, lisez intégralement [`docs/prompts_systeme/01_prompt_superviseur.md`](docs/prompts_systeme/01_prompt_superviseur.md), puis chaque fichier de `docs/` (chapitres `00` à `10`, prompts workers/sous-agents et `openapi.json`). Comparez ces documents au dépôt et à `.env`, exécutez `python3 scripts/env_loader.py --workdir . --preflight`, puis corrigez tout écart documentaire réel avant la planification.
 
 Architecture unifiee de boucle de developpement IA hybride (**Hote Multi-OS Linux/macOS/Windows <-> GPU dedie Vast.ai configurable <-> Git**), compatible avec le monorepo integre **Expo / Hono / Harvester** comme avec tout projet cible externe configure via **`TARGET_PROJECT_DIR`** (ex. `../mon-projet`, `realstackCMS`, `iCMSVPS`).
 
@@ -8,10 +8,10 @@ Architecture unifiee de boucle de developpement IA hybride (**Hote Multi-OS Linu
 
 ## Architecture des Roles IA & Services
 
-- **Hote Multi-OS (Linux Fedora/Debian, macOS, Windows -> Secrets, Integration & QA BrowserOS) :** detient exclusivement les vrais secrets et parametres globaux dans `.env` (temps de cycle, duree totale, GPU cible, cles API), execute la stack conteneurisee Podman rootless ou Docker Desktop (`compose.yaml`, `./start.sh` / `.\start.ps1`, `./stop.sh` / `.\stop.ps1`), realloue les ports libres (`scripts/select-ports.sh`), execute `tests/integration/`, anonymise `fixtures/`, pilote la QA **BrowserOS neo** (`data-agent-*` + `CustomEvent`) et genere des cahiers des charges massifs alignes sur `culture_et_protocole_copier_et_faire_mieux.md` (`scripts/improvement_loop.py`, `scripts/neo_doc_planner.py`).
-- **Worker GPU Vast.ai (GPU dedie configurable `GPU_QUERY` — Multi-Agent Iteratif « Akira ») :** recoit uniquement les dossiers non sensibles, `CULTURE_COPIER_ET_FAIRE_MIEUX.md` et `.env.mock` (renomme `.env`), demarre **PostgreSQL 16 + PostGIS** et **Redis 7** nativement (`scripts/run_gpu_task.sh`), et garde **un modele resident en VRAM** (`OLLAMA_NUM_PARALLEL=3` ou vLLM prefix caching) pour executer :
-  1. `GPU Sprint Planner` (`scripts/gpu_planner.py`) : planifie des micro-sprints massifs et enchaine l'expansion iterative (`GPU_ITERATIVE_EXPANSION=true`) tant qu'il reste du budget temps cycle.
-  2. `Contract Gate` + Workers paralleles (`scripts/gpu_multiagent.py`, `scripts/gpu_transactions.py`) : verrouille `schema.ts` + `openapi.json`, puis code `backend/`, `harvester/` et `frontend/` en sandboxes disjointes avec KV-cache prefixe, inspection `read_files`/`grep`, Repo Map PageRank (`scripts/repo_map.py`) et DB/Redis TCP isoles.
+- **Hôte Multi-OS (Linux Fedora/Debian, macOS, Windows → secrets, intégration et QA BrowserOS) :** détient les vrais secrets et paramètres dans `.env`, exécute la stack Podman rootless ou Docker Desktop, les tests locaux, l'anonymisation des fixtures et la sonde/QA BrowserOS lorsqu'elle est connectée. `improvement_loop.py` et `neo_doc_planner.py` produisent des objectifs mesurables, bornés et atomiques.
+- **Worker GPU Vast.ai (GPU configurable via `GPU_QUERY`) :** reçoit les dossiers non sensibles, les consignes utiles et `.env.mock`; démarre PostgreSQL/PostGIS et Redis, puis garde le modèle configuré résident en VRAM. Sur le profil RealStackCMS observé : Ollama `qwen3-coder:30b`, `OLLAMA_NUM_PARALLEL=1` et `GPU_WORKERS=1`. Le nombre de workers reste piloté par `.env`; le plan n'en active pas davantage que le budget et la mémoire ne le permettent.
+  1. `GPU Sprint Planner` (`scripts/gpu_planner.py`) découpe le backlog en micro-sprints atomiques avec fichiers cibles, critères de test et échéance.
+  2. `Contract Gate` et `gpu_multiagent.py` exécutent les seuls workers activés par `GPU_WORKERS`, dans des sandboxes isolées, avec contrôles OpenAPI, tests et intégration protégée.
   3. Boucle *Zero Erreur* + `QA & Security Auditor` (`scripts/gpu_runners.py`, `scripts/gpu_planner.py`) : teardown `os.killpg`, capture runtime (`logs/ephemeral_*.log`), `apply_flexible_edit`, `PolicyGuard` etendu, `StuckDetector`, merge transactionnel avec rollback et re-audit QA.
 - **Compatibilite `iCMSVPS` :** synchronisation et audit etendus aux dossiers `containers/`, `bootstrap/`, `control-plane/`, `templates/`, `mcp-server/`, `fossbilling/`, `install.sh`, `uninstall.sh` et validation multi-langages (`py_compile`, `pytest`, `bash -n`, `php -l`).
 
@@ -19,12 +19,12 @@ Architecture unifiee de boucle de developpement IA hybride (**Hote Multi-OS Linu
 
 Copiez [`.env.example`](.env.example) vers `.env` (ou lancez `./start.sh` / `.\start.ps1`) pour tout configurer sans modifier le code :
 
-- **Temps d'un cycle :** `CYCLE_DURATION_MIN=30`, `CYCLE_GPU_MARGIN_MIN=4`, `CYCLE_TIMEOUT_GPU=""` (calcule automatiquement si vide).
-- **Temps de developpement complet :** `AUTONOMOUS_MAX_HOURS=72` (alias `TOTAL_DEV_HOURS`), `MAX_CYCLES=0`, `MAX_BUDGET_USD=10.00`.
-- **Carte graphique dediee & LLM :** profil actuel `GPU_QUERY="RTX_3090"`, `VAST_STRICT_GPU=true`, `VAST_MIN_VRAM_GB=24`, `VAST_MAX_DPH="0.25"`, `OLLAMA_MODEL="qwen3-coder:30b"`.
-- **Mémoire RTX 3090 :** profil initial prudent `OLLAMA_NUM_CTX=8192`, `OLLAMA_KV_CACHE_TYPE="q8_0"`, `OLLAMA_NUM_PARALLEL=3`; vérifier le placement GPU et mesurer avant d'augmenter le contexte ou la concurrence.
+- **Temps d'un cycle :** toujours lire `CYCLE_DURATION_MIN` dans `.env` (10 minutes observées), ainsi que la marge et les délais; un timeout GPU vide est calculé automatiquement.
+- **Temps et budget :** `AUTONOMOUS_MAX_HOURS`, `MAX_CYCLES` et `MAX_BUDGET_USD` proviennent de `.env`; la limite la plus basse entre la configuration et l'autorisation de campagne s'applique. Pour cette campagne, plafond autorisé `3 USD` et plancher de crédit `10 USD`.
+- **Carte graphique et LLM :** dernier profil validé `GPU_QUERY="RTX_3090"`, `VAST_STRICT_GPU=true`, `VAST_MIN_VRAM_GB=24`, `VAST_MAX_DPH="0.25"`, `OLLAMA_MODEL="qwen3-coder:30b"`. L'instance a été détruite par la garde financière après le cycle 46; aucune RTX 3090 n'est actuellement active.
+- **Mémoire RTX 3090 :** profil observé `OLLAMA_NUM_CTX=8192`, `OLLAMA_KV_CACHE_TYPE="q8_0"`, `OLLAMA_NUM_PARALLEL=1`, `GPU_WORKERS=1`; vérifier le placement GPU et mesurer avant d'augmenter le contexte ou la concurrence.
 - **Images / qualité Vast :** `VAST_OLLAMA_IMAGE` est prioritaire, `VAST_IMAGE` sert de repli ; `MIN_RELIABILITY` et `VAST_MIN_INET_DOWN` filtrent les offres.
-- **Délais et reprises :** `GPU_TASK_WALL_TIMEOUT=35m` couvre le démarrage et le worker ; `CYCLE_TIMEOUT_GPU` limite les workers ; `OLLAMA_INSTALL_TIMEOUT_SEC` et `SYNC_TRANSFER_RETRIES` bornent les blocages.
+- **Délais et reprises :** `GPU_TASK_WALL_TIMEOUT`, s'il est défini, couvre la préparation et le worker; sinon la limite est calculée depuis `CYCLE_DURATION_MIN`. Les timeouts Ollama et `SYNC_TRANSFER_RETRIES` bornent les blocages.
 - **Cles des services & sujet :** `VAST_API_KEY`, `NEO_API_KEY`, `AUTH_SECRET`, `NOTIFY_WEBHOOK_URL`, `PROJECT_SUBJECT`, `COMPETITOR_REPOS`.
 
 ## Structure du Monorepo

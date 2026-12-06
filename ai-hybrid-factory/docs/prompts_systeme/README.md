@@ -1,11 +1,11 @@
 # Prompts Système de l'Usine AI Hybrid Factory
 
-Ce dossier contient les **prompts système officiels** à fournir aux agents de l'usine avant toute mission. Ils condensent les chapitres `00` à `10`, la doctrine Anti-Akira, le protocole « Copier et Faire Mieux », le guide UX/UI TDAH-Friendly, les invariants d'architecture, les garde-fous de sécurité et le cycle orchestrateur de 20 minutes. Mise à jour du 2026-12-05 : contrôles d'hôte réel Vast (SSH, runtime et accès aux téléchargements), priorité à l'image Ollama, repli sur image générique et conservation des diagnostics. Le sprint actif est la fiabilité de la factory; le chantier RealStackCMS reste en pause jusqu'à validation des critères de `08_NEXT_SPRINT.md`.
+Ce dossier contient les **prompts système officiels** à fournir aux agents avant toute mission. Au démarrage, l'agent superviseur lit intégralement `01_prompt_superviseur.md` pour intégrer rapidement l'initialisation, l'orchestration et les vérifications concrètes; il lit ensuite tous les fichiers de `docs/`, y compris les autres prompts et `openapi.json`, puis vérifie leur cohérence avec `.env` et le dépôt. Les cycles suivent `CYCLE_DURATION_MIN` (10 minutes dans la configuration RealStackCMS observée), avec une RTX 3090 et un worker à la fois. Mise à jour du 2026-12-06 : cycles 44–45 ont réutilisé l'instance chaude; le cycle 46 a échoué (code 124) sans intégrer son bundle et la garde de crédit a détruit l'instance. Depuis, les six défauts HTML de titre/hiérarchie passent la sonde dans la copie locale après un build statique; ces changements n'ont pas été intégrés au GPU. L'audit BrowserOS interactif reste en attente.
 
 | Fichier | Agent cible | Usage |
 | :--- | :--- | :--- |
-| [`01_prompt_superviseur.md`](./01_prompt_superviseur.md) | Agent superviseur / orchestrateur (ex. Gemini Hydrogen High) | Pilotage des cycles, plans immenses, contrôle, QA, documentation, arbitrage |
-| [`02_prompt_workers.md`](./02_prompt_workers.md) | Workers GPU (`backend`, `harvester`, `frontend`, `packages`) | Exécution massive dans un scope disjoint, protocole JSON, tests, qualité |
+| [`01_prompt_superviseur.md`](./01_prompt_superviseur.md) | Agent superviseur / orchestrateur configuré | Pilotage des cycles, objectifs mesurables, contrôle, QA, documentation, arbitrage |
+| [`02_prompt_workers.md`](./02_prompt_workers.md) | Workers GPU (`backend`, `harvester`, `frontend`, `packages`) | Tâches bornées dans un scope attribué, protocole JSON, tests, qualité |
 | [`03_prompt_sous_agents_workers.md`](./03_prompt_sous_agents_workers.md) | Sous-agents créés par un worker | Sous-tâches atomiques, diffs minimaux, vérifications ciblées, rapport au parent |
 
 ## Règles d'injection

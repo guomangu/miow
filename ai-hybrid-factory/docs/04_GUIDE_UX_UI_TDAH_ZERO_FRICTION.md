@@ -349,3 +349,7 @@ Avant la mise en production ou validation d'un sprint autonome, vérifier ces 10
 8. **Test de Sécurité & Réversibilité :** L'utilisateur peut-il annuler une erreur facilement, est-il prévenu de l'impact avant une suppression, et ses saisies sont-elles sauvegardées automatiquement ?
 9. **Test de l'État Vide :** Un projet qui démarre de zéro propose-t-il un point de départ clair, rassurant et un exemple mobilisable en un clic ? *(Contrôle auto : détection des rendus vides sans guidance)*.
 10. **Test de Non-Plafonnement & Cohérence Anti-Akira :** Un utilisateur avancé retrouve-t-il toute la flexibilité nécessaire en Strate 2/3 **sans** casser la lisibilité de la Strate 1, et deux fonctionnalités opposées cohabitent-elles via un sélecteur unifié sans duplication ni rupture visuelle/WCAG (contrastes $\ge 4.5:1$, police $\ge 16\text{ px}$ / sans `justify`, `prefers-reduced-motion`) ?
+
+### Preuve de validation navigateur
+
+La sonde `visual_qa_probe.py` confirme des statuts HTTP, des ressources et des éléments présents dans le HTML initial; elle ne valide ni l'apparence à l'écran ni les interactions. Au cycle 44, `/`, `/login` et `/studio` répondaient toutes en HTTP 200, mais les six constats `<title>`/`<h1>` restaient ouverts malgré l'approbation du sprint. Après le cycle 46, la copie locale corrigée a passé un export statique et la sonde a relevé 0 défaut sur ces trois routes; ce résultat ne vaut ni intégration GPU ni audit BrowserOS. Ne fermer un défaut visuel/interactif qu'après preuve correspondante et capture BrowserOS lorsque le MCP est connecté.

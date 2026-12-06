@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,19 @@ from gpu_runners import check_policy_guard
 MONOREPO_WORKERS = ("backend", "harvester", "frontend", "packages")
 ICMS_WORKERS = ("control-plane", "mcp-server", "bootstrap", "fossbilling", "containers", "templates")
 ROUTE_DECL_RE = re.compile(r"\b(?:app|router)\.(?:get|post|put|patch|delete)\(\s*['\"]([^'\"]+)['\"]")
+FACTORY_OPERATION_RE = re.compile(
+    r"\b(?:vast\.ai|preflight|gpu_dev_loop|vast_supervisor|budget hote|superviseur hote|"
+    r"instance gpu|creation instance|demarrage instance|relancer instance|hebergeur)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_factory_operation_goal(goal: str) -> bool:
+    """Les workers produit ne pilotent pas l'instance ou le superviseur de la factory."""
+    normalized = "".join(
+        ch for ch in unicodedata.normalize("NFKD", goal) if not unicodedata.combining(ch)
+    )
+    return bool(FACTORY_OPERATION_RE.search(normalized))
 
 
 def _read_bounded(path: Path, limit: int = 3500) -> str:
@@ -135,7 +149,7 @@ def deterministic_sprint_plan(workdir: Path) -> dict[str, Any]:
         {
             "worker": w,
             "scope": [w],
-            "goal": f"Implementer et tester les objectifs de `docs/NEXT_SPRINT.md` concernant `{w}/` tout en gardant fichiers <= 100 lignes.",
+            "goal": f"Choisir une modification de produit décrite dans `docs/NEXT_SPRINT.md` pour `{w}/`; ignorer les sujets de supervision et d'infrastructure. Ajouter ou adapter un test neuf et garder chaque fichier <= 100 lignes.",
             "allowed_paths": [f"{w}/**"],
         }
         for w in workers[:3]
@@ -186,6 +200,10 @@ def plan_micro_sprint(
 
     system_prompt = (
         "Tu es le GPU Sprint Planner autonome (Phase 1 Deduction). "
+        "Les workers backend/harvester/frontend/packages ne modifient jamais l'infrastructure de cette factory : "
+        "Vast.ai, preflight, instance GPU, installation Ollama, budget hote, gpu_dev_loop.py ou vast_supervisor.sh. "
+        "Ces sujets sont exclusivement traites par le superviseur hote. Si NEXT_SPRINT les mentionne, ignore cette "
+        "partie et choisis une tache produit dans les specifications du worker. "
         "Verrou de priorite imperatif : dans NEXT_SPRINT, traiter le bloc PLAN PRIORITAIRE dans l'ordre numerique. "
         "Tant qu'un critere P0 reste ouvert, ne jamais choisir de taches des specifications produit situees plus bas, "
         "meme si elles sont plus detaillees ou correspondent aux workers disponibles. "
@@ -234,12 +252,16 @@ def plan_micro_sprint(
 
     clean_tasks: list[dict[str, Any]] = []
     seen_workers: set[str] = set()
+    rejected_factory_tasks = False
     for t in plan["tasks"]:
         if not isinstance(t, dict):
             continue
         worker = str(t.get("worker", "")).strip()
         scope = [str(s).strip() for s in (t.get("scope") or [worker]) if str(s).strip() in available]
         goal = str(t.get("goal", "")).strip()
+        if worker in available and goal and _is_factory_operation_goal(goal):
+            rejected_factory_tasks = True
+            continue
         if worker in available and worker not in seen_workers and scope and goal:
             seen_workers.add(worker)
             task = {"worker": worker, "scope": scope, "goal": goal}
@@ -253,12 +275,14 @@ def plan_micro_sprint(
         defect_workers = {t["worker"] for t in defect_tasks}
         clean_tasks = defect_tasks + [t for t in clean_tasks if t["worker"] not in defect_workers]
 
+    if rejected_factory_tasks and not clean_tasks:
+        return deterministic_sprint_plan(workdir)
     if not clean_tasks and not plan.get("done"):
         return deterministic_sprint_plan(workdir)
 
     return {
         "diagnosis": str(plan.get("diagnosis", "")),
-        "done": bool(plan.get("done", False)),
+        "done": bool(plan.get("done", False)) and not rejected_factory_tasks,
         "sprint_title": str(plan.get("sprint_title", f"Micro-sprint #{sprint_index}")),
         "contract_goal": str(plan.get("contract_goal", "")).strip(),
         "tasks": clean_tasks,

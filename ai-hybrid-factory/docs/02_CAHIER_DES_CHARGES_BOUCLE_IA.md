@@ -5,7 +5,7 @@
 ## 1. Objectif du Projet
 Créer un **dossier portable, reproductible et agnostique** permettant d'automatiser le développement logiciel (sites web, APIs, conteneurs — aussi bien dans le monorepo intégré que sur un projet externe `TARGET_PROJECT_DIR`) et le traitement massif de médias en combinant :
 1. **Un hôte local sécurisé (Multi-OS : Linux Fedora/Debian, macOS, Windows)** : Détenteur exclusif de tous les secrets (`.env`, clés SSH, tokens Git, clés API tierces), responsable de la supervision (`vastai`), des tests réels d'intégration et de la documentation (`Antigravity`).
-2. **Un moteur de calcul jetable et amnésique (Vast.ai GPU configurable `GPU_QUERY`)** : Loué à la seconde selon les prix du marché (ex. RTX 3090 / 4090 / 5090), recevant uniquement le code non sensible via `rsync`/SSH, exécutant la boucle de développement/rendu IA en local (`Ollama` / `vLLM` + services natifs), et détruit automatiquement dès la fin du cycle ou de l'enveloppe chaude.
+2. **Un moteur Vast.ai configurable (`GPU_QUERY`)** : reçoit le code non sensible via `rsync`/SSH et exécute la boucle IA (`Ollama` / `vLLM` + services natifs). Selon `GPU_REUSE_WARM_INSTANCE` et `GPU_PIN_INSTANCE`, la même instance peut servir plusieurs cycles; un cycle réussi ne signifie pas qu'elle est détruite. Ne jamais lancer une seconde instance lorsqu'une instance est épinglée.
 3. **Un dépôt Git (GitHub / Forgejo / Git local séparé par cible)** : Réceptacle des branches de travail validées (`ai-auto-improve`) et déclencheur de déploiement continu.
 
 ---
@@ -13,7 +13,7 @@ Créer un **dossier portable, reproductible et agnostique** permettant d'automat
 ## 2. Principe de Sécurité : « Zero-Secret on GPU / Mock-on-GPU, Real-on-Host »
 * **Aucune clé sensible** ne quitte jamais le poste hôte local : ni `.env`, ni `.git/config`, ni clés SSH, ni tokens API.
 * **Données simulées sur le GPU :** L'instance distante travaille exclusivement avec `.env.mock` (ou `.vast_remote_app.env`) et des fichiers de données témoins (`fixtures/`).
-* **Validation réelle sur l'Hôte :** À la fin de chaque tranche (`CYCLE_DURATION_MIN`, ex. 20–30 min), le code est rapatrié sur l'hôte, l'instance est détruite (ou réutilisée à chaud dans la limite configurée), et l'hôte exécute les tests d'intégration avec le vrai fichier `.env`.
+* **Validation réelle sur l'Hôte :** À la fin de chaque tranche (`CYCLE_DURATION_MIN`, 10 min dans la configuration RealStackCMS observée), le code et les journaux sont rapatriés avant les tests locaux. La même instance chaude est conservée lorsque le préflight Vast/SSH la confirme; le plancher de crédit, la réserve et le coût restant sont contrôlés pendant l'exécution.
 * **Mise à jour automatique des fixtures :** Lors du test réel sur l'hôte, le schéma des réponses réelles (anonymisé) est sauvegardé dans `fixtures/` afin que le cycle GPU suivant développe contre la structure exacte des données de production.
 
 ---
@@ -30,31 +30,31 @@ Créer un **dossier portable, reproductible et agnostique** permettant d'automat
 1. L'opérateur ou `Antigravity` vérifie d'abord la réalité du poste (`env_loader.py --preflight`) et lance `scripts/vast_supervisor.sh`.
 2. `vast_supervisor.sh` vérifie les gardes (`.DONE`, `.CYCLE_COUNT`, `MAX_CYCLES`, `MAX_BUDGET_USD`, `AUTONOMOUS_MAX_HOURS`).
 3. Il interroge `vastai search offers` selon les paramètres configurés (`GPU_QUERY`, `VAST_STRICT_GPU`, `VAST_MIN_VRAM_GB`, `VAST_MAX_DPH`, `VAST_MIN_INET_DOWN`, `MIN_RELIABILITY`).
-4. Un piège système (`trap cleanup EXIT`) garantit l'appel à `vastai destroy instance -y` en cas d'erreur, d'interruption (`Ctrl+C`) ou de fin normale.
+4. Le trap `cleanup EXIT` applique la politique configurée : vérifier les journaux pour savoir si l'instance a été conservée ou détruite. En mode chaud/épinglé, ne pas interrompre le superviseur en cours pour le recharger; le signal peut détruire le cache et aucun arrêt inter-cycle sûr n'est encore confirmé.
 5. `rsync` (ou `tar+ssh`) pousse le code cible, `docs/` (isolé dans `.factory-docs` si projet externe), les scripts (`.factory-scripts` si projet externe) et `.env.mock` en excluant `.git` et le `.env` local.
 
-### Phase B : Exécution Massive sur GPU (`ContainerGpu`)
-1. `run_gpu_task.sh` démarre dans le conteneur Vast.ai sous un verrou temporel strict (`timeout 30m`).
+### Phase B : Exécution des micro-sprints GPU (`ContainerGpu`)
+1. `run_gpu_task.sh` démarre sur l'instance Vast.ai pré-validée, sous un budget dérivé de `CYCLE_DURATION_MIN` et `CYCLE_GPU_MARGIN_MIN`; le profil observé réserve quatre minutes à la préparation, au rapatriement et à la validation.
 2. **Mode Code :**
    * Démarre `Ollama` (ou `vLLM`) et charge le modèle de code `qwen3-coder:30b` (Qwen3-Coder-30B-A3B-Instruct, MoE 30,5B / 3,3B actifs, ~19 Go Q4_K_M).
    * Configure `Podman` en mode rootless (`--storage-driver=vfs` ou `fuse-overlayfs`).
-   * Exécute `gpu_dev_loop.py` qui lit `docs/NEXT_SPRINT.md`, modifie `src/`, lance `podman-compose` + `tests/unit/` et boucle sur ses propres erreurs jusqu'à réussite.
+   * `gpu_multiagent.py` lit le noyau prioritaire de `docs/08_NEXT_SPRINT.md` et exécute des micro-sprints isolés selon `GPU_WORKERS` et le temps restant. Après un appel planner lent, aucun worker nouveau ne doit démarrer si l'échéance est dépassée; les changements fusionnés passent ensuite une vérification finale.
 3. **Mode Médias / Vidéos lourdes :**
    * Génère les fichiers `.mp4` ou artefacts dans `/workspace/output/`.
    * En parallèle sur Fedora, `vast_supervisor.sh` exécute toutes les 15 secondes un `rsync --remove-source-files` pour aspirer les vidéos dès leur création vers `outputs_ia/` et libérer le disque du conteneur.
 
-### Réglages Code-Only RTX 5090 (à appliquer au moteur d'inférence)
+### Réglages d'inférence (à vérifier dans `.env`)
 
-1. **Continuous Batching vLLM / SGLang :** 4 à 8 sous-tâches indépendantes en parallèle (NVFP4/MXFP4) pour viser **500–800+ tokens/s** cumulés au lieu d'une requête unique limitée par la bande passante mémoire.
-2. **Structured Outputs :** schéma JSON strict (`path`/`content`) et température **0.0–0.1** pour éliminer le texte conversationnel et les erreurs de parsing.
-3. **N-gram Speculative Decoding :** activer le Prompt-Lookup dans vLLM ou llama.cpp pour réutiliser les tokens du plan et gagner **+30 % à +60 %** de vitesse.
-4. **Taille des fichiers :** **< 150 lignes** → réécriture complète via `files` ; **>= 150 lignes** → `edits` Search/Replace ciblés.
+1. Ne pas recopier des chiffres de débit ou un profil RTX 5090 dans une configuration RTX 3090 sans mesure locale.
+2. Pour le profil RTX 3090 observé, commencer à `OLLAMA_NUM_CTX=8192`, cache KV `q8_0`, `OLLAMA_NUM_PARALLEL=1` et `GPU_WORKERS=1`; vérifier résidence CUDA, mémoire et absence d'OOM avant d'augmenter la concurrence.
+3. Valider chaque plan et patch par le JSON Schema configuré; traiter une génération mal formée comme un micro-sprint rejeté et conserver le diagnostic.
+4. Respecter les règles d'édition de la factory (`FULL_REWRITE_MAX_LINES` et politique Write-First); les seuils ne remplacent pas la validation du diff.
 
-### Phase C : Rapatriement, Destruction, Test Réel & QA BrowserOS (`Vast.ai -> Fedora`)
-1. À l'issue des 30 minutes (ou fin de tâche), `vast_supervisor.sh` rapatrie `src/`, `tests/` et les logs vers Fedora, puis **détruit immédiatement l'instance Vast.ai**.
-2. Fedora lance la stack locale avec le **vrai `.env`** (`podman-compose --env-file .env up -d --build`) et exécute `tests/integration/`.
+### Phase C : Rapatriement, Tests & QA (`Vast.ai -> Hôte`)
+1. À la fin de chaque cycle configuré ou de la tâche, `vast_supervisor.sh` rapatrie le code et les journaux par bundle Git non destructif avant l'intégration locale.
+2. L'hôte lance la stack locale avec sa configuration protégée, puis exécute `ci-local.sh`, les tests d'intégration et les contrôles réellement présents dans le projet.
 3. **Essai localhost & QA visuelle BrowserOS neo (`scripts/localhost_browseros_qa.sh`) :**
-   * Le site développé est lancé sur `localhost` (`LOCALHOST_URL`, ex. `http://localhost:8080`), sondé automatiquement (`scripts/visual_qa_probe.py`) puis essayé en conditions réelles dans **BrowserOS neo** (`scripts/browseros_visual_probe.js` via `browseros-neo:run` + `screenshot` desktop/mobile + `snapshot`/`act`).
+   * `scripts/visual_qa_probe.py` contrôle l'HTTP et le HTML initial des routes. Cette sonde n'est pas une session BrowserOS interactive : captures, snapshots et actions réelles ne sont déclarés faits que si le MCP BrowserOS neo est connecté et que leurs preuves existent.
    * Les défauts visuels manqués (débordements, images/assets cassés, contrastes, ergonomie TDAH-Friendly, états vides/erreur, responsive) sont documentés dans `docs/10_VISUAL_DEFECTS_REPORT.md`.
 4. Les résultats et logs d'erreurs réelles sont écrits dans `docs/09_CYCLE_REPORT.md`.
 
@@ -66,50 +66,50 @@ Créer un **dossier portable, reproductible et agnostique** permettant d'automat
 3. Il met à jour `docs/05_ARCHITECTURE.md` avec les fonctionnalités validées en conditions réelles.
 4. Si des défauts visuels, erreurs d'intégration API ou améliorations prioritaires subsistent :
    * Il rédige les corrections et améliorations « Faire Mieux » (harmonisées Anti-Akira) dans `docs/08_NEXT_SPRINT.md`.
-   * Il commit et pousse sur la branche `ai-auto-improve` via les clés SSH locales de Fedora.
-   * Il relance automatiquement le cycle suivant de 30 minutes jusqu'à création du fichier marqueur `.DONE`.
+   * Il importe et vérifie les bundles sans écraser les modifications locales; tout push distant reste soumis à l'autorisation et à la configuration en vigueur.
+   * Il ne lance le cycle suivant que si les limites de temps, le budget, le plancher de crédit et l'état de l'instance le permettent.
 
 ---
 
 ## 5. Instructions pour Antigravity (Génération Initiale)
 
 Lorsque tu initialises ce dossier portable, génère tous les fichiers listés dans la section 3 en respectant impérativement ces contraintes techniques :
-1. **Tolérance aux pannes :** Tous les scripts Bash doivent utiliser `set -euo pipefail` et implémenter un `trap` de destruction d'instance Vast.ai.
+1. **Tolérance aux pannes :** Tous les scripts Bash doivent utiliser `set -euo pipefail` et un `trap cleanup` qui applique explicitement la politique de conservation ou de destruction de l'instance.
 2. **Compatibilité Podman :** Toute commande de conteneurisation dans `scripts/run_gpu_task.sh` doit fonctionner sans démon root (`podman` + `podman-compose` avec fallback `--storage-driver=vfs`).
 3. **Protection anti-boucle infinie :** Implémenter un fichier compteur `.CYCLE_COUNT` sur Fedora qui stoppe l'orchestration automatique au bout de `MAX_CYCLES` itérations ou dès la présence du fichier `.DONE`.
 4. **Agnosticisme :** Permettre de basculer entre `TASK_MODE=code` et `TASK_MODE=media` via une simple variable dans `config/factory.conf`.
 
 ---
 
-## 6. Cycle Classique de l'Agent Orchestrateur (20 minutes)
+## 6. Cycle configuré de l'Agent Orchestrateur
 
-Le superviseur hôte **n'implémente pas** : il pilote une boucle de quatre étapes, répétée jusqu'à la perfection du projet ou l'atteinte des garde-fous (`.DONE`, `MAX_CYCLES`, `AUTONOMOUS_MAX_HOURS`, `MAX_BUDGET_USD`).
+Le superviseur hôte orchestre et vérifie. Il suit `CYCLE_DURATION_MIN` (10 minutes dans la configuration RealStackCMS observée), avec une marge définie par `.env`. Le démarrage à froid et le téléchargement d'un modèle peuvent dépasser le temps worker; les cycles chauds réutilisent l'instance et le modèle vérifiés. La boucle s'arrête dès qu'un garde de temps, de budget, de crédit ou d'instance refuse la suite.
 
-### Étape 1 — L'orchestrateur développe un plan immense (`T0`)
+### Étape 1 — Planifier depuis les preuves (`T0`)
 - Lire l'état réel : `07_IMPROVEMENT_AUDIT.md`, `09_CYCLE_REPORT.md`, `10_VISUAL_DEFECTS_REPORT.md`, résultats de tests, `gpu_memory.json`, benchmark concurrentiel de la niche.
-- Rédiger `08_NEXT_SPRINT.md` avec un **noyau multi-workers front-loadé** (les 3 500 premiers caractères sont seuls lus par le planner GPU) : un objectif massif par worker (`backend`, `harvester`, `frontend`, `packages`), les fichiers cibles, les critères d'acceptation, l'inspiration concurrentielle (licences permissives) et la doctrine Anti-Akira.
-- Le plan doit être assez vaste pour occuper les 20 minutes : plusieurs fichiers, plusieurs tests, plusieurs écrans ou endpoints par worker ; interdiction de se limiter à une seule petite modification.
+- Rédiger `08_NEXT_SPRINT.md` avec un noyau front-loadé dans les 3 500 premiers caractères : objectif atomique, fichiers cibles, critères, preuve de test et doctrine Anti-Akira; ne remplir que les workers autorisés par `GPU_WORKERS`.
+- Adapter la portée au temps réellement disponible après le préflight. Un petit changement vérifiable vaut mieux qu'un patch massif qui ne peut pas être testé avant l'échéance.
 
-### Étape 2 — Les workers développent 20 minutes non-stop (`T0 → T0+20`)
-- L'orchestrateur lance `scripts/vast_supervisor.sh --keep-warm` et reste en **stand-by** : il n'interrompt pas la session, ne micro-gère pas et ne relance pas les workers.
-- Les workers GPU travaillent en parallèle dans des sandboxes disjointes (PostgreSQL/Redis isolés), avec le modèle résident (`qwen3-coder:30b`), contrats/schémas d'abord, puis code, puis tests.
-- Le timeout GPU (`CYCLE_TIMEOUT_GPU = CYCLE_DURATION_MIN - CYCLE_GPU_MARGIN_MIN`) borne la session ; l'instance reste chaude pour le cycle suivant.
+### Étape 2 — Développement dans la fenêtre worker
+- Le superviseur lance exactement une boucle selon le mode autorisé (`--autonomous` ou `--keep-warm`), puis suit les journaux au moins chaque minute sans interrompre une tâche active ni démarrer un second superviseur.
+- Les workers utilisent les sandboxes transactionnelles et le modèle résident (`qwen3-coder:30b`). Avec `GPU_WORKERS=1`, une seule tâche est exécutée à la fois; chaque micro-sprint doit produire un diff vérifiable.
+- `CYCLE_TIMEOUT_GPU` et l'échéance absolue bornent le travail; après l'échéance, le planner ne lance aucun nouveau worker et les modifications fusionnées passent la vérification finale. Une instance chaude reste épinglée si Vast/SSH la confirment.
 
-### Étape 3 — Rapatriement, analyse et tests (`T0+20 → T0+25`)
+### Étape 3 — Rapatriement, analyse et tests
 - Rapatrier le code et les logs sur l'hôte ; vérifier l'intégrité des tests protégés par SHA-256 (rollback automatique en cas de modification).
-- Exécuter `npm run typecheck`, `npm run test`, `npm run lint`, `npm run test:cli`, `npm run test:sdui`, l'intégration PostgreSQL, puis la QA localhost et BrowserOS (desktop + mobile).
+- Exécuter `ci-local.sh` et les suites du dépôt; vérifier le HTML initial des routes critiques. La sonde HTTP ne prouve pas une interaction BrowserOS : captures, snapshots et actions réelles ne sont déclarés faits que si le MCP est connecté et ses preuves enregistrées.
 - Consigner les résultats, les régressions, les défauts visuels et les preuves dans `09_CYCLE_REPORT.md` et `10_VISUAL_DEFECTS_REPORT.md`.
 
-### Étape 4 — L'orchestrateur améliore et développe un nouveau plan immense (`T0+25 → T0+30`)
+### Étape 4 — Amélioration et nouveau plan
 - Analyser le diff et les rapports, mettre à jour `07_IMPROVEMENT_AUDIT.md` avec le score `S = (I × A) / E`.
 - Corriger ou rollback les régressions ; mettre à jour l'architecture et les contrats si nécessaire.
-- Rédiger un **nouveau** `08_NEXT_SPRINT.md` plus ambitieux, fondé sur les preuves du cycle précédent et les meilleures pratiques de la niche, puis relancer l'étape 2.
+- Rédiger `08_NEXT_SPRINT.md` à partir des preuves du cycle précédent et ne relancer que si le garde de temps, de budget, de crédit et d'instance l'autorise.
 
-> **Interdiction :** réutiliser tel quel un plan précédent. Chaque cycle de 20 minutes doit apporter un lot massif, testé, harmonisé et mesurable.
+> **Interdiction :** réutiliser un plan précédent ou confondre approbation d'un audit avec preuve produit. Chaque cycle doit apporter un diff utile, une preuve de test et un statut QA exact.
 
 ## Exigences de fiabilité d'infrastructure — mise à jour 2026-12-05
 
-Le périmètre de développement prioritaire est la factory `ai-hybrid-factory/`. Les travaux sur le projet produit cible restent en pause jusqu'à validation des conditions d'exécution Vast.
+Le périmètre actif est le projet cible réel, RealStackCMS, lorsque préflight, instance, temps et crédit sont valides. Les améliorations d'outillage relèvent du superviseur hôte; les workers GPU ne doivent pas recevoir de tâches d'exploitation Vast.
 
 1. Séparer le budget de préparation/démarrage (`GPU_TASK_WALL_TIMEOUT`) du budget worker (`CYCLE_TIMEOUT_GPU`) et borner individuellement APT, Node, Ollama, SSH et synchronisation.
 2. Favoriser l'image Ollama préinstallée, puis essayer une image générique sur une offre neuve si démarrage/SSH échoue.

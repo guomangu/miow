@@ -15,12 +15,14 @@ GUARD = ROOT / "scripts" / "check_vast_account_floor.py"
 KEY_WRITER = ROOT / "scripts" / "write_vast_cli_key.py"
 
 
-def _mock_vast_cli(tmp_path, credit):
+def _mock_vast_cli(tmp_path, credit, balance=0):
     cli = tmp_path / "vastai"
     cli.write_text(
         "#!/usr/bin/env python3\n"
         "import json, sys\n"
-        "print(json.dumps({'dph_total': 0.26} if 'instance' in sys.argv else {'credit': "
+        "print(json.dumps({'dph_total': 0.26} if 'instance' in sys.argv else {'balance': "
+        + repr(balance)
+        + ", 'credit': "
         + repr(credit)
         + "}))\n"
     )
@@ -34,7 +36,7 @@ class AccountGuardTests(unittest.TestCase):
         self.assertAlmostEqual(required_credit(10, 0.6, 0.25, 2), 10.608333333333333)
 
     def test_guard_allows_credit_above_reserved_floor(self):
-        cli = _mock_vast_cli(self.tmp_path, 10.7)
+        cli = _mock_vast_cli(self.tmp_path, 10.7, balance=0)
         env = {**os.environ, "PATH": f"{self.tmp_path}:{os.environ['PATH']}"}
         result = subprocess.run(
             [sys.executable, str(GUARD), "--min-balance", "10", "--reserve", "0.6", "--hourly-rate", "0.25", "--minutes", "2", "--workdir", str(self.tmp_path)],
@@ -46,6 +48,19 @@ class AccountGuardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("allowed", result.stdout)
         self.assertNotIn(str(cli), result.stdout)
+
+    def test_guard_uses_credit_when_raw_balance_is_zero(self):
+        _mock_vast_cli(self.tmp_path, credit=10.7, balance=0)
+        env = {**os.environ, "PATH": f"{self.tmp_path}:{os.environ['PATH']}"}
+        result = subprocess.run(
+            [sys.executable, str(GUARD), "--min-balance", "10", "--reserve", "0.6", "--hourly-rate", "0.25", "--minutes", "2", "--workdir", str(self.tmp_path)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("credit=10.700000", result.stdout)
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

@@ -2,9 +2,10 @@
 
 > **[DIRECTIVE PRIORITAIRE POUR TOUTE INTELLIGENCE ARTIFICIELLE SUPERVISEUR]**  
 > Avant d'installer, planifier, modifier du code ou louer un GPU :
-> 1. **LISEZ CE DOCUMENT EN ENTIER**, puis consultez les chapitres ordonnés **[`01`](./01_WHITE_PAPER.md) à [`10`](./10_VISUAL_DEFECTS_REPORT.md)** dans [`docs/`](./).
-> 2. **NE SUPPOSEZ JAMAIS QUE LA DOCUMENTATION EST À JOUR POUR LE PROJET ACTUEL.** Vous intervenez peut-être sur un **nouveau projet**, un **clonage vierge sans clés**, une **autre machine/OS**, ou un **stade d'avancement différent**.
-> 3. **VÉRIFIEZ SYSTÉMATIQUEMENT LA RÉALITÉ DU POSTE ET DU PROJET CIBLE**, puis **adaptez la documentation (`01`..`10`) et `.env`** si vous détectez le moindre décalage — ou **demandez explicitement à l'humain** les accès/clés/informations manquants avant de continuer.
+> 1. **Au lancement du développement, lisez intégralement [`01_prompt_superviseur.md`](./prompts_systeme/01_prompt_superviseur.md)** : ses 100 règles condensent l'initialisation, le pilotage des cycles, les contrôles et les pièges observés.
+> 2. **LISEZ CE DOCUMENT EN ENTIER**, puis consultez les chapitres ordonnés **[`01`](./01_WHITE_PAPER.md) à [`10`](./10_VISUAL_DEFECTS_REPORT.md)** dans [`docs/`](./).
+> 3. **NE SUPPOSEZ JAMAIS QUE LA DOCUMENTATION EST À JOUR POUR LE PROJET ACTUEL.** Vous intervenez peut-être sur un **nouveau projet**, un **clonage vierge sans clés**, une **autre machine/OS**, ou un **stade d'avancement différent**.
+> 4. **VÉRIFIEZ SYSTÉMATIQUEMENT LA RÉALITÉ DU POSTE ET DU PROJET CIBLE**, puis **adaptez la documentation (`01`..`10`) et `.env`** si vous détectez le moindre décalage — ou **demandez explicitement à l'humain** les accès/clés/informations manquants avant de continuer.
 
 ---
 
@@ -41,8 +42,8 @@ Faites toujours preuve de jugement par rapport à ce que le poste et le projet c
 | **3. Clé SSH manquante sur le poste ou non enregistrée sur Vast.ai** | Vérifier `vastai show ssh-keys --raw`. Si aucune clé locale `~/.ssh/id_*.pub` n'existe, en générer une (`ssh-keygen -t ed25519`) avec accord utilisateur ou l'aider, puis enregistrer son **contenu** (jamais son chemin brut ! Voir §3.A) via `vastai create ssh-key "$(cat ~/.ssh/id_ed25519.pub)"`. |
 | **4. `NEO_API_KEY` absent / mode planificateur** | Vérifier `HOST_PLANNER_MODE` dans `.env`. Sans clé `NEO_API_KEY`, le planificateur bascule automatiquement en mode `deterministic` local ; si l'utilisateur souhaite Gemini Neon en raisonnement `high`, lui demander sa clé pour `.env`. |
 | **5. Nouveau projet ou changement de `TARGET_PROJECT_DIR`** | • Si le projet vit *dans* le monorepo `ai-hybrid-factory/`, laisser `TARGET_PROJECT_DIR=""`.<br>• Si c'est un **projet externe** (ex. `../mon-projet`), vérifier qu'il existe, configurer `TARGET_PROJECT_DIR="../mon-projet"` dans `.env`, l'ajouter au `.gitignore` racine de `Dev` pour séparer les deux dépôts Git, et adapter `PROJECT_SUBJECT`, `LOCALHOST_ROUTES`, `COMPETITOR_REPOS`.<br>• Si on démarre un **nouveau projet** alors que les rapports contiennent encore l'historique d'un ancien projet : exécuter `node scripts/reset_project.mjs --dry-run` puis `--yes`, et **adapter [`01_WHITE_PAPER.md`](./01_WHITE_PAPER.md), [`05_ARCHITECTURE.md`](./05_ARCHITECTURE.md), [`07_IMPROVEMENT_AUDIT.md`](./07_IMPROVEMENT_AUDIT.md) et [`08_NEXT_SPRINT.md`](./08_NEXT_SPRINT.md)** pour refléter exactement le nouveau projet ! |
-| **6. Documentation (`01..10`) désynchronisée de la structure ou du projet** | **Corriger et adapter les documentations** (`01_WHITE_PAPER.md`, `05_ARCHITECTURE.md`, `06_GUIDE_FACTORY_ET_SCRIPTS.md`, etc.) dès qu'un écart réel existe (nouveaux dossiers, autre langage, nouvelles routes, changement d'architecture, nouvel outil) avant de lancer des cycles GPU. |
-| **7. Temps de dev, budget & carte GPU** | Ne jamais partir d'une valeur mémorisée : lire `.env` (`AUTONOMOUS_MAX_HOURS`, `CYCLE_DURATION_MIN`, `MAX_CYCLES`, `MAX_BUDGET_USD`, `GPU_QUERY`, `VAST_STRICT_GPU`, `VAST_MAX_DPH`). Si l'utilisateur demande un nouveau budget/temps ou n'a rien défini, évaluer le marché Vast.ai en direct (`vastai search offers`) entre `RTX_3090`, `RTX_4090` et `RTX_5090` selon la VRAM nécessaire au modèle (`qwen3-coder:30b` + contexte `16k` + `OLLAMA_NUM_PARALLEL=3` est très à l'aise sur `>= 32 Go` comme la `RTX_5090`). |
+| **6. Documentation désynchronisée de la structure ou du projet** | **Lire et corriger les documents concernés** dans `docs/` (chapitres, prompts et OpenAPI) dès qu'un écart réel existe (nouveaux dossiers, autre langage, nouvelles routes, changement d'architecture, nouvel outil) avant de lancer des cycles GPU. |
+| **7. Temps de dev, budget & carte GPU** | Ne jamais partir d'une valeur mémorisée : lire `.env` (`AUTONOMOUS_MAX_HOURS`, `CYCLE_DURATION_MIN`, `MAX_CYCLES`, `MAX_BUDGET_USD`, `GPU_QUERY`, `VAST_STRICT_GPU`, `VAST_MAX_DPH`, `VAST_ACCOUNT_MIN_BALANCE_USD`, `VAST_TRANSFER_RESERVE_USD`) et l'autorisation de campagne. Appliquer le plafond le plus bas et le plancher de crédit. Dans le profil RealStackCMS observé : `qwen3-coder:30b` sur RTX 3090, contexte `8192`, un worker; ne jamais remplacer automatiquement une instance chaude épinglée. |
 
 ### Adaptation au Stade d'Avancement du Projet (`stage`)
 
@@ -62,7 +63,7 @@ Ces enseignements proviennent de débogages réels sur cette infrastructure ; le
 2. **Destruction d'instance :** `vastai destroy instance <ID>` rejette `--force` et requiert `-y` (`</dev/null`).
 3. **Filtrage GPU côté serveur :** sans `gpu_name=...` dans la requête Vast, l'API renvoie les offres les moins chères tous GPU confondus (`P40`, `CMP`...), faussant les fallbacks. Toujours filtrer côté serveur et utiliser `VAST_STRICT_GPU="true"` quand une carte précise est voulue.
 4. **Arrondi VRAM Vast.ai :** une carte de 32 Go (ex. `RTX_5090`) est souvent remontée à ~`31.8 Go`. Garder `VAST_MIN_VRAM_GB=24` avec `GPU_QUERY="RTX_5090"` et `VAST_STRICT_GPU="true"` évite de filtrer à tort de vraies 5090.
-5. **Session chaude multi-cycles (`GPU_REUSE_WARM_INSTANCE=true`) :** conserver l'instance entre cycles de 20–30 min évite de re-télécharger ~19 Go de poids LLM (`qwen3-coder:30b`) à chaque cycle ; activer `GPU_CHECKPOINT_INTERVAL_SEC` (ex. `300`) pour rapatrier régulièrement l'avancement.
+5. **Session chaude multi-cycles (`GPU_REUSE_WARM_INSTANCE=true`, `GPU_PIN_INSTANCE=true`) :** conserver la même instance vérifiée entre cycles évite de réinstaller les dépendances et de recharger le modèle à chaque tranche. Le cycle 44 a réutilisé le cache modèle et ignoré `npm ci`; vérifier chaque minute le journal, le crédit et l'état SSH/Vast sans lancer un second superviseur. Les checkpoints n'annulent pas le rapatriement Git de fin de cycle.
 6. **Garde de chargement `vast_supervisor.sh` :** ne jamais `source` `vast_supervisor.sh` sans `SUPERVISOR_LIBRARY_ONLY=1` (doublé d'un garde `BASH_SOURCE[0]`), sinon `main` tente de louer une instance !
 7. **Traps Bash sous `set -u` (`bash -c`) :** utiliser `${BASH_SOURCE[0]:-${0:-bash}}` dans les `trap ERR`, jamais de `| head` (piège `#30`) ni de `A && B` en fin de fonction (piège `#31`).
 
@@ -137,18 +138,18 @@ bash scripts/vast_supervisor.sh --autonomous
 
 ---
 
-## 6. Cycle Classique de l'Agent Orchestrateur (20 minutes, boucle infinie)
+## 6. Cycle configuré de l'Agent Orchestrateur
 
-L'agent superviseur (ex. **Gemini Hydrogen High**) **ne code pas** : il orchestre, contrôle et arbitre. Chaque cycle suit exactement quatre étapes :
+Le superviseur hôte orchestre et vérifie. Il suit `CYCLE_DURATION_MIN` (10 minutes dans la configuration RealStackCMS observée), avec une marge de préparation/rapatriement définie par `.env`. Le démarrage à froid et le téléchargement d'un modèle peuvent dépasser le temps de travail; les cycles chauds réutilisent l'instance épinglée et son cache quand le préflight Vast/SSH le confirme.
 
-| Étape | Moment | Responsabilité de l'orchestrateur | Preuves / artefacts |
+| Étape | Moment | Responsabilité | Preuves / artefacts |
 | :---: | :--- | :--- | :--- |
-| **1. Plan immense** | `T0` | Analyse l'état réel (audit `07`, rapport `09`, défauts visuels `10`, tests, benchmark de la niche) et rédige un plan **massif et multi-workers** dans `docs/08_NEXT_SPRINT.md`. Le noyau du plan tient dans les **3 500 premiers caractères** lus par le planner GPU : objectifs par worker (`backend`, `harvester`, `frontend`, `packages`), fichiers cibles, critères d'acceptation, inspiration concurrentielle et doctrine Anti-Akira. | `08_NEXT_SPRINT.md` front-loadé, backlog `S = I×A/E` |
-| **2. Développement 20 min non-stop** | `T0 → T0+20` | Reste en **stand-by** : les workers GPU exécutent le plan en parallèle dans des sandboxes disjointes (contrats/schémas d'abord, puis code, puis tests). Aucune interruption ni micro-management pendant la session. | Logs `gpu_dev_loop.log`, `gpu_memory.json`, workers `backend`/`harvester`/`frontend`/`packages` |
-| **3. Rapatriement, analyse & tests** | `T0+20 → T0+25` | Rapatrie le code sur l'hôte, vérifie l'intégrité des tests protégés (SHA-256), exécute `typecheck`, `test`, `lint`, `test:cli`, `test:sdui`, l'intégration PostgreSQL, puis la QA localhost/BrowserOS. Consigne régressions et défauts visuels. | `09_CYCLE_REPORT.md`, `10_VISUAL_DEFECTS_REPORT.md`, diff Git, résultats de tests |
-| **4. Amélioration & nouveau plan immense** | `T0+25 → T0+30` | Analyse le diff, met à jour `07_IMPROVEMENT_AUDIT.md`, corrige ou rollback les régressions, puis rédige un **nouveau** plan immense pour le cycle suivant. Le compteur `.CYCLE_COUNT` avance et l'instance GPU chaude est réutilisée. | `07_IMPROVEMENT_AUDIT.md` mis à jour, nouveau `08_NEXT_SPRINT.md`, commit `ai-auto-improve` |
+| **1. Planifier** | Début du cycle | Lire les docs d'état, le diff, les erreurs, les tests et le crédit; placer un objectif mesurable dans les 3 500 premiers caractères de `08_NEXT_SPRINT.md`, en respectant `GPU_WORKERS` et le scope réellement disponible. | Plan prioritaire, critères d'acceptation, score `S = I×A/E` |
+| **2. Développer** | Fenêtre worker | Suivre les journaux au moins chaque minute sans interrompre une tâche active. Fusionner seulement les micro-sprints qui produisent un diff et passent leur audit; un patch mal formé ou vide n'est pas du travail livré. | Journaux GPU, diff isolé, audit par sprint |
+| **3. Rapatrier et tester** | Fin de tâche | Rapatrier les bundles sans écraser les changements locaux; exécuter les vérifications disponibles, la stack locale et les tests documentés. Vérifier le HTML initial des routes critiques. | `09_CYCLE_REPORT.md`, logs d'intégration, rapport visuel |
+| **4. Apprendre et replannifier** | Avant toute reprise | Distinguer succès global et défauts UX encore ouverts; corriger ou rollback les régressions, mettre à jour l'audit et le plan, puis ne continuer que si instance, budget, crédit et échéance le permettent. | `07_IMPROVEMENT_AUDIT.md`, `08_NEXT_SPRINT.md`, état de garde |
 
-**Règle d'or :** le plan n'est **jamais recyclé** tel quel. Toutes les 20 minutes, l'orchestrateur produit de nouveaux objectifs plus ambitieux, fondés sur les preuves du cycle précédent et le benchmark de la niche, jusqu'à la perfection du projet ou l'atteinte de `.DONE`, `MAX_CYCLES`, `AUTONOMOUS_MAX_HOURS` ou `MAX_BUDGET_USD`.
+**Règle d'or :** ne jamais recycler un plan ou traiter l'approbation du QA auditor comme preuve produit suffisante. Le résultat est établi par les tests et contrôles observés; les limites `.DONE`, `MAX_CYCLES`, `AUTONOMOUS_MAX_HOURS`, `MAX_BUDGET_USD` et le plancher de crédit restent prioritaires.
 
 ---
 
@@ -158,7 +159,7 @@ Avant de lancer un agent, tu **dois** lui fournir le prompt système corresponda
 
 | Agent cible | Prompt système à fournir | Contenu |
 | :--- | :--- | :--- |
-| **Superviseur / orchestrateur** | [`01_prompt_superviseur.md`](./prompts_systeme/01_prompt_superviseur.md) | Cycle 20 min, plan immense, contrôle, QA, budget, sécurité, documentation |
+| **Superviseur / orchestrateur** | [`01_prompt_superviseur.md`](./prompts_systeme/01_prompt_superviseur.md) | Lecture intégrale au lancement, initialisation, cycle configuré, contrôle, QA, budget, sécurité, documentation |
 | **Workers GPU** (`backend`, `harvester`, `frontend`, `packages`) | [`02_prompt_workers.md`](./prompts_systeme/02_prompt_workers.md) | Scope disjoint, protocole JSON, contrats, qualité, tests, UX TDAH, Anti-Akira |
 | **Sous-agents workers** | [`03_prompt_sous_agents_workers.md`](./prompts_systeme/03_prompt_sous_agents_workers.md) | Sous-tâche atomique, diff minimal, vérifications ciblées, rapport au parent |
 

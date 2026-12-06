@@ -400,7 +400,7 @@ def _failure_learning(worker: str, stage: str, error_text: str) -> dict[str, Any
     elif "bloc 'search' introuvable" in normalized or "doit correspondre exactement" in normalized:
         category, remediation = "search_block_mismatch", "Recopier un bloc distinctif d'au moins 40 caracteres depuis TARGET_FILE; le validateur tolere uniquement l'indentation si l'occurrence reste unique, puis remplacer ce bloc exact."
     elif "reecriture complete interdite" in normalized or "reecriture suspecte" in normalized or "tronc" in normalized or "mode replace_file" in normalized:
-        category, remediation = "unsafe_large_rewrite", "repartir du fichier complet du sandbox et faire un search/replace exact, sans remplacer le fichier entier."
+        category, remediation = "unsafe_large_rewrite", "Pour un fichier existant de plus de 20 lignes, renvoyer uniquement edits[] avec path, search exact d'au moins 40 caracteres et replace local; n'utiliser ni files ni replace_file. Si aucun patch cible n'est sûr, choisir une autre correction autorisee."
     elif re.search(r"\bts\d{4}\b", normalized) or "unterminated string" in normalized or "unexpected token" in normalized:
         category, remediation = "typescript_syntax_error", "corriger la premiere erreur TypeScript/JSX indiquee, par search/replace local; verifier l'equilibre des balises et des guillemets sans reecrire le fichier entier."
     elif "write-first" in normalized or stage == "write_first":
@@ -434,6 +434,33 @@ def _retry_feedback(event: dict[str, Any]) -> str:
         + str(event.get("remediation", "diagnostiquer avant de repeter"))
         + "\nCette relance repart d'un sandbox propre. Ne reproduis pas l'approche fautive."
     )
+
+
+def _blocked_rewrite_feedback(sandbox: Path, error_text: str) -> str:
+    """Ajoute le fichier exact et le format de patch requis après un rejet de réécriture."""
+    patterns = (
+        r"Reecriture complete interdite pour ([^\s(]+)\s*\(",
+        r"Reecriture suspecte \(([^\s]+) reduit",
+    )
+    rel = next((match.group(1) for pattern in patterns if (match := re.search(pattern, error_text))), "")
+    if not rel:
+        return ""
+    source = sandbox / rel
+    contents = ""
+    safe_source = True
+    try:
+        source.resolve().relative_to(sandbox.resolve())
+    except (OSError, RuntimeError, ValueError):
+        safe_source = False
+    if safe_source and source.exists() and source.is_file():
+        contents = source.read_text(encoding="utf-8", errors="ignore")[:6000]
+    feedback = [
+        f"Fichier rejeté: {rel}. Réparation obligatoire: renvoie une entrée `edits[]` avec `path`, `search` et `replace`; `search` doit recopier exactement un bloc unique d'au moins 40 caractères, `replace` ne contient que la modification locale.",
+        "N'envoie pas ce fichier dans `files` et n'utilise pas `replace_file`. Si aucune modification locale sûre ne répond à l'objectif, choisis une autre cible autorisée.",
+    ]
+    if contents:
+        feedback.append(f"=== SOURCE DE {rel} ===\n{contents}")
+    return "\n".join(feedback)
 
 
 def _should_suppress_qa_failure(stage: str, result: dict[str, Any]) -> bool:
@@ -783,18 +810,9 @@ def _run_worker_task(
                     _dump_worker_error(workdir, sprint_id, worker_name, "apply", note)
                     stuck, reason, hint = detector.observe(sandbox, [], False, note)
                     last_error = f"{hint}\n{note}".strip()
-                    if "Reecriture suspecte" in note:
-                        m = re.search(r"Reecriture suspecte \(([^ ]+) reduit", note)
-                        if m:
-                            rel = m.group(1)
-                            p = sandbox / rel
-                            if p.exists() and p.is_file():
-                                current = p.read_text(encoding="utf-8", errors="ignore")[:6000]
-                                last_error += (
-                                    f"\n=== CONTENU ACTUEL DE {rel} (ne pas tronquer) ===\n{current}\n"
-                                    "INTERDIT : mode replace_file sur ce fichier. Utilise search/replace "
-                                    "avec un extrait exact d'au moins 40 caracteres."
-                                )
+                    rewrite_feedback = _blocked_rewrite_feedback(sandbox, note)
+                    if rewrite_feedback:
+                        last_error = f"{last_error}\n{rewrite_feedback}".strip()
                     if stuck:
                         last_error = f"{reason}: {last_error}"
                         break
@@ -1018,6 +1036,7 @@ def run_multiagent_session(
             sprint_index=sprint_idx,
             remaining_sec=remaining_sec,
         )
+        remaining_sec = int(soft_deadline - time.monotonic()) if soft_deadline < 1e15 else 1800
         log_fn(f"[Sprint {sprint_idx}/{max_sprints}] {sprint['sprint_title']} (done={sprint['done']})")
         if sprint["done"] and not sprint["tasks"] and not sprint["contract_goal"]:
             ok_final, out_final = full_verify_fn()
@@ -1059,6 +1078,13 @@ def run_multiagent_session(
                     "tasks": [{"worker": "backend", "scope": ["backend"], "goal": f"Corriger :\n{out_final[-1500:]}"}],
                     "done": False,
                 }
+
+        if time.monotonic() >= soft_deadline:
+            log_fn(
+                f"[Session] Marge worker atteinte pendant la planification du micro-sprint {sprint_idx}; "
+                "sprint non demarre, lancement de la verification finale"
+            )
+            break
 
         pre_snap = snapshot_workspace(workdir)
         sprint_changed: list[str] = []

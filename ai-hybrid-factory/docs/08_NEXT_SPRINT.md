@@ -1,11 +1,11 @@
 # Reprise de développement — cycles RTX 3090, 2026-12-06
 
-> **Priorité active : fiabiliser `ai-hybrid-factory` sans gaspiller la session GPU chaude.** Le préflight, le cache Ollama, les limites de durée et le checkpoint sans intégration non validée ont été observés sur la même RTX 3090. Les cycles 38 à 40 ont obtenu des merges et audits QA approuvés, mais la vérification globale finale a renvoyé un code d'échec. Le journal de fin de session transmet maintenant son diagnostic; le superviseur hôte doit traiter cette preuve directement.
+> **État de campagne : arrêt financier après le cycle 46.** Le code 124, le typecheck frontend échoué et l'audit QA refusé ont rendu le cycle invalide; aucun bundle du cycle n'a été intégré. Après le rapport, une correction locale RealStackCMS a supprimé les défauts HTML de titre/hiérarchie sur `/`, `/login` et `/studio`, et le serveur statique sert maintenant correctement les routes exportées. Cette correction n'a pas été intégrée au GPU; l'audit BrowserOS reste en attente.
 
-> **Verrou du planner :** ne crée aucune tâche RealStackCMS pour modifier `gpu_dev_loop.py`, `vast_supervisor.sh`, un préflight Vast/Ollama, le budget hôte ou la durée des workers. Ces changements appartiennent au superviseur hôte, pas aux workers `backend`, `harvester` ou `frontend`. Les workers GPU restent limités aux tâches produit A/B/C et à leurs chemins autorisés.
+> **Verrou de reprise :** ne reloue pas d'instance pour contourner la garde ou remplacer l'instance détruite. Une reprise GPU exige un crédit qui satisfait à nouveau le plancher, la réserve et le coût complet du cycle, ainsi qu'une autorisation applicable. Conserve `GPU_WORKERS=1`, le modèle configuré, la correction locale et l'audit BrowserOS ouvert.
 
 - **Superviseur hôte :** boucle autonome unique, démarrée et surveillée depuis ce poste
-- **GPU dédiée & exécuteur :** conserver l'instance RTX 3090 épinglée et chaude; `qwen3-coder:30b`, `OLLAMA_NUM_CTX=8192`, `GPU_WORKERS=1`; ne pas remplacer l'instance ni retélécharger le modèle
+- **GPU dédiée & exécuteur :** dernière instance RTX 3090 détruite par la garde financière; aucune GPU n'est active. Si une reprise ultérieure est autorisée et franchit la garde, relire le profil `qwen3-coder:30b`, `OLLAMA_NUM_CTX=8192`, `GPU_WORKERS=1` et n'utiliser qu'une instance épinglée confirmée active.
 - **Budget** : plafond de campagne supplémentaire `3 USD`; garder le crédit Vast au-dessus de `10 USD`. Le garde réserve `0.60 USD` et le coût projeté des 10 prochaines minutes au tarif réel, puis vérifie le compte chaque minute.
 - **Projet cible :** `RealStackCMS` (`../realstackCMS`)
 - **Doctrine :** `03_CULTURE_COPIER_ET_FAIRE_MIEUX.md` (§4 Anti-Akira) + `04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md` + `docs/14_ux_tdah_zero_friction.md`
@@ -13,18 +13,18 @@
 <!-- PLANNER-CORE:START -->
 ## PLAN PRIORITAIRE — FACTORY / RÉSILIENCE VAST (lu par le planner)
 
-**But :** garder les preuves d'exploitation à jour, corriger la vérification finale avec ses nouveaux diagnostics, puis laisser les workers avancer sur des objectifs RealStackCMS valides. Les scores Vast (verified, reliability, débit) sont des indices, pas des garanties de SSH, GitHub Release ou accès au registre du modèle.
+**But :** faire avancer les objectifs RealStackCMS valides. Les contrôles d'infrastructure de la factory sont gérés par le superviseur hôte. Les scores Vast (verified, reliability, débit) sont des indices, pas des garanties de SSH, GitHub Release ou accès au registre du modèle.
 
 1. **P0 — Préflight exact : validé sur la 3090 chaude.** SSH, Ollama, asset d'installation avec redirections et manifeste du modèle passent à chaque cycle; preuve dans `logs/history/cycle_0040.preflight.log` et `cycle_0041.preflight.log`. Le modèle reste en cache.
 2. **P0 — Limite murale : validée.** Le journal distant affiche `360s` configurées, `90s` de marge et `270s` disponibles pour les workers; les tests locaux couvrent le deadline absolu et ignorent le `.env` du projet cible.
-3. **P0 — Diagnostics finaux : en observation.** Les cycles 38 à 40 ont fusionné des sprints et obtenu `QA Auditor: approved=True`, puis échoué en vérification globale finale. Le résultat renvoie désormais la sortie d'échec au journal; au prochain échec, corriger la première commande/assertion observée.
-4. **P0 — QA et checkpoint : validés.** Un worker échoué ou une vérification finale KO n'intègre pas son bundle dans RealStackCMS. Les sprints acceptés sont vérifiés avant publication; le projet cible reste propre tant que le cycle GPU complet n'est pas valide.
+3. **P0 — Diagnostics et échéance finale : validés.** Après des sprints fusionnés, la session arrête la planification à l'échéance, exécute la vérification globale finale et journalise son résultat. Cycle 42 a montré l'appel planner dépasser la fenêtre avant le worker 3 ; le garde post-plan a empêché le démarrage du sprint 4 au cycle 43. Les tests de régression et la vérification GPU sont passés.
+4. **P0 — QA et checkpoint : garde confirmée au cycle 46.** Les patchs en erreur, sans diff ou refusés par audit n'ont pas été intégrés; le rapport reste globalement en échec même si `ci-local.sh` passe.
 5. **P1 — Réutilisation/budget : validés en continu.** Conserver la même instance et son cache Ollama. Refuser un nouveau cycle avant le seuil de crédit; ne pas relancer une autre instance pour contourner ce garde.
-6. **P1 — Portée des workers :** les tâches Vast, préflight, `gpu_dev_loop.py` ou budget hôte sont exécutées par le superviseur de la factory; elles ne doivent pas être réécrites comme objectifs pour le code produit.
+6. **P1 — Portée des workers : validée localement.** Le prompt planner exclut les tâches Vast, préflight, `gpu_dev_loop.py`, `vast_supervisor.sh` et budget hôte ; le filtre déterministe écarte aussi ces objectifs et reprend un plan produit.
 
-**Derniers cycles (2026-12-06) :** la même RTX 3090 et le modèle chaud ont été réutilisés; préflight réussi. Cycle 39 : échec worker retryable, QA des sprints validée; intégration locale a passé le typecheck et les tests PostgreSQL (2/2). Cycle 40 : deux sprints QA approuvés et intégration locale verte; vérification globale GPU finale non validée, donc aucun code n'a été intégré à RealStackCMS. Cycle 41 poursuit sur la même instance; le seuil financier reste surveillé.
+**Derniers cycles et correction locale (2026-12-06) :** les cycles 44 et 45 ont réutilisé la même RTX 3090 et le modèle en cache; préflight, `ci-local.sh` et intégration PostgreSQL (2/2) réussis. Les six défauts `<title>`/`<h1>` ont persisté jusqu'au cycle 46, qui a échoué (code 124) et n'a intégré aucun bundle. Après ce cycle, les routes locales ont été corrigées; typecheck, 64 tests frontend et build statique réussis, puis sonde HTTP sur trois routes avec 0 défaut automatique. Le changement reste local; la QA BrowserOS interactive n'était pas connectée.
 
-**Critères de cycle publiable :** préflight 3090 passé; délais workers bornés par l'échéance; chaque sprint retenu a QA approuvée; la vérification globale finale passe; l'intégration locale passe; échec GPU/QA n'intègre ni ne commit rien; instance chaude réutilisée; budget respecté. Après l'arrêt demandé par l'humain, confirmer l'absence de l'instance.
+**Critères de reprise :** solde supérieur au seuil complet du vérificateur de crédit, plafond de campagne respecté, une seule instance explicitement autorisée, préflight réussi, rapatriement et revue de la correction locale, audit BrowserOS approuvé, tests locaux passés, HTML de `/`, `/login` et `/studio` contrôlé. Si un garde refuse, ne pas relouer une autre instance.
 <!-- PLANNER-CORE:END -->
 
 ## Règles impératives
@@ -80,8 +80,8 @@
 
 ## Critères de sortie du cycle
 
-- **Code :** 4 workers ont produit des changements réels (pas seulement des plans) ; chaque fichier `<= 100` lignes.
-- **Tests :** suites backend, harvester, frontend, CLI, SDUI vertes ; tests existants intacts.
+- **Code :** respecter le `GPU_WORKERS` configuré; un worker actif doit produire un diff autorisé et validé par les contrôles ciblés.
+- **Tests :** exécuter les suites réellement disponibles (`ci-local.sh`, tests ciblés et intégration PostgreSQL); ne déclarer le cycle réussi que si les vérifications requises finissent sans erreur.
 - **UX :** 7 ateliers sans placeholder seul, 1 CTA primaire par zone, 3 strates visibles, cibles `>= 44 px`.
-- **Docs :** `09_CYCLE_REPORT.md` et `10_VISUAL_DEFECTS_REPORT.md` mis à jour avec les preuves.
-- **Suite :** si le cycle se termine tôt, le planner enchaîne un micro-sprint de la priorité `S` suivante (`done: false`).
+- **QA :** vérifier le HTML initial des routes; captures, snapshots et interactions sont en attente tant que le MCP BrowserOS n'est pas connecté.
+- **Suite :** continuer un micro-sprint seulement si la marge de temps, le crédit et l'état de l'instance le permettent; sinon préserver les changements validés et clôturer.

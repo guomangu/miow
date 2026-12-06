@@ -53,6 +53,10 @@ function fallbackHtml() {
 </html>`)
 }
 
+function isInsideDist(candidate) {
+  return candidate === DIST_DIR || candidate.startsWith(`${DIST_DIR}${path.sep}`)
+}
+
 const server = http.createServer((req, res) => {
   const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${PORT}`)
   if (reqUrl.pathname === '/health') {
@@ -61,12 +65,30 @@ const server = http.createServer((req, res) => {
     return
   }
 
-  const relPath = decodeURIComponent(reqUrl.pathname).replace(/^\/+/, '')
-  let candidate = path.resolve(DIST_DIR, relPath || 'index.html')
-  if (!candidate.startsWith(DIST_DIR)) {
+  let relPath
+  try {
+    relPath = decodeURIComponent(reqUrl.pathname).replace(/^\/+/, '')
+  } catch {
+    res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
+    res.end('Bad request')
+    return
+  }
+  const routePath = relPath.replace(/\/+$/, '')
+  let candidate = path.resolve(DIST_DIR, routePath || 'index.html')
+  if (!isInsideDist(candidate)) {
     res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
     res.end('Forbidden')
     return
+  }
+
+  if (routePath && !path.extname(routePath)) {
+    const htmlCandidate = path.resolve(DIST_DIR, `${routePath}.html`)
+    if (!isInsideDist(htmlCandidate)) {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end('Forbidden')
+      return
+    }
+    if (fs.existsSync(htmlCandidate) && fs.statSync(htmlCandidate).isFile()) candidate = htmlCandidate
   }
 
   if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {

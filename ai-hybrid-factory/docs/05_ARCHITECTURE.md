@@ -2,30 +2,30 @@
 
 > **Chapitre 5 sur 10** · [← Chapitre 4 (UX/UI TDAH-Friendly)](./04_GUIDE_UX_UI_TDAH_ZERO_FRICTION.md) · [Chapitre 6 →](./06_GUIDE_FACTORY_ET_SCRIPTS.md) · [Message Initial IA](./00_MESSAGE_INITIAL_IA.md)
 
-Document d'architecture synchronisé sur le projet cible réel **`../realstackCMS`** et supervisé par **Gemini Hydrogen (High)** en cycles de **20 minutes** (enveloppe `.env` : **2 heures** / `MAX_CYCLES=10`).
+Document d'architecture synchronisé sur le projet cible réel **`../realstackCMS`**. La durée dépend de `CYCLE_DURATION_MIN`; la configuration observée le 2026-12-06 utilise des cycles de 10 minutes et une RTX 3090 épinglée. Relire `.env` et le préflight avant chaque reprise.
 
 ---
 
 ## Vue d'ensemble des Couches (`RealStackCMS`)
 
-| Couche | Technologies réelles (`../realstackCMS`) | Exécution sur Poste Hôte (Podman rootless) | Exécution GPU Vast.ai (RTX 3090 visée pour la prochaine campagne) |
+| Couche | Technologies réelles (`../realstackCMS`) | Exécution sur Poste Hôte (Podman rootless) | Exécution GPU Vast.ai (RTX 3090 épinglée pendant la campagne observée) |
 | :--- | :--- | :--- | :--- |
-| **Frontend & Studio** | Expo / React Native Web / Expo Router (`frontend/src/app/`, `frontend/src/cms/`) | `./start.sh` -> export statique `frontend/dist` servi par `scripts/serve-static.mjs` (`:8081`) + QA BrowserOS | `tsc --noEmit`, `vitest run`, `expo lint`, build Expo Web |
+| **Frontend & Studio** | Expo / React Native Web / Expo Router (`frontend/src/app/`, `frontend/src/cms/`) | `./start.sh` -> export statique `frontend/dist`; `serve-static.mjs` mappe `/login` et `/studio` vers les exports HTML, refuse les traversées de chemin et sert le fallback SPA; QA BrowserOS distincte | `tsc --noEmit`, `vitest run`, `expo lint`, build Expo Web |
 | **Backend API & CMS** | Hono / Drizzle / Zod / sharp (`backend/src/cms/`, `backend/src/routes/`, `backend/src/mcp/`) | Conteneur `backend` (`:3000`, `/health/live`, `/health/ready`, `/metrics`, `/api/v1/*`) | `tsc --noEmit`, `tsx --test tests/*.test.ts`, PostgreSQL natif éphémère |
 | **Harvester / Workers** | Node 22+ / BullMQ / Zod / symlink `shared-db` (`harvester/src/workers/`, `core/`) | Conteneur `harvester` (`:3001`, montage `:ro,z` de `backend/src/db`) | `tsc --noEmit`, `tsx --test tests/*.test.ts`, Redis natif |
 | **Packages SDK & CLI** | `@realstack/cli` (`packages/cli/`) + `@realstack/expo-sdui` (`packages/expo-sdui/`) | `npm run test:cli` & `npm run test:sdui` | Validés dans `run_scoped_checks` et `run_unit_tests` |
 | **Base / Queues** | PostgreSQL 16 + PostGIS + `pgvector` (`infra/postgres`), Redis 7 (`compose.yaml`) | Conteneurs Podman (`USER root` dans `infra/postgres/Dockerfile`) | Démarrage natif sans systemd + bases isolées `factory_wt_*` |
-| **Supervision IA** | **Gemini Hydrogen (High)** sur hôte <-> `qwen3-coder:30b` sur Vast.ai | `scripts/vast_supervisor.sh` (cycles 20m) + contrôle humain/agent entre cycles | `scripts/run_gpu_task.sh` + `scripts/gpu_multiagent.py` (3 workers parallèles) |
+| **Supervision IA** | Planificateur hôte configuré <-> `qwen3-coder:30b` sur Vast.ai | `scripts/vast_supervisor.sh` (cycles configurés par `.env`, 10 min observées) + un seul superviseur | `scripts/run_gpu_task.sh` + `scripts/gpu_multiagent.py` (`GPU_WORKERS=1` observé) |
 
-> **Modèle workers :** `qwen3-coder:30b`. Le cycle 5090 a confirmé le chargement et plusieurs réponses API, mais ses journaux ne certifient pas un benchmark reproductible. La prochaine validation utilise une RTX 3090 avec un contexte de 8K et cache KV `q8_0`; mesurer VRAM, stabilité et débit avant d'augmenter contexte ou parallélisme. Les tailles de variantes publiées dépendent du quant choisi ([catalogue des tags Ollama](https://ollama.com/library/qwen3-coder/tags)).
+> **Modèle workers :** `qwen3-coder:30b` est chargé et réutilisé sur la RTX 3090 épinglée; les préflights des cycles 44–46 ont confirmé SSH, le binaire Ollama et le manifeste modèle. Le profil de départ est `OLLAMA_NUM_CTX=8192`, cache KV `q8_0`, `OLLAMA_NUM_PARALLEL=1` et un worker. Aucune mesure de débit comparée n'est établie; ne pas augmenter la concurrence sans mesure VRAM/OOM reproductible. Voir le [catalogue des tags Ollama](https://ollama.com/library/qwen3-coder/tags).
 
 ---
 
 ## Réglages d'inférence et garde-fous
 
 1. **Sorties structurées :** transmettre un JSON Schema strict au moteur (Ollama `format` ou API compatible OpenAI), valider côté orchestrateur et conserver un unique micro-retry avec le diagnostic exact.
-2. **Mémoire :** commencer sur la RTX 3090 avec `OLLAMA_NUM_CTX=8192`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_NUM_PARALLEL=3`; confirmer chargement GPU complet, mémoire disponible et absence d'OOM avant toute hausse.
-3. **Concurrence :** `GPU_WORKERS` et `OLLAMA_NUM_PARALLEL` n'ont pas la même fonction. Garder trois workers applicatifs au maximum, mesurer la concurrence réelle du serveur, puis réduire si le KV cache sature la VRAM.
+2. **Mémoire :** le profil observé démarre à `OLLAMA_NUM_CTX=8192`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_NUM_PARALLEL=1`; confirmer chargement GPU, mémoire disponible et absence d'OOM avant toute hausse.
+3. **Concurrence :** `GPU_WORKERS` et `OLLAMA_NUM_PARALLEL` ont des rôles distincts. La configuration observée utilise un worker et une séquence; n'augmente aucune des deux sans mesure et test sans OOM.
 4. **Éditions :** préserver le contrat Write-First; petites cibles peuvent utiliser une réécriture complète seulement si la politique l'autorise, sinon utiliser Search/Replace exact. Refuser les no-op et les remplacements larges interdits.
 
 ---
@@ -69,4 +69,4 @@ Les offres Vast.ai ne forment pas un parc homogène. Les scores d'hôte et le d�
 - **Diagnostic persistant :** la sortie distante est enregistrée dans `logs/gpu_task_session.log` et intégrée au rapport. Les statuts 124 (workers), 143/137 (enveloppe totale) et 255 (SSH) sont distingués ; les erreurs runtime Ollama orientent vers une nouvelle offre.
 - **Synchronisation :** rsync est retenté avec contrôle/reconnexion SSH avant l'abandon du transfert. Une offre qui échoue au contrôle réel est mise en liste noire pour la session.
 
-Ces contrôles réduisent les échecs répétitifs, sans garantir l'absence de panne. Le prochain contrôle réel doit vérifier que l'image Ollama favorite accepte SSH puis confirme la présence du binaire et l'accès au téléchargement du modèle avant d'engager les workers.
+Les cycles 44–46 ont confirmé sur la même instance un préflight réussi (SSH, Ollama, manifeste), un modèle déjà en cache, la synchronisation aller et le rapatriement Git non destructif. Après le cycle 46, la garde financière a détruit l'instance; aucune instance GPU n'est active. Les corrections HTML ultérieures sont locales et non intégrées au GPU. Le résultat d'un audit de sprint ne remplace jamais la vérification HTML ni la QA interactive.

@@ -5,31 +5,30 @@
 Document vivant recensant les essais interactifs du frontend Expo Web (`scripts/serve-static.mjs` / `./start.sh`) sur `localhost` avec **BrowserOS neo**.
 
 <!-- AUTO-LOCALHOST-QA-START -->
-## Etat Localhost & Sonde Automatique (2026-12-06T00:20:11Z)
+## Etat Localhost & Sonde Automatique (2026-12-06T01:43:01Z)
 
-- **URL cible :** `http://localhost:8081`
+- **URL cible :** `http://127.0.0.1:8081`
 - **Disponibilite localhost :** Pret (HTTP 200)
 - **Routes testees :** `/`, `/login`, `/studio`
 - **Viewports BrowserOS cibles :** `1440x900`, `390x844`
-- **Defauts automatiques detectes :** 6
+- **Defauts automatiques detectes :** 0
 
 | Route | Statut HTTP | Temps (ms) | Assets verifies | Defauts detectes |
 | :--- | :--- | :--- | :--- | :--- |
-| `/` | 200 | 7 | 4 | 2 |
-| `/login` | 200 | 13 | 4 | 2 |
-| `/studio` | 200 | 9 | 4 | 2 |
-
-### Defauts detectes par la sonde localhost
-
-| ID | Route | Categorie | Severite | Detail |
-| :--- | :--- | :--- | :--- | :--- |
-| AUTO-01 | `/` | `meta-title` | medium | Balise <title> absente ou vide |
-| AUTO-02 | `/` | `hierarchy` | low | Aucun titre principal <h1> detecte |
-| AUTO-03 | `/login` | `meta-title` | medium | Balise <title> absente ou vide |
-| AUTO-04 | `/login` | `hierarchy` | low | Aucun titre principal <h1> detecte |
-| AUTO-05 | `/studio` | `meta-title` | medium | Balise <title> absente ou vide |
-| AUTO-06 | `/studio` | `hierarchy` | low | Aucun titre principal <h1> detecte |
+| `/` | 200 | 6 | 4 | 0 |
+| `/login` | 200 | 4 | 4 | 0 |
+| `/studio` | 200 | 5 | 4 | 0 |
 <!-- AUTO-LOCALHOST-QA-END -->
+
+## Portée de la dernière preuve
+
+Après le cycle 46, le frontend local de RealStackCMS a reçu les titres dans le JSX des composants de route et des titres accessibles rendus comme `<h1>`. `npm run build` a exporté le site; `scripts/serve-static.mjs` a servi les fichiers statiques de chaque route, puis `visual_qa_probe.py` a vérifié `/`, `/login` et `/studio` en HTTP 200 avec **0 défaut automatique** (`2026-12-06T01:43:01Z`). Cette preuve concerne la copie locale; les changements ne sont pas intégrés à un bundle GPU. Les six absences observées au cycle 45 sont corrigées dans cette copie.
+
+La sonde mesure le HTML initial, pas le rendu visuel ni les interactions. Aucun MCP BrowserOS interactif n'était disponible : captures, snapshots et actions desktop/mobile restent en attente. Le cycle 46 demeure un échec historique (code 124) sans bundle intégré.
+
+Le message « manifeste BrowserOS prêt » de `localhost_browseros_qa.sh` ne prouve pas qu'une session navigateur a eu lieu. Aucun MCP BrowserOS interactif n'était disponible dans cette session : aucune capture, aucun snapshot ni action desktop/mobile n'a été exécuté. Garder l'audit interactif **en attente** jusqu'à l'apparition de ces artefacts.
+
+Pour toute future modification de métadonnées ou de hiérarchie, contrôler le HTML servi au premier chargement, pas seulement le typecheck ni l'approbation du QA auditor. Confirmer ensuite la visibilité et les interactions avec BrowserOS lorsque le MCP sera disponible.
 
 ## Audit Visuel & Interactif BrowserOS neo (Desktop & Mobile)
 

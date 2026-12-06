@@ -10,12 +10,12 @@
 - **Hôte Multi-OS (Linux Fedora/Debian, macOS, Windows -> Secrets, Intégration & QA BrowserOS) :**
   - Détient exclusivement les secrets et paramètres globaux dans `.env` (`TARGET_PROJECT_DIR`, temps de cycle, durée totale, GPU cible, clés API).
   - Exécute la stack conteneurisée Podman rootless ou Docker Desktop ([`compose.yaml`](../compose.yaml), `./start.sh` / `.\start.ps1`, `./stop.sh` / `.\stop.ps1`) avec réallocation automatique des ports (`scripts/select-ports.sh`) et contournement des ports privilégiés `< 1024`.
-  - Exécute les tests d'intégration réels, anonymise `fixtures/`, pilote la QA **BrowserOS neo** et génère des cahiers des charges massifs ([`improvement_loop.py`](../scripts/improvement_loop.py), [`neo_doc_planner.py`](../scripts/neo_doc_planner.py)).
+  - Exécute `ci-local.sh`, les tests d'intégration, anonymise `fixtures/` et lance la sonde HTTP; l'audit visuel/interactif BrowserOS n'est déclaré terminé qu'avec un MCP connecté et des captures/snapshots réels.
 - **Worker GPU Vast.ai (`GPU_QUERY` — Multi-Agent Itératif « Akira ») :**
   - Reçoit uniquement le code non sensible, les documents de pilotage (`00..09`) et `.env.mock` (jamais `.env`), démarre **PostgreSQL 16 + PostGIS** (+ `pgvector` si requis) et **Redis 7** nativement ([`run_gpu_task.sh`](../scripts/run_gpu_task.sh)).
-  - Maintient **un modèle unique résident en VRAM** (`OLLAMA_NUM_PARALLEL=3` ou vLLM) pour exécuter :
+  - Maintient le modèle configuré résident en VRAM; le profil RealStackCMS observé utilise `qwen3-coder:30b`, `OLLAMA_NUM_PARALLEL=1` et `GPU_WORKERS=1` sur RTX 3090. Toute hausse requiert mesure VRAM et tests.
     1. `GPU Sprint Planner` ([`gpu_planner.py`](../scripts/gpu_planner.py)) : découpe en micro-sprints et active l'expansion itérative tant qu'il reste du budget temps cycle.
-    2. `Contract Gate` + Workers parallèles ([`gpu_multiagent.py`](../scripts/gpu_multiagent.py), [`gpu_transactions.py`](../scripts/gpu_transactions.py)) : verrouille le schéma et OpenAPI puis travaille par sandboxes disjointes avec préfixe KV-cache partagé et isolation DB/Redis TCP.
+    2. `Contract Gate` + workers activés par `GPU_WORKERS` ([`gpu_multiagent.py`](../scripts/gpu_multiagent.py), [`gpu_transactions.py`](../scripts/gpu_transactions.py)) : verrouille le schéma et OpenAPI puis travaille par sandboxes disjointes avec préfixe KV-cache partagé et isolation DB/Redis TCP lorsque la concurrence est activée.
     3. Boucle *Zéro Erreur* + `QA & Security Auditor` ([`gpu_runners.py`](../scripts/gpu_runners.py)) : arrêt propre `os.killpg`, captures runtime, `PolicyGuard`, `apply_flexible_edit`, `StuckDetector`, merge transactionnel et re-audit QA (`logs/qa_feedback.md`).
 
 ---
@@ -36,14 +36,14 @@
 
 Le superviseur lance `scripts/vast_remote_preflight.sh` après l'authentification SSH et avant la synchronisation du projet. Le rapport `logs/vast_preflight_last.log` consigne l'hôte, l'étape, la durée, le statut HTTP et le code de sortie. Il vérifie l'installateur et les assets Ollama réellement servis depuis `ollama.com/download` ainsi que le manifeste du modèle dans le registre Ollama. Une URL bloquée écarte l'offre avant le transfert du code.
 
-La garde `scripts/check_vast_account_floor.py` relit le solde de l'API pendant le travail GPU, récupère le tarif `dph_total` de l'instance active et exige le plancher, la réserve de transfert et le coût du délai d'arrêt. En cas de solde ou de tarif indisponible, elle détruit l'instance et bloque le cycle. `scripts/write_vast_cli_key.py` met à jour la clé locale en mode `0600` sans la placer dans les arguments d'un processus.
+La garde `scripts/check_vast_account_floor.py` relit le champ `credit` de `vastai show user --raw` pendant le travail GPU, récupère le tarif `dph_total` de l'instance active et exige le plancher, la réserve de transfert et le coût du délai d'arrêt. Ne te fie pas au champ `balance` : l'API peut le renvoyer à zéro alors que `credit` reste positif. En cas de crédit ou de tarif indisponible, la garde ferme la dépense et bloque le cycle. `scripts/write_vast_cli_key.py` met à jour la clé locale en mode `0600` sans la placer dans les arguments d'un processus.
 
 Quand `GPU_TASK_WALL_TIMEOUT` est vide, le superviseur transmet au worker le temps qui reste dans `CYCLE_DURATION_MIN`, calculé depuis la création (ou la reprise) de l'instance. Une valeur explicite surcharge ce calcul. Après une coupure, le client attend au plus `GPU_API_RECOVERY_TIMEOUT_SEC` (30 s par défaut), sans dépasser sa marge GPU, pour laisser le watchdog relancer Ollama. Les derniers journaux Ollama, du watchdog et de la sonde sont rapatriés dans `logs/ollama/` pour diagnostiquer une perte d'API après le cycle.
 
 Après un échec SSH, réseau Ollama ou API Ollama, l'image de repli choisie est mémorisée dans `.VAST_IMAGE_PREFERENCE` afin qu'un lancement suivant essaie l'autre chemin. Supprimer ce fichier local rétablit le choix de `.env` / `config/factory.conf`.
 
 Les sorties détaillées de l'intégration locale sont archivées par cycle dans `logs/history/cycle_NNNN.integration.log`; le rapport garde les résultats synthétiques et un lien vers ce journal. `logs/history/cycle_NNNN.vast.log` conserve les offres, l'instance, l'image, les étapes SSH/préflight et la confirmation de destruction. Si Vast ne confirme pas la suppression, le marqueur d'instance reste présent et le superviseur bloque une nouvelle location.
-| **Contrats & modules** | `FULL_REWRITE_MAX_LINES`, `SHARED_DB_REQUIRED_EXPORTS`, `GPU_GIT_WORKTREES`, `GPU_GIT_WORKTREE_ISOLATION`, `GPU_ALLOW_SCHEMA_EDIT` | Réécriture complète <= 150 lignes, exports critiques, worktrees Git par worker, migration de schéma explicitement autorisée |
+| **Contrats & modules** | `FULL_REWRITE_MAX_LINES`, `SHARED_DB_REQUIRED_EXPORTS`, `GPU_GIT_WORKTREES`, `GPU_GIT_WORKTREE_ISOLATION`, `GPU_ALLOW_SCHEMA_EDIT` | Le plafond général de réécriture complète vaut 150 lignes par défaut, mais le garde d'édition est plus strict : fichiers existants de plus de 20 lignes en `edits[]` ciblés uniquement; `files` sert aux nouveaux chemins. Les exports critiques, worktrees par worker et migrations explicitement autorisées restent vérifiés. |
 
 ---
 
@@ -130,3 +130,11 @@ Le compteur `MAX_CONSECUTIVE_INFRA_ERRORS` ne s'incrémente que pour les erreurs
 - Toujours écrire `${BASH_SOURCE[0]:-${0:-bash}}` dans les `trap ... ERR`.
 - Jamais de `| head` dans un pipeline (piège `#30`, SIGPIPE `141`) ni de `A && B` en dernière ligne de fonction (piège `#31`, `errexit`).
 - Éviter les collisions de variables globales (`SCRIPT_DIR` vs `FACTORY_ROOT` / `_ENSURE_DEPS_DIR`) dans les scripts sourcés.
+
+## 6. Retours opérationnels vérifiés (2026-12-06)
+
+Le superviseur courant doit rester unique. Au démarrage, il vérifie le préflight et le crédit; les cycles 44–46 ont réutilisé la même instance et son modèle déjà en cache, sans refaire `npm ci`. En fin de cycle, le bundle Git a été rapatrié sans écraser les changements locaux, puis `ci-local.sh` et les tests d'intégration PostgreSQL ont réussi.
+
+Le résultat global `OK` n'indique pas que la QA visuelle est vide : cycle 44 a conservé six défauts `<title>`/`<h1>` après un sprint frontend approuvé. La sonde locale n'a généré qu'un manifeste BrowserOS; les interactions réelles restaient en attente faute de MCP BrowserOS disponible dans la session. Voir [`10_VISUAL_DEFECTS_REPORT.md`](./10_VISUAL_DEFECTS_REPORT.md).
+
+Après le cycle 46, un export statique local a révélé et permis de corriger un défaut du serveur QA : Expo produit `login.html` et `studio.html`, tandis que les routes demandées sont `/login` et `/studio`. `serve-static.mjs` mappe maintenant ces chemins sans extension vers leurs fichiers exportés, avant le repli SPA. Le même contrôle utilise une frontière de chemin stricte pour refuser les traversées vers un dossier frère comme `dist-neighbor`. Une régression couvre le routage et le refus HTTP 403; l'export local et la sonde des trois routes retournent désormais 0 défaut automatique. L'audit BrowserOS interactif reste distinct et en attente.

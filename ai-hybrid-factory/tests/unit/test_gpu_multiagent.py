@@ -299,6 +299,31 @@ class GpuMultiAgentTests(unittest.TestCase):
             self.assertIn("40 lignes", guidance)
             self.assertIn("search/replace", guidance)
 
+    def test_blocked_large_rewrite_feedback_includes_file_and_edit_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = Path(tmp) / "sandbox"
+            sandbox.mkdir()
+            target = sandbox / "frontend" / "src" / "form-field.tsx"
+            target.parent.mkdir(parents=True)
+            source = "\n".join(f"const line{i} = {i};" for i in range(30))
+            target.write_text(source, encoding="utf-8")
+            feedback = gpu_multiagent._blocked_rewrite_feedback(
+                sandbox,
+                "Reecriture complete interdite pour frontend/src/form-field.tsx (30 lignes > 20)",
+            )
+            outside = Path(tmp) / "private.ts"
+            outside.write_text("never expose this content", encoding="utf-8")
+            traversal_feedback = gpu_multiagent._blocked_rewrite_feedback(
+                sandbox,
+                "Reecriture complete interdite pour ../private.ts (30 lignes > 20)",
+            )
+
+        self.assertIn("edits[]", feedback)
+        self.assertIn("40 caractères", feedback)
+        self.assertIn("N'envoie pas ce fichier dans `files`", feedback)
+        self.assertIn(source[:80], feedback)
+        self.assertNotIn("never expose this content", traversal_feedback)
+
     def test_worker_prompt_forbids_full_rewrite_of_existing_files_over_20_lines(self) -> None:
         messages = gpu_multiagent.build_worker_messages(
             "frontend", ("frontend",), "Corriger le composant", "", "", 1, 3
@@ -450,6 +475,43 @@ class GpuMultiAgentTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_planner_rejects_factory_operations_for_product_workers(self) -> None:
+        invalid_plan = {
+            "diagnosis": "Preflight Vast",
+            "done": False,
+            "sprint_title": "Preflight RTX 3090",
+            "contract_goal": "",
+            "tasks": [
+                {
+                    "worker": "backend",
+                    "scope": ["backend"],
+                    "goal": "Valider le préflight réseau sur l'instance RTX 3090",
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            wd = Path(tmp)
+            (wd / "backend").mkdir()
+            (wd / "docs").mkdir()
+            (wd / "docs" / "NEXT_SPRINT.md").write_text(
+                "Objectifs backend pour le produit.\n", encoding="utf-8"
+            )
+            with mock.patch.object(gpu_planner, "chat_completion", return_value=invalid_plan) as completion:
+                plan = gpu_planner.plan_micro_sprint(
+                    wd,
+                    "http://127.0.0.1:11434",
+                    "mock",
+                    sprint_index=1,
+                    remaining_sec=120,
+                )
+
+        self.assertTrue(gpu_planner._is_factory_operation_goal(invalid_plan["tasks"][0]["goal"]))
+        self.assertFalse(plan["done"])
+        self.assertEqual(len(plan["tasks"]), 1)
+        self.assertTrue(plan["tasks"][0]["goal"].startswith("Choisir une modification de produit"))
+        self.assertNotIn("preflight", plan["tasks"][0]["goal"].lower())
+        self.assertIn("Vast.ai", completion.call_args.kwargs["messages"][0]["content"])
+
     def test_deadline_after_sprint_still_runs_final_verification(self) -> None:
         now = [10.0]
         verify_calls = 0
@@ -514,6 +576,58 @@ class GpuMultiAgentTests(unittest.TestCase):
         self.assertIn("backend/src/deadline.py", changed)
         self.assertEqual(verify_calls, 2, "Sprint validation plus mandatory final validation")
         planner.assert_called_once()
+
+    def test_deadline_during_planning_skips_unstarted_worker(self) -> None:
+        now = [10.0]
+        verify_calls = 0
+
+        def fake_plan(*_args, **_kwargs):
+            now[0] = 20.0
+            return {
+                "sprint_title": "Sprint planifie trop tard",
+                "done": False,
+                "contract_goal": "",
+                "tasks": [{"worker": "backend", "scope": ["backend"], "goal": "Ajouter le fichier"}],
+            }
+
+        def verify() -> tuple[bool, str]:
+            nonlocal verify_calls
+            verify_calls += 1
+            return True, "OK"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wd = Path(tmp)
+            (wd / "backend" / "src").mkdir(parents=True)
+            (wd / "docs").mkdir()
+            with (
+                mock.patch.object(gpu_multiagent, "resolve_llm_endpoint", return_value=("ollama", "mock")),
+                mock.patch.object(gpu_multiagent, "_wait_for_llm_endpoint", return_value=(True, "")),
+                mock.patch.object(gpu_multiagent, "plan_micro_sprint", side_effect=fake_plan) as planner,
+                mock.patch.object(gpu_multiagent, "_run_worker_task") as worker,
+                mock.patch.object(gpu_multiagent.time, "monotonic", side_effect=lambda: now[0]),
+            ):
+                rc, changed, note = gpu_multiagent.run_multiagent_session(
+                    workdir=wd,
+                    base_env={
+                        "GPU_MAX_MICRO_SPRINTS": "3",
+                        "GPU_WORKERS": "1",
+                        "GPU_QA_AUDITOR": "false",
+                        "GPU_ITERATIVE_EXPANSION": "false",
+                    },
+                    api_url="http://127.0.0.1:11434",
+                    configured_model="mock",
+                    existing_tests=set(),
+                    apply_fn=gpu_dev_loop.apply_plan_with_rollback,
+                    full_verify_fn=verify,
+                    log_fn=lambda _msg: None,
+                    soft_deadline=15.0,
+                )
+
+        self.assertEqual(rc, 0, note)
+        self.assertEqual(changed, [])
+        self.assertEqual(verify_calls, 1, "Final verification runs even when planning consumed the remaining time")
+        planner.assert_called_once()
+        worker.assert_not_called()
 
     def test_failed_worker_retries_once_with_prior_diagnostic(self) -> None:
         _MultiRoleMockServer.chat_calls = []
