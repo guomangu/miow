@@ -558,12 +558,25 @@ def _validate_written_content(
             raise ValueError(
                 f"Contenu invalide dans {rel} : la ligne 1 contient le chemin du fichier ('{first_line}') au lieu du code."
             )
-    if is_full_rewrite and current is not None and not allow_shrink:
-        ratio = len(content) / max(len(current), 1)
-        if (len(current) >= 200 and ratio < 0.2) or (len(current.splitlines()) > 20 and ratio < 0.45):
+    if is_full_rewrite:
+        max_rewrite_lines = max(1, int(os.environ.get("FULL_REWRITE_MAX_LINES", "150")))
+        content_lines = len(content.splitlines())
+        if content_lines > max_rewrite_lines:
             raise ValueError(
-                f"Reecriture suspecte ({rel} reduit de {len(current)} a {len(content)} chars) : utiliser 'search'/'replace'"
+                f"Reecriture complete de {rel} trop longue ({content_lines} lignes > {max_rewrite_lines})"
             )
+        if current is not None:
+            existing_lines = len(current.splitlines())
+            if existing_lines > 20:
+                raise ValueError(
+                    f"Reecriture complete interdite pour {rel} ({existing_lines} lignes > 20) : utiliser 'search'/'replace'"
+                )
+        if current is not None and not allow_shrink:
+            ratio = len(content) / max(len(current), 1)
+            if len(current) >= 200 and ratio < 0.2:
+                raise ValueError(
+                    f"Reecriture suspecte ({rel} reduit de {len(current)} a {len(content)} chars) : utiliser 'search'/'replace'"
+                )
     if root is not None and current is not None and suffix in {".ts", ".tsx", ".js", ".mjs"}:
         _check_required_exports_preserved(root, rel, current, content)
 
@@ -599,7 +612,7 @@ def apply_plan_with_rollback(
                 continue
             rel = _patch_path(patch)
             search = str(patch.get("search", ""))
-            replace = str(patch.get("replace", ""))
+            replace = str(patch.get("replace", patch.get("content", "")))
             ok, reason = _is_safe_target(
                 rel,
                 existing_tests,
@@ -628,6 +641,9 @@ def apply_plan_with_rollback(
                 changed_files.append(rel)
                 continue
             current = target.read_text(encoding="utf-8")
+            if len(current.splitlines()) > 20 and search.strip():
+                if len(search) < 40:
+                    raise ValueError(f"Bloc 'search' trop court pour {rel} : 40 caracteres minimum")
             if not search.strip():
                 if not replace.strip():
                     rejected_msgs.append(f"Bloc 'search' vide sans remplacement : {rel}")

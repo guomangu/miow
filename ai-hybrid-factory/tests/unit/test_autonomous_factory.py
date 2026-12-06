@@ -173,8 +173,8 @@ class GpuDevLoopTests(unittest.TestCase):
                 "edits": [
                     {
                         "path": "backend/calc.py",
-                        "search": "    return 0",
-                        "replace": "    return a + b",
+                        "search": long_header + "\ndef add(a, b):\n    return 0",
+                        "replace": long_header + "\ndef add(a, b):\n    return a + b",
                     }
                 ],
                 "files": [

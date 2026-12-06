@@ -393,9 +393,13 @@ def _failure_learning(worker: str, stage: str, error_text: str) -> dict[str, Any
         category, remediation = "test_runner_mismatch", "reutiliser le runner configure du workspace (node:test pour backend/harvester); verifier imports et exports existants."
     elif "export(s) requis" in normalized or ("export" in normalized and "supprim" in normalized):
         category, remediation = "public_api_break", "conserver les exports publics existants; ajouter une implementation compatible sans supprimer ni renommer le symbole utilise par les tests ou appelants."
+    elif "has no exported member" in normalized or "did you mean to use default import" in normalized:
+        category, remediation = "invalid_import_or_export", "Le compilateur confirme que ce symbole n'est pas un export nomme; suivre sa suggestion d'import par defaut, verifier le typecheck, et conserver les exports publics existants du module."
     elif "err_module_not_found" in normalized or "cannot find package" in normalized or "does not provide an export" in normalized:
         category, remediation = "invalid_import_or_export", "verifier le package.json et les exports du worktree avant d'editer; ne pas inventer de chemin ni de symbole."
-    elif "reecriture suspecte" in normalized or "tronc" in normalized or "mode replace_file" in normalized:
+    elif "bloc 'search' introuvable" in normalized or "doit correspondre exactement" in normalized:
+        category, remediation = "search_block_mismatch", "Recopier un bloc distinctif d'au moins 40 caracteres depuis TARGET_FILE; le validateur tolere uniquement l'indentation si l'occurrence reste unique, puis remplacer ce bloc exact."
+    elif "reecriture complete interdite" in normalized or "reecriture suspecte" in normalized or "tronc" in normalized or "mode replace_file" in normalized:
         category, remediation = "unsafe_large_rewrite", "repartir du fichier complet du sandbox et faire un search/replace exact, sans remplacer le fichier entier."
     elif re.search(r"\bts\d{4}\b", normalized) or "unterminated string" in normalized or "unexpected token" in normalized:
         category, remediation = "typescript_syntax_error", "corriger la premiere erreur TypeScript/JSX indiquee, par search/replace local; verifier l'equilibre des balises et des guillemets sans reecrire le fichier entier."
@@ -430,6 +434,70 @@ def _retry_feedback(event: dict[str, Any]) -> str:
         + str(event.get("remediation", "diagnostiquer avant de repeter"))
         + "\nCette relance repart d'un sandbox propre. Ne reproduis pas l'approche fautive."
     )
+
+
+def _should_suppress_qa_failure(stage: str, result: dict[str, Any]) -> bool:
+    """Stoppe la repetition d'un defaut QA dont le patch n'a pas passe les gardes."""
+    if result.get("passed"):
+        return False
+    error_text = str(result.get("last_error", "")).lower()
+    changed = result.get("changed") or []
+    no_op_qa = (
+        stage == "write_first"
+        and "identique au fichier source" in error_text
+        and not changed
+    )
+    blocked_markers = (
+        "export(s) requis",
+        "reecriture complete interdite",
+        "bloc 'search' trop court",
+        "bloc 'search' introuvable",
+        "doit correspondre exactement",
+    )
+    blocked_qa_patch = stage == "apply" and any(marker in error_text for marker in blocked_markers)
+    return no_op_qa or blocked_qa_patch
+
+
+def _qa_resolution_event(task: dict[str, Any], changed: list[str]) -> dict[str, Any] | None:
+    """Marque les défauts de la tâche QA comme traités après audit approuvé du worker fusionné."""
+    keys = [key for key in task.get("qa_defect_keys", []) if isinstance(key, str)]
+    worker = str(task.get("worker", ""))
+    touched_workers = {str(rel).removeprefix("deleted:").split("/", 1)[0] for rel in changed}
+    if not keys or worker not in touched_workers:
+        return None
+    return {
+        "worker": worker,
+        "stage": "qa_approved",
+        "category": "qa_defect_resolved",
+        "cause": "Le worker a fusionné un correctif approuvé par le QA Auditor.",
+        "remediation": "Ne pas rejouer ce défaut pour le même rapport; une nouvelle empreinte QA peut le rouvrir.",
+        "retryable": False,
+        "qa_defect_keys": keys,
+        "qa_report_timestamp": str(task.get("qa_report_timestamp", "")),
+        "suppress_qa_for_report": True,
+    }
+
+
+def _final_session_result(
+    ok: bool,
+    output: str,
+    qa_unverified: bool,
+    last_note: str,
+    changed: list[str],
+    log_fn: Any,
+) -> tuple[int, list[str], str]:
+    if not ok:
+        detail = (output or "Vérification finale sans sortie.")[-1200:]
+        log_fn(f"Vérification globale finale en échec : {detail}")
+    if qa_unverified:
+        log_fn("Session incomplete : au moins un sprint conserve un audit QA non approuve")
+    if not ok:
+        note = (output or "Vérification globale finale en échec.")[-500:]
+    elif qa_unverified:
+        note = "Au moins un sprint conserve un audit QA non approuvé."
+    else:
+        note = last_note or output[-500:]
+    return (0 if ok and not qa_unverified else 1), sorted(set(changed)), note
 
 
 def _merge_worker_outputs(workdir: Path, worker_results: list[dict[str, Any]]) -> list[str]:
@@ -527,7 +595,9 @@ def build_worker_messages(
         "N'assume pas que les scripts de l'orchestrateur ou d'un autre depot sont copies ici; "
         "verifie chaque chemin cible avant de l'importer ou de le lire.",
         "Les tests existants definissent les contrats fonctionnels a conserver. Ne les supprime pas et n'en affaiblis pas les assertions pour faire passer un changement.",
-        "Fichier existant de plus de 20 lignes : utilise exclusivement `edits[].mode=search_replace` avec un bloc exact d'au moins 40 caracteres; `replace_file` et `files` sont interdits pour un fichier existant.",
+        "Avant de soumettre `files` ou `edits`, compare chaque contenu au TARGET_FILE fourni; ne renvoie jamais un fichier existant dont le contenu est identique a la source.",
+        "Si le feedback indique un diff vide, abandonne ces chemins sans recopier leur contenu et choisis une autre petite correction directement liee a l'objectif, avec un diff fonctionnel reel.",
+        "Fichier existant de plus de 20 lignes : utilise exclusivement une entree `edits[]` avec les champs `search` et `replace`, un bloc source distinctif d'au moins 40 caracteres, sans champ `mode`; le validateur peut normaliser l'indentation si une occurrence unique correspond. `replace_file` et `files` sont interdits pour un fichier existant.",
         "`create_file` est reserve a un chemin qui n'existe pas encore. Pour un fichier existant de 20 lignes ou moins, une reecriture complete n'est permise que si tu conserves son contenu utile et ses exports.",
         "Maximum 2 fichiers modifies par reponse. Ne reduis jamais un fichier existant de plus de 45%.",
     ]
@@ -691,7 +761,7 @@ def _run_worker_task(
                     failure_stage = "write_first"
                     msg = (
                         "Contrat Write-First viole : ton JSON ne contient aucune edition ('edits'/'files'/'deletes'). "
-                        "Tu DOIS modifier ou creer au moins un fichier cible."
+                        "Tu DOIS modifier ou creer au moins un fichier cible. Ne copie aucun fichier existant sans diff reel."
                     )
                     stuck, reason, hint = detector.observe(sandbox, [], False, msg)
                     last_error = f"{hint}\n{msg}".strip()
@@ -735,8 +805,36 @@ def _run_worker_task(
                     unchanged_paths = ", ".join(str(path) for path in changed[:4]) or "cible non identifiee"
                     msg = (
                         "Contrat Write-First viole : le contenu produit est identique au fichier source "
-                        f"pour {unchanged_paths}. Identifie l'exigence encore non satisfaite et implemente-la "
-                        "dans un fichier autorise (pas de diff vide ni de changement arbitraire)."
+                        f"pour {unchanged_paths}. Ne renvoie plus ces chemins via `files` ni leur contenu source. "
+                        "Identifie une autre petite correction autorisee, liee a l'objectif, avec un diff fonctionnel reel; "
+                        "n'ajoute pas de changement arbitraire."
+                    )
+                    def summarize_edits(items: Any) -> list[dict[str, Any]]:
+                        if isinstance(items, dict):
+                            items = [items]
+                        summary = []
+                        for item in items if isinstance(items, list) else []:
+                            if not isinstance(item, dict):
+                                continue
+                            path = next((str(item.get(k, "")) for k in ("path", "file", "filename", "rel_path", "target") if item.get(k)), "")
+                            summary.append({
+                                "path": path[:180],
+                                "mode": str(item.get("mode", ""))[:40],
+                                "search_chars": len(str(item.get("search", ""))),
+                                "replace_chars": len(str(item.get("replace", item.get("content", "")))),
+                            })
+                        return summary[:8]
+                    plan_note = {
+                        "diagnosis": str(plan.get("diagnosis", ""))[:240],
+                        "edits": summarize_edits(plan.get("edits", [])),
+                        "files": summarize_edits(plan.get("files", [])),
+                    }
+                    _dump_worker_error(
+                        workdir,
+                        sprint_id,
+                        worker_name,
+                        "write_first",
+                        msg + "\nRejected plan summary: " + json.dumps(plan_note, ensure_ascii=False),
                     )
                     stuck, reason, hint = detector.observe(sandbox, [], False, msg)
                     prev = last_error[-1000:] if last_error and not last_error.startswith("Contrat Write-First") else ""
@@ -996,6 +1094,9 @@ def run_multiagent_session(
                     continue
 
         tasks = sprint.get("tasks", [])[:max_workers]
+        for task in tasks:
+            goal = re.sub(r"\s+", " ", str(task.get("goal", ""))).strip()
+            log_fn(f"[Sprint {sprint_idx}] Tache {task.get('worker', 'unknown')}: {goal[:180]}")
         worktree_paths: dict[str, Path] = {}
         if (
             tasks
@@ -1169,7 +1270,22 @@ def run_multiagent_session(
                         f"[Sprint {sprint_idx}] Worker `{res.get('worker')}` echec "
                         f"(stage={stage}, changed={len(res.get('changed', []))}): {cause}"
                     )
-                    # Memoire inter-sprints : evite que le planner rejoue a l'identique une tache deja echouee.
+                    task = next((t for t in tasks if str(t.get("worker")) == str(res.get("worker"))), None)
+                    if _should_suppress_qa_failure(stage, res):
+                        if task and task.get("qa_defect_keys"):
+                            noop_event = _failure_learning(str(res.get("worker") or "unknown"), stage, str(res.get("last_error") or ""))
+                            noop_event["qa_defect_keys"] = list(task["qa_defect_keys"])
+                            noop_event["qa_report_timestamp"] = str(task.get("qa_report_timestamp", ""))
+                            noop_event["suppress_qa_for_report"] = True
+                            record_gpu_memory(
+                                workdir,
+                                failed_attempt=f"Sprint {sprint_idx} tache QA suspendue pour ce rapport apres patch rejete : {task.get('goal', '')[:180]}",
+                                failure_event=noop_event,
+                            )
+                            log_fn(
+                                f"[Sprint {sprint_idx}] Defauts QA exclus des prochains plans pour ce rapport "
+                                "apres rejet du patch par une garde"
+                            )
             if rejected:
                 log_fn(f"[Sprint {sprint_idx}] Workers en echec ecartes du merge : {', '.join(rejected)}")
             if collisions:
@@ -1295,6 +1411,19 @@ def run_multiagent_session(
                                 "mais non marquees verified tant que l'audit reste en echec"
                             )
 
+        if use_qa and sprint_changed and sprint_qa_verified:
+            for task in tasks:
+                resolved_event = _qa_resolution_event(task, sprint_changed)
+                if resolved_event:
+                    record_gpu_memory(
+                        workdir,
+                        sprint_summary=f"Sprint {sprint_idx} defauts QA resolus apres audit approuve",
+                        failure_event=resolved_event,
+                    )
+                    log_fn(
+                        f"[Sprint {sprint_idx}] Defauts QA marques traites pour ce rapport apres audit approuve"
+                    )
+
         if use_qa and sprint_changed and not sprint_qa_verified:
             qa_unverified = True
             log_fn(f"[Sprint {sprint_idx}] Sprint non publie : l'audit QA final n'a pas approuve le diff")
@@ -1311,6 +1440,4 @@ def run_multiagent_session(
         last_note = sprint["sprint_title"]
 
     ok_end, out_end = full_verify_fn()
-    if qa_unverified:
-        log_fn("Session incomplete : au moins un sprint conserve un audit QA non approuve")
-    return (0 if ok_end and not qa_unverified else 1), sorted(set(all_changed)), (last_note or out_end[-500:])
+    return _final_session_result(ok_end, out_end, qa_unverified, last_note, all_changed, log_fn)

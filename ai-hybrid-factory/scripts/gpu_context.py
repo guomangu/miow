@@ -149,10 +149,13 @@ SHARED_SYSTEM_PREFIX = (
     "Phase 2 (Action): reponds UNIQUEMENT en JSON valide conforme au schema du moteur : "
     '{"diagnosis": "...", "summary": "...", "done": false, '
     '"read_files": [{"path": "...", "start": 1, "end": 120}], "grep": "", '
-    '"edits": [{"path": "...", "mode": "replace_file|create_file", "content": "..."}] ou '
-    '[{"path": "...", "search": "...", "replace": "..."}], "deletes": []}. '
-    "Fichier <= FULL_REWRITE_MAX_LINES (150) : reecriture complete via mode=replace_file/create_file. "
-    "Fichier plus long : Search/Replace cible avec `search` d'au moins 40 caracteres copie du contexte. "
+    '"edits": [{"path": "...", "search": "bloc exact existant", "replace": "..."}] ou '
+    '[{"path": "...", "mode": "create_file", "content": "..."}], "deletes": []}. '
+    "Fichier existant de plus de 20 lignes : utilise uniquement `edits[].search` + `edits[].replace`, "
+    "avec un bloc source distinctif d'au moins 40 caracteres; le moteur peut normaliser les espaces/indentations "
+    "si une seule occurrence correspond. N'ajoute pas `mode=search_replace` (absent du schema), "
+    "et ne remplace pas le fichier entier. `create_file` est reserve a un nouveau chemin; "
+    "une reecriture complete d'un fichier existant est reservee aux fichiers de 20 lignes ou moins. "
     "Si un fichier utile manque (OMITTED_FOR_BUDGET ou TRONQUE), remplis d'abord `read_files`/`grep` sans edits. "
     "IMPÉRATIF DE PRODUCTION : au maximum 2 tours d'inspection (read_files/grep) par worker. "
     "Dès le 2e tour, tu DOIS inclure au moins une édition réelle non vide ; "
@@ -380,14 +383,30 @@ def extract_json_payload(raw_text: str) -> dict[str, Any]:
     start = cleaned.find("{")
     end = cleaned.rfind("}")
     if start != -1 and end != -1 and end > start:
+        candidate = cleaned[start : end + 1]
         try:
-            parsed = json.loads(cleaned[start : end + 1])
+            parsed = json.loads(candidate)
             if isinstance(parsed, dict):
                 return parsed
             if isinstance(parsed, list):
                 return {"edits": parsed}
-        except json.JSONDecodeError:
-            print(f"[llm] JSON invalide: {cleaned[:400]!r}", flush=True)
+        except json.JSONDecodeError as exc:
+            # Ollama peut produire l'echappement Python `\\'`, invalide en JSON.
+            # Retire uniquement le dernier antislash des sequences impaires avant une apostrophe.
+            repaired = re.sub(r"(?<!\\)((?:\\\\)*)\\'", lambda match: match.group(1) + "'", candidate)
+            if repaired != candidate:
+                try:
+                    parsed = json.loads(repaired)
+                    if isinstance(parsed, dict):
+                        return parsed
+                    if isinstance(parsed, list):
+                        return {"edits": parsed}
+                except json.JSONDecodeError as repaired_exc:
+                    exc = repaired_exc
+            print(
+                f"[llm] JSON invalide (ligne {exc.lineno}, colonne {exc.colno}: {exc.msg})",
+                flush=True,
+            )
     raise ValueError("La reponse JSON doit etre un objet")
 
 
@@ -450,8 +469,12 @@ def _decorate_llm_messages(messages: list[dict[str, str]], full_rewrite_max_line
     contract = (
         "\n=== STRUCTURED_OUTPUT_CONTRACT ===\n"
         "Reponds uniquement avec un objet JSON conforme au schema fourni par le moteur.\n"
-        f"Fichiers <= {full_rewrite_max_lines} lignes : reecriture complete via edits[].mode=replace_file/create_file.\n"
-        "Fichiers > limites : edits[].search/replace cibles. Jamais de champ hors schema.\n"
+        f"Nouveau fichier : utilise `create_file` uniquement pour un chemin absent et reste sous {full_rewrite_max_lines} lignes.\n"
+        "Fichiers existants de plus de 20 lignes : utilisez uniquement edits[].search et edits[].replace, "
+        "avec un bloc source distinctif d'au moins 40 caracteres. Les espaces/indentations peuvent etre normalises "
+        "par le moteur si une occurrence unique correspond; aucun mode=search_replace, replace_file ou files.\n"
+        "`create_file` est reserve a un chemin absent; sur un fichier existant de 20 lignes ou moins, "
+        "replace_file est possible en preservant son contenu utile. Respectez le schema JSON fourni.\n"
     )
     out = [dict(m) for m in messages]
     if out[0].get("role") == "system":

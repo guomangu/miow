@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -62,6 +63,16 @@ def load_qa_defect_tasks(workdir: Path, available: list[str]) -> list[dict[str, 
         payload = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return []
+    report_timestamp = str(payload.get("timestamp") or "")
+    memory = load_gpu_memory(workdir)
+    suppressed = {
+        key
+        for event in memory.get("failure_events", [])
+        if isinstance(event, dict)
+        and (event.get("category") == "empty_or_noop_edit" or event.get("suppress_qa_for_report"))
+        for key in event.get("qa_defect_keys", [])
+        if isinstance(key, str)
+    }
     grouped: dict[str, list[dict[str, Any]]] = {}
     for defect in payload.get("defects", []):
         if str(defect.get("severity", "P1")).upper() not in {"P0", "P1"}:
@@ -69,7 +80,21 @@ def load_qa_defect_tasks(workdir: Path, available: list[str]) -> list[dict[str, 
         worker = str(defect.get("target_workspace", "frontend"))
         if worker not in available:
             continue
-        grouped.setdefault(worker, []).append(defect)
+        fingerprint = "|".join(
+            [
+                report_timestamp,
+                str(defect.get("id", "")),
+                str(defect.get("route", "")),
+                str(defect.get("viewport", "")),
+                str(defect.get("category", "")),
+                str(defect.get("description", "")),
+                str(defect.get("suggested_fix", "")),
+            ]
+        )
+        defect_key = hashlib.sha256(fingerprint.encode()).hexdigest()[:20]
+        if defect_key in suppressed:
+            continue
+        grouped.setdefault(worker, []).append({**defect, "_factory_qa_key": defect_key})
 
     tasks: list[dict[str, Any]] = []
     for worker, defects in grouped.items():
@@ -95,6 +120,8 @@ def load_qa_defect_tasks(workdir: Path, available: list[str]) -> list[dict[str, 
                 "goal": "Corriger les defauts QA prioritaires :\n" + "\n".join(goal_lines),
                 "allowed_paths": allowed,
                 "qa_defect": True,
+                "qa_defect_keys": [str(defect["_factory_qa_key"]) for defect in defects],
+                "qa_report_timestamp": report_timestamp,
             }
         )
     return tasks
@@ -170,6 +197,8 @@ def plan_micro_sprint(
         "5 etats UI, cibles >= 44x44px, A >= 5, zero bloat). "
         "Tant que du temps cycle GPU reste disponible ou qu'il reste des priorites ouvertes dans NEXT_SPRINT / IMPROVEMENT_AUDIT, "
         "continue l'evolution iterative organique controlee avec `done: false`. "
+        "Consulte GPU_MEMORY avant chaque objectif et ne repete pas un defaut QA dont les cles `qa_defect_keys` sont marquees "
+        "`suppress_qa_for_report`; reprends-le uniquement si l'empreinte du rapport ou la correction proposee change. "
         "Si le contrat de donnees ou API change, renseigne `contract_goal` (execute en premier sur backend/src/db/schema.ts et openapi.ts). "
         "Reponds UNIQUEMENT en JSON valide : "
         '{"diagnosis": "...", "done": false, "sprint_title": "...", "contract_goal": "", '

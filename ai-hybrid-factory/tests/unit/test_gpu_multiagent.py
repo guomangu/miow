@@ -217,11 +217,64 @@ class GpuMultiAgentTests(unittest.TestCase):
         self.assertEqual(api_break["category"], "public_api_break")
         self.assertIn("conserver les exports", api_break["remediation"])
 
+        default_import = gpu_multiagent._failure_learning(
+            "frontend", "scoped_checks",
+            'src/app/_layout.tsx(11,10): error TS2614: Module "expo-router/head" has no exported member "Head". Did you mean to use "import Head from \'expo-router/head\'" instead?',
+        )
+        self.assertEqual(default_import["category"], "invalid_import_or_export")
+        self.assertIn("import par defaut", default_import["remediation"])
+
         syntax = gpu_multiagent._failure_learning(
             "frontend", "scoped_checks", "src/app/login.tsx(59,3): error TS1109: Expression expected"
         )
         self.assertEqual(syntax["category"], "typescript_syntax_error")
         self.assertIn("premiere erreur TypeScript/JSX", syntax["remediation"])
+
+    def test_blocked_qa_patch_is_suppressed_even_with_unmerged_sandbox_diff(self) -> None:
+        blocked = {
+            "passed": False,
+            "changed": ["frontend/src/app/login.tsx"],
+            "last_error": "Rollback apres erreur : Bloc 'search' introuvable dans frontend/src/app/login.tsx",
+        }
+        self.assertTrue(gpu_multiagent._should_suppress_qa_failure("apply", blocked))
+        self.assertFalse(gpu_multiagent._should_suppress_qa_failure("apply", {**blocked, "passed": True}))
+        self.assertFalse(gpu_multiagent._should_suppress_qa_failure(
+            "apply", {**blocked, "last_error": "test de composant en echec"}
+        ))
+        self.assertTrue(gpu_multiagent._should_suppress_qa_failure(
+            "write_first", {"passed": False, "changed": [], "last_error": "identique au fichier source"}
+        ))
+        self.assertFalse(gpu_multiagent._should_suppress_qa_failure(
+            "write_first", {"passed": False, "changed": ["frontend/src/app/login.tsx"], "last_error": "identique au fichier source"}
+        ))
+
+    def test_approved_qa_task_is_suppressed_only_for_a_merged_worker(self) -> None:
+        task = {
+            "worker": "frontend",
+            "qa_defect_keys": ["defect-key"],
+            "qa_report_timestamp": "2026-12-06T00:00:00Z",
+        }
+        event = gpu_multiagent._qa_resolution_event(task, ["frontend/src/app/login.tsx"])
+        self.assertIsNotNone(event)
+        self.assertTrue(event["suppress_qa_for_report"])
+        self.assertEqual(event["qa_defect_keys"], ["defect-key"])
+        self.assertIsNone(gpu_multiagent._qa_resolution_event(task, ["backend/src/health.ts"]))
+        self.assertIsNone(gpu_multiagent._qa_resolution_event({"worker": "frontend"}, ["frontend/src/app/login.tsx"]))
+
+    def test_final_verification_failure_is_logged_and_preserved_in_result(self) -> None:
+        logs: list[str] = []
+        result = gpu_multiagent._final_session_result(
+            False,
+            "frontend typecheck failed: TS2307 missing module",
+            False,
+            "Sprint passe",
+            ["frontend/src/app/login.tsx"],
+            logs.append,
+        )
+        self.assertEqual(result[0], 1)
+        self.assertEqual(result[1], ["frontend/src/app/login.tsx"])
+        self.assertIn("TS2307", result[2])
+        self.assertTrue(any("TS2307" in line for line in logs))
 
         rewrite = gpu_multiagent._failure_learning(
             "frontend", "apply", "INTERDIT : mode replace_file sur ce fichier; utilise search/replace"
@@ -252,10 +305,15 @@ class GpuMultiAgentTests(unittest.TestCase):
         )
         prompt = "\n".join(message["content"] for message in messages)
         self.assertIn("plus de 20 lignes", prompt)
-        self.assertIn("mode=search_replace", prompt)
+        self.assertIn("les champs `search` et `replace`", prompt)
+        self.assertIn("sans champ `mode`", prompt)
+        self.assertIn("n'ajoute pas `mode=search_replace` (absent du schema)", prompt.lower())
+        self.assertNotIn("FULL_REWRITE_MAX_LINES (150) : reecriture complete", prompt)
         self.assertIn("au moins 40 caracteres", prompt)
         self.assertIn("`replace_file` et `files` sont interdits", prompt)
         self.assertIn("`create_file` est reserve a un chemin qui n'existe pas encore", prompt)
+        self.assertIn("ne renvoie jamais un fichier existant", prompt)
+        self.assertIn("choisis une autre petite correction", prompt)
 
     def test_harvester_worker_prompt_requires_deterministic_jitter_tests(self) -> None:
         messages = gpu_multiagent.build_worker_messages(

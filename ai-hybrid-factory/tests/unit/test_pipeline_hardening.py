@@ -67,6 +67,12 @@ class _SchemaCaptureServer(http.server.BaseHTTPRequestHandler):
 
 
 class StructuredOutputTests(unittest.TestCase):
+    def test_extract_json_repairs_python_apostrophe_escape_only(self) -> None:
+        raw = r'''{"summary":"contrainte d\'exécution","edits":[{"path":"backend/a.ts","content":"line\\\\'"}],"deletes":[]}'''
+        parsed = gpu_context.extract_json_payload(raw)
+        self.assertEqual(parsed["summary"], "contrainte d'exécution")
+        self.assertEqual(parsed["edits"][0]["content"], "line\\\\'")
+
     def test_plan_schema_rejects_malformed_payloads(self) -> None:
         malformed = [
             {"edit": {"path": "backend/a.ts", "content": "x"}},
@@ -585,6 +591,129 @@ class QaDefectReinjectionTests(unittest.TestCase):
             self.assertIn("UX-TDAH-03", tasks[0]["goal"])
             self.assertTrue(any("frontend/tests/" in p for p in tasks[0]["allowed_paths"]))
 
+    def test_qa_noop_is_suppressed_only_for_the_same_report_fingerprint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            logs = root / "logs"
+            logs.mkdir()
+            report_path = logs / "qa_defects_latest.json"
+            payload = {
+                "timestamp": "2026-12-05T22:55:09Z",
+                "defects": [
+                    {
+                        "id": "UX-TDAH-01",
+                        "route": "/login",
+                        "viewport": "desktop",
+                        "category": "meta-title",
+                        "description": "Balise <title> absente ou vide",
+                        "suggested_fix": "Ajouter un titre de route",
+                        "severity": "P1",
+                        "target_workspace": "frontend",
+                        "suspected_files": ["frontend/src/app/login.tsx"],
+                    }
+                ],
+            }
+            report_path.write_text(json.dumps(payload), encoding="utf-8")
+            tasks = gpu_planner.load_qa_defect_tasks(root, ["frontend"])
+            self.assertEqual(len(tasks), 1)
+            gpu_context.record_gpu_memory(
+                root,
+                failure_event={
+                    "category": "empty_or_noop_edit",
+                    "qa_defect_keys": tasks[0]["qa_defect_keys"],
+                },
+            )
+            self.assertEqual(gpu_planner.load_qa_defect_tasks(root, ["frontend"]), [])
+
+            payload["timestamp"] = "2026-12-05T23:05:09Z"
+            report_path.write_text(json.dumps(payload), encoding="utf-8")
+            refreshed = gpu_planner.load_qa_defect_tasks(root, ["frontend"])
+            self.assertEqual(len(refreshed), 1)
+            gpu_context.record_gpu_memory(
+                root,
+                failure_event={
+                    "category": "public_api_break",
+                    "suppress_qa_for_report": True,
+                    "qa_defect_keys": refreshed[0]["qa_defect_keys"],
+                },
+            )
+            self.assertEqual(gpu_planner.load_qa_defect_tasks(root, ["frontend"]), [])
+
+    def test_existing_file_over_20_lines_requires_a_targeted_patch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "backend" / "src" / "module.ts"
+            target.parent.mkdir(parents=True)
+            original = "\n".join(f"export const value{i} = {i};" for i in range(21)) + "\n"
+            target.write_text(original, encoding="utf-8")
+            ok, changed, message = gpu_dev_loop.apply_plan_with_rollback(
+                {
+                    "summary": "Reecrire le module existant",
+                    "edits": [
+                        {
+                            "path": "backend/src/module.ts",
+                            "mode": "replace_file",
+                            "content": original + "export const extra = true;\n",
+                            "allow_shrink": True,
+                        }
+                    ],
+                    "files": [],
+                    "deletes": [],
+                },
+                set(),
+                target_workdir=root,
+                allowed_roots=("backend",),
+                allowed_paths=["backend/src/module.ts"],
+            )
+            self.assertFalse(ok)
+            self.assertEqual(changed, [])
+            self.assertIn("lignes > 20", message.lower())
+            self.assertEqual(target.read_text(encoding="utf-8"), original)
+
+    def test_existing_file_over_20_lines_requires_distinctive_search_of_at_least_40_chars(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "backend" / "src" / "module.ts"
+            target.parent.mkdir(parents=True)
+            lines = [f"export const value{i} = {i};" for i in range(21)]
+            original = "\n".join(lines) + "\n"
+            target.write_text(original, encoding="utf-8")
+            search = "  " + lines[0] + "\n  " + lines[1]
+            replace = search.replace("value0 = 0", "value0 = 1")
+            ok, changed, message = gpu_dev_loop.apply_plan_with_rollback(
+                {
+                    "summary": "Patch ciblé",
+                    "edits": [{"path": "backend/src/module.ts", "search": search, "replace": replace}],
+                    "files": [],
+                    "deletes": [],
+                },
+                set(),
+                target_workdir=root,
+                allowed_roots=("backend",),
+                allowed_paths=["backend/src/module.ts"],
+            )
+            self.assertTrue(ok, message)
+            self.assertEqual(changed, ["backend/src/module.ts"])
+            self.assertIn("value0 = 1", target.read_text(encoding="utf-8"))
+
+            before_bad_patch = target.read_text(encoding="utf-8")
+            ok, changed, message = gpu_dev_loop.apply_plan_with_rollback(
+                {
+                    "summary": "Patch trop court",
+                    "edits": [{"path": "backend/src/module.ts", "search": "value1", "replace": "value2"}],
+                    "files": [],
+                    "deletes": [],
+                },
+                set(),
+                target_workdir=root,
+                allowed_roots=("backend",),
+                allowed_paths=["backend/src/module.ts"],
+            )
+            self.assertFalse(ok)
+            self.assertEqual(changed, [])
+            self.assertIn("40 caracteres", message)
+            self.assertEqual(target.read_text(encoding="utf-8"), before_bad_patch)
+
     def test_external_target_root_is_used_for_suspected_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -608,6 +737,7 @@ class QaDefectReinjectionTests(unittest.TestCase):
             }
             payload = visual_qa_probe.build_qa_defects_payload(summary, resolved, cycle="cycle_3")
             self.assertIn("frontend/src/app/login.tsx", payload["defects"][0]["suspected_files"])
+            self.assertIn('import ExpoHead from "expo-router/head"', visual_qa_probe.UX_DEFECT_MAP["meta-title"][1])
 
     def test_inference_engine_config_is_wired_end_to_end(self) -> None:
         conf = env_loader.parse_kv_file(FACTORY_DIR / "config" / "factory.conf")

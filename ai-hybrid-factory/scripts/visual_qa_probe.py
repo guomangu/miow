@@ -36,7 +36,7 @@ UX_DEFECT_MAP = {
     ),
     "meta-title": (
         "UX-TDAH-01",
-        "Renseigner une balise <title> orientee objectif utilisateur.",
+        "Conserver l'export de route `Head()` existant; utiliser l'import par defaut `import ExpoHead from \"expo-router/head\"` (ne pas importer `Head` en nomme), puis rendre `<ExpoHead><title>Titre descriptif — RealStackCMS</title></ExpoHead>` dans son JSX. Adapter le titre a la route et verifier le HTML du premier chargement.",
         "frontend/src/app",
     ),
     "viewport": (

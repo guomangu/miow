@@ -2,8 +2,9 @@
 
 > **[MESSAGE POUR TOUTE INTELLIGENCE ARTIFICIELLE SUPERVISEUR]**  
 > Avant toute installation, planification ou exécution de code :
-> 1. **Lisez [`ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md`](./ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md)** puis parcourez les chapitres **1 à 10** ci-dessous.
-> 2. **Ne présumez jamais que la doc correspond au projet ou au poste actuel :** exécutez `python3 ai-hybrid-factory/scripts/env_loader.py --workdir ai-hybrid-factory --preflight`. S'il manque des clés (`VAST_API_KEY`, clé SSH, crédit), demandez-les à l'humain ; si le projet cible ou son stade d'avancement a changé, **adaptez la documentation (`01`..`10`) et `.env`** avec bon sens avant de continuer.
+> 1. **Au lancement du développement par un agent de supervision IA, lisez intégralement [`ai-hybrid-factory/docs/prompts_systeme/01_prompt_superviseur.md`](./ai-hybrid-factory/docs/prompts_systeme/01_prompt_superviseur.md)** et prenez ses 100 règles comme guide d'intégration rapide à la structure de développement, à son initialisation et à son utilisation.
+> 2. **Lisez [`ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md`](./ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md)** puis parcourez les chapitres **1 à 10** ci-dessous.
+> 3. **Ne présumez jamais que la doc correspond au projet ou au poste actuel :** exécutez `python3 ai-hybrid-factory/scripts/env_loader.py --workdir ai-hybrid-factory --preflight`. S'il manque des clés (`VAST_API_KEY`, clé SSH, crédit), demandez-les à l'humain ; si le projet cible ou son stade d'avancement a changé, **adaptez la documentation (`01`..`10`) et `.env`** avec bon sens avant de continuer.
 
 Une usine logicielle hybride **Multi-OS (Linux, macOS, Windows), Local-First & Multi-Agent** combinant la sécurité de votre poste hôte (**Podman rootless** ou **Docker Desktop**) et la puissance de calcul jetable de **GPU dédiés Vast.ai configurables** (ex. RTX 5090 / 4090 / 3090, ≥ 24 Go VRAM) pour développer et vérifier du code full-stack de manière itérative (« comme Akira », tout en préservant l'harmonie UX/UI grâce à la doctrine Anti-Akira & TDAH-Friendly) pendant plusieurs heures en autonomie totale.
 
@@ -13,6 +14,7 @@ Une usine logicielle hybride **Multi-OS (Linux, macOS, Windows), Local-First & M
 
 | Chapitre | Document | Rôle |
 | :---: | :--- | :--- |
+| **Prompt superviseur** | [`ai-hybrid-factory/docs/prompts_systeme/01_prompt_superviseur.md`](./ai-hybrid-factory/docs/prompts_systeme/01_prompt_superviseur.md) | **À LIRE INTÉGRALEMENT AU LANCEMENT** — onboarding rapide, 100 règles d'orchestration et retour d'expérience opérationnel |
 | **00** | [`ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md`](./ai-hybrid-factory/docs/00_MESSAGE_INITIAL_IA.md) | **À LIRE EN PREMIER PAR L'IA** — Phase 0 `--preflight`, gestion clés manquantes, adaptation multi-projets/stades & pièges résolus |
 | **01** | [`ai-hybrid-factory/docs/01_WHITE_PAPER.md`](./ai-hybrid-factory/docs/01_WHITE_PAPER.md) | Vision produit, principes non négociables & ADN |
 | **02** | [`ai-hybrid-factory/docs/02_CAHIER_DES_CHARGES_BOUCLE_IA.md`](./ai-hybrid-factory/docs/02_CAHIER_DES_CHARGES_BOUCLE_IA.md) | Cahier des charges de la boucle hybride Host ↔ GPU |
@@ -127,16 +129,16 @@ Formalisé dans [`ai-hybrid-factory/docs/03_CULTURE_COPIER_ET_FAIRE_MIEUX.md`](.
 - **Expansion itérative sur GPU (`GPU_ITERATIVE_EXPANSION=true`) :** tant qu'il reste du budget temps dans le cycle GPU, l'orchestrateur ré-audite le dépôt, puise dans les améliorations concurrentes du même sujet et étend le système de manière organique et testée.
 *Choix assumés (« No Bloat ») :* zéro CrewAI/LangChain sur GPU (0 surcharge token, 0 fragilité Python 3.14), zéro script monolithique `build_project.sh`, et pas de chargement multi-modèles concurrent sur 24 Go VRAM.
 
-### F. Cycle Classique de l'Orchestrateur (20 minutes, boucle infinie)
+### F. Cycle de l'Orchestrateur (`CYCLE_DURATION_MIN`, boucle sous garde-fous)
 
 L'agent superviseur **ne code pas** : il orchestre, contrôle et arbitre. Chaque cycle suit quatre étapes :
 
-1. **Plan immense (`T0`)** — analyser l'audit, le rapport de cycle, les défauts visuels et le benchmark de la niche, puis rédiger dans `08_NEXT_SPRINT.md` un plan massif et multi-workers (noyau dans les 3 500 premiers caractères lus par le planner GPU).
-2. **Développement 20 min non-stop (`T0 → T0+20`)** — lancer `scripts/vast_supervisor.sh --keep-warm` et rester en **stand-by** pendant que les workers GPU (backend, harvester, frontend, packages) exécutent le plan en parallèle dans des sandboxes disjointes.
-3. **Rapatriement, analyse & tests (`T0+20 → T0+25`)** — récupérer le code sur l'hôte, vérifier les tests protégés (SHA-256), exécuter `typecheck`, tests, lint, intégration PostgreSQL et QA BrowserOS, puis consigner les résultats dans `09_CYCLE_REPORT.md` et `10_VISUAL_DEFECTS_REPORT.md`.
-4. **Amélioration & nouveau plan immense (`T0+25 → T0+30`)** — analyser le diff, mettre à jour `07_IMPROVEMENT_AUDIT.md`, corriger/rollback les régressions, puis rédiger un **nouveau** plan plus ambitieux pour le cycle suivant.
+1. **Plan (`T0`)** — après lecture intégrale du [prompt superviseur](./ai-hybrid-factory/docs/prompts_systeme/01_prompt_superviseur.md), analyser le préflight, le rapport de cycle, les défauts visuels et le budget, puis rédiger dans `08_NEXT_SPRINT.md` un plan mesurable dont le noyau tient dans les 3 500 premiers caractères lus par le planner GPU.
+2. **Développement GPU** — lancer un seul superviseur dans le mode configuré (`--autonomous` ou `--keep-warm`). La durée suit `CYCLE_DURATION_MIN`; le nombre de workers suit `GPU_WORKERS` (un worker était configuré sur la RTX 3090 observée). Au démarrage à froid, prévoir le préflight, les dépendances et le téléchargement du modèle; les cycles suivants réutilisent l'instance chaude et son cache.
+3. **Rapatriement, analyse & tests** — à chaque fin de cycle configurée, récupérer code et journaux sans écraser le dépôt, vérifier les tests protégés et exécuter les vérifications disponibles pour le projet. Consigner les résultats réels dans `09_CYCLE_REPORT.md` et `10_VISUAL_DEFECTS_REPORT.md`; une proposition rejetée ou sans diff n'est pas intégrée.
+4. **Amélioration & nouveau plan** — analyser les diffs et erreurs, mettre à jour `07_IMPROVEMENT_AUDIT.md`, corriger ou rollback les régressions, puis rédiger un plan fondé sur les preuves pour le cycle suivant.
 
-> **Règle d'or :** aucun plan n'est recyclé tel quel. Toutes les 20 minutes, de nouveaux objectifs plus ambitieux sont produits à partir des preuves du cycle précédent et du benchmark concurrentiel, jusqu'à la perfection du projet ou l'atteinte des garde-fous (`.DONE`, `MAX_CYCLES`, `AUTONOMOUS_MAX_HOURS`, `MAX_BUDGET_USD`).
+> **Règle d'or :** aucun plan n'est recyclé tel quel. À chaque cycle de `CYCLE_DURATION_MIN`, de nouveaux objectifs mesurables sont produits à partir des preuves du cycle précédent, jusqu'à la perfection du projet ou l'atteinte des garde-fous (`.DONE`, `MAX_CYCLES`, `AUTONOMOUS_MAX_HOURS`, `MAX_BUDGET_USD` et seuil minimal de solde).
 
 ---
 
